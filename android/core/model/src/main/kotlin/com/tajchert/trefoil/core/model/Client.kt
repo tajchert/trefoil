@@ -485,13 +485,29 @@ interface TrefoilClient {
     suspend fun loadEarlierHistory(): Result<Unit> = Result.failure(UnsupportedOperationException())
     /** Streams a signed asset into caller-owned storage; failures may leave partial bytes. */
     suspend fun downloadFile(reference: RemoteFileReference, output: java.io.OutputStream, environmentId: String, threadId: String, onProgress: (FileDownloadProgress) -> Unit = {}): DownloadedFile { error("File downloads are unavailable") }
+    /** Requests a signed upload URL (`attachments.createUploadUrl`) and streams [openInput] to it; never replayed. */
+    suspend fun uploadAttachment(
+        spec: AttachmentUploadSpec,
+        openInput: () -> java.io.InputStream,
+        environmentId: String,
+        threadId: String?,
+        onProgress: (AttachmentUploadProgress) -> Unit = {},
+    ): UploadedAttachment { error("File uploads are unavailable") }
+    /** Best-effort cleanup of an uploaded, unsent attachment (`attachments.delete`). */
+    suspend fun discardAttachment(attachmentId: String, environmentId: String) {}
     suspend fun sendMessage(text: String)
+    suspend fun sendMessage(text: String, attachments: List<UploadedAttachment>) {
+        if (attachments.isEmpty()) sendMessage(text) else error("Attachments are unavailable")
+    }
     /**
      * Sends [text] to the selected thread. While it works, [FollowUpMode.Queue] sends `queue_after_active` and
      * [FollowUpMode.Steer] `start_immediately` with `deliveryIntent: "steer"` (refused locally unless
      * [ClientState.canSteer]); an idle thread starts immediately either way. Never replayed.
      */
     suspend fun sendMessage(text: String, mode: FollowUpMode) { error("Follow-up delivery is unavailable") }
+    suspend fun sendMessage(text: String, mode: FollowUpMode, attachments: List<UploadedAttachment>) {
+        if (attachments.isEmpty()) sendMessage(text, mode) else error("Attachments are unavailable")
+    }
     /**
      * Stops everything on the selected thread, like T3's thread Stop: `thread.stop` when [ClientState.threadStopSupported],
      * otherwise `run.interrupt {runId, holdQueue: true}` on the live run, or on the latest run while background work is
@@ -516,6 +532,8 @@ interface TrefoilClient {
      * a request that may have reached the server fails with [UncertainOutcomeException].
      */
     suspend fun launchThread(draft: ThreadDraft, firstMessage: String): String { error("Thread launch is unavailable") }
+    suspend fun launchThread(draft: ThreadDraft, firstMessage: String, attachments: List<UploadedAttachment>): String =
+        if (attachments.isEmpty()) launchThread(draft, firstMessage) else error("Attachments are unavailable")
     /** Dispatches `thread.runtime-mode.set` for the selected thread. */
     suspend fun setRuntimeMode(mode: RuntimeMode) { error("Runtime mode changes are unavailable") }
     /** Dispatches `thread.model-selection.set` for the selected thread. */

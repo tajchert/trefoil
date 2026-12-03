@@ -58,7 +58,7 @@ internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMeta
     val cardWidth = if (!layout.wide) Modifier.fillMaxWidth(if (user) .86f else 1f) else Modifier.widthIn(max = (if (user) layout.bubbleMax else layout.proseMax).dp).fillMaxWidth()
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (user) Alignment.End else Alignment.Start) {
         if (user) {
-            Surface(shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp), color = c.s2, contentColor = c.text,
+            if (message.text.isNotBlank()) Surface(shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp), color = c.s2, contentColor = c.text,
                 modifier = if (layout.wide) Modifier.widthIn(max = layout.bubbleMax.dp) else Modifier.fillMaxWidth(.86f)) {
                 // A message that quotes an assistant response shows the quote as a block, never the raw `t3-citation://` link.
                 val citations = remember(message.text) { collectAssistantCitations(message.text) }

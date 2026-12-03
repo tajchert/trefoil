@@ -69,8 +69,8 @@ class ThreadDraftController(
     private fun clearIf(expected: ThreadDraft) { if (_draft.value?.threadId == expected.threadId) clear() }
 
     /** With a draft, the first message creates the thread; otherwise it goes to the selected thread. */
-    fun send(text: String) {
-        val pending = _draft.value ?: return sendToThread(text)
+    fun send(text: String, attachments: List<UploadedAttachment> = emptyList()) {
+        val pending = _draft.value ?: return sendToThread(text, attachments)
         // The first tap's launch is still in flight and settles the composer itself.
         if (launching) return
         launching = true
@@ -78,7 +78,7 @@ class ThreadDraftController(
         scope.launch {
             notice(null)
             var failure: String? = null
-            val id = try { client.launchThread(pending, text) }
+            val id = try { client.launchThread(pending, text, attachments) }
             catch (e: CancellationException) { currentCoroutineContext().ensureActive(); failure = LAUNCH_UNCERTAIN; null }
             catch (e: UncertainOutcomeException) { failure = LAUNCH_UNCERTAIN; null }
             catch (e: Exception) { failure = e.message ?: "Could not start the conversation. Reconnect and try again."; null }
@@ -94,10 +94,10 @@ class ThreadDraftController(
         notice(message); _sendFailed.tryEmit(Unit); reconcile(client.state.value)
     }
 
-    private fun sendToThread(text: String) {
+    private fun sendToThread(text: String, attachments: List<UploadedAttachment> = emptyList()) {
         scope.launch {
             notice(null)
-            try { client.sendMessage(text) }
+            try { client.sendMessage(text, attachments) }
             catch (e: CancellationException) {
                 currentCoroutineContext().ensureActive()
                 notice(UNCERTAIN_MESSAGE); _sendFailed.tryEmit(Unit)

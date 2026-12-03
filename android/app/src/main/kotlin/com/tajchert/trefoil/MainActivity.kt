@@ -35,6 +35,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.remember
 import com.tajchert.trefoil.ui.diff.ChangesUi
 import com.tajchert.trefoil.ui.pr.PullRequestUi
+import com.tajchert.trefoil.ui.ComposerAttachmentUi
 import com.tajchert.trefoil.ui.ComposerDraftUi
 import com.tajchert.trefoil.ui.PromptSuggestionUi
 import com.tajchert.trefoil.ui.SideChatUi
@@ -251,6 +252,21 @@ class MainActivity : ComponentActivity() {
                 ComposerDraftUi(newThreadDrafts + replyPreviews, model::composerDraft, model::updateComposerDraft, model::clearComposerDraft,
                     model::discardComposerDraft, model::restoreComposerDraft, model::moveComposerDraft, model::updateComposerDraftText, draftsLoaded)
             }
+            val composerAttachmentsMap by model.composerAttachments.collectAsStateWithLifecycle()
+            val attachmentUploading by model.attachmentUploading.collectAsStateWithLifecycle()
+            val attachmentUploadProgress by model.attachmentUploadProgress.collectAsStateWithLifecycle()
+            val attachmentError by model.attachmentError.collectAsStateWithLifecycle()
+            val composerAttachmentUi = remember(composerAttachmentsMap, Triple(attachmentUploading, attachmentUploadProgress, attachmentError)) {
+                ComposerAttachmentUi(
+                    pendingForKey = { key -> composerAttachmentsMap[key].orEmpty() },
+                    uploading = attachmentUploading,
+                    uploadProgress = attachmentUploadProgress,
+                    error = attachmentError,
+                    onAddUris = model::addComposerAttachments,
+                    onRemove = model::removeComposerAttachment,
+                    onClearError = model::clearAttachmentError,
+                )
+            }
             val dismissedSuggestions by model.dismissedPromptSuggestions.collectAsStateWithLifecycle()
             val sideChatState by model.sideChat.collectAsStateWithLifecycle()
             val sideChatUi = remember(sideChatState) { SideChatUi(sideChatState.inFlight, sideChatState.result, model::startSideChat, model::consumeSideChatResult, model::deleteSideChat) }
@@ -309,6 +325,8 @@ class MainActivity : ComponentActivity() {
                 isRefreshing = refreshing,
                 onRefresh = model::refresh,
                 composerDrafts = composerDraftUi,
+                composerAttachments = composerAttachmentUi,
+                onSendWithAttachments = model::sendWithAttachments,
                 promptSuggestions = promptSuggestionUi,
                 sideChat = sideChatUi,
                 handoff = handoffUi,

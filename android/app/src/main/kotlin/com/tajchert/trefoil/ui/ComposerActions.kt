@@ -47,28 +47,49 @@ internal fun routeSend(state: ClientState, isDraft: Boolean, requested: FollowUp
 enum class SendOutcome { Accepted, Failed }
 
 /** One send from a composer: [id] carries the environment and thread it was made for, so outcomes never settle another send. */
-data class ComposerSubmission(val id: String, val environmentId: String?, val threadId: String?, val text: String)
+data class ComposerSubmission(
+    val id: String,
+    val environmentId: String?,
+    val threadId: String?,
+    val text: String,
+    val attachments: List<PendingComposerAttachment> = emptyList(),
+    val attachmentKey: String? = null,
+)
 
-internal fun newSubmission(state: ClientState, text: String, nonce: String = java.util.UUID.randomUUID().toString()): ComposerSubmission =
-    ComposerSubmission("${state.environment?.id}:${state.selectedThreadId}:$nonce", state.environment?.id, state.selectedThreadId, text)
+internal fun newSubmission(
+    state: ClientState,
+    text: String,
+    nonce: String = java.util.UUID.randomUUID().toString(),
+    attachments: List<PendingComposerAttachment> = emptyList(),
+    attachmentKey: String? = null,
+): ComposerSubmission =
+    ComposerSubmission("${state.environment?.id}:${state.selectedThreadId}:$nonce", state.environment?.id, state.selectedThreadId, text, attachments, attachmentKey)
 
 /** Key of a thread's per-environment state, such as its Stop in flight. */
 internal fun stopKey(environmentId: String?, threadId: String?): String = "$environmentId:$threadId"
 
 /**
- * T3's composer send presentation. Blank text with something to stop shows Stop (disabled while a stop is
- * [stopPending], like desktop `useStopPhase`); text while the agent runs steers when the turn accepts it, otherwise queues.
+ * T3's composer send presentation. Blank text (with no attachments) and something to stop shows Stop (disabled while a stop is
+ * [stopPending], like desktop `useStopPhase`); text or attachments while the agent runs steers when the turn accepts it, otherwise queues.
  */
-internal fun resolveComposerButton(state: ClientState, isDraft: Boolean, text: String, waiting: Boolean, stopPending: Boolean): ComposerButton {
+internal fun resolveComposerButton(
+    state: ClientState,
+    isDraft: Boolean,
+    text: String,
+    waiting: Boolean,
+    stopPending: Boolean,
+    hasAttachments: Boolean = false,
+): ComposerButton {
     val canSend = state.canWrite && !state.busy
+    val hasContent = text.isNotBlank() || hasAttachments
     val running = state.runningFollowUp(isDraft)
-    if (text.isBlank() && !isDraft && state.canStop) return ComposerButton(ComposerPrimary.Stop, state.canWrite && !stopPending)
+    if (!hasContent && !isDraft && state.canStop) return ComposerButton(ComposerPrimary.Stop, state.canWrite && !stopPending)
     val action = when {
         !running -> ComposerPrimary.Send
         state.canSteer -> ComposerPrimary.Steer
         else -> ComposerPrimary.Queue
     }
-    return ComposerButton(action, canSend && text.isNotBlank() && !waiting)
+    return ComposerButton(action, canSend && hasContent && !waiting)
 }
 
 internal fun composerPlaceholder(state: ClientState, isDraft: Boolean): String = when {

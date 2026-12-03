@@ -3,6 +3,9 @@
  */
 package com.tajchert.trefoil.ui
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.tajchert.trefoil.ui.shell.RegisterShortcut
 import com.tajchert.trefoil.ui.shell.ShortcutId
 import com.tajchert.trefoil.ui.shell.alternateFollowUp
@@ -167,6 +170,10 @@ internal fun Conversation(
     handoff: HandoffUi = HandoffUi(),
     /** The selected thread's missing-folder card, "Change project" sheet and send hold; see [ThreadWorkspaceUi]. */
     workspace: ThreadWorkspaceUi = ThreadWorkspaceUi(),
+    /** Pending local files/images attached in the composer and their upload state. */
+    composerAttachments: ComposerAttachmentUi = ComposerAttachmentUi(),
+    /** Sends a new-thread first message along with any pending attachments. */
+    sendWithAttachments: (String, List<PendingComposerAttachment>, String?) -> Unit = { value, _, _ -> send(value) },
 ) {
     val c = Tf.colors
     val readOnly = readOnlyNotice != null
@@ -194,6 +201,8 @@ internal fun Conversation(
     }
     // A new-thread conversation edits its project's NewThread draft; a thread edits its Reply draft.
     val composerKey = if (draft != null) draftComposerKey(draft) else state.selectedThreadId
+    val attachmentKey = state.environment?.id?.let { "$it:$composerKey" } ?: composerKey.orEmpty()
+    val pendingAttachments = composerAttachments.pendingForKey(attachmentKey)
     val editorKey = state.environment?.id?.let { environment ->
         if (draft != null) ComposerDraftKey.NewThread(environment, draft.projectId) else state.selectedThreadId?.let { ComposerDraftKey.Reply(environment, it) }
     }
@@ -238,18 +247,20 @@ internal fun Conversation(
      * user chose (the button's label or the menu entry); it is revalidated against the live state, never downgraded to a plain send.
      */
     fun submit(value: String, requested: FollowUpMode? = null): Boolean {
-        if (value.isBlank() || submitted != null || !canSend || workspaceHold) return false
+        val attachments = pendingAttachments
+        if ((value.isBlank() && attachments.isEmpty()) || submitted != null || composerAttachments.uploading || !canSend || workspaceHold) return false
         val route = routeSend(state, draft != null, requested)
         if (route == SendRoute.Refused) return false
+        composerAttachments.onClearError()
         edited = true // the accepted send clears the stored draft; a late-loading one must not refill the composer
         idsAtSend = ArrayList(state.messages.map { it.id } + state.queuedMessages.map { it.messageId })
         revisionAtSend = editRevision
         submitted = value
         sentText = value
-        if (draft != null) send(value)
+        if (draft != null) sendWithAttachments(value, attachments, attachmentKey)
         else {
             submissionId?.let(onConsumeSendOutcome) // an earlier send the timeline already showed is superseded
-            val submission = newSubmission(state, value)
+            val submission = newSubmission(state, value, attachments = attachments, attachmentKey = attachmentKey)
             submissionId = submission.id
             submitMessage(submission, (route as? SendRoute.FollowUp)?.mode)
         }
@@ -318,7 +329,7 @@ internal fun Conversation(
     // A follow-up behind a running turn shows up in the queue (or steers straight into the timeline), not as a new message.
     LaunchedEffect(state.messages, state.queuedMessages) {
         val pending = submitted
-        if (pending != null && sendAccepted(pending, state, idsAtSend)) {
+        if (pending != null && pending.isNotBlank() && sendAccepted(pending, state, idsAtSend)) {
             // A matching message may be another client's. A correlated send frees the composer but keeps its submission, so its own
             // outcome still decides: a later failure brings the text back (unless it was edited meanwhile).
             if (submissionId == null) settle(clear = true)
@@ -570,9 +581,12 @@ internal fun Conversation(
                     val providerSubagent = thread != null && thread.isProviderNativeSubagentThread()
                     if (!providerSubagent && onOpenThread != null && sideChats.isNotEmpty()) ReadingDock(phoneHorizontal = 12.dp, top = 4.dp) { SideChatsRow(sideChats, onOpenThread, onDelete = deleteSideChat) }
                     if (providerSubagent) ReadOnlySubagentBar(thread!!, clock, onOpenParent)
-                    else ConversationComposer(state, draft, text, ::editText, submitted != null, stopPending, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite,
+                    else ConversationComposer(state, draft, text, ::editText, submitted != null || composerAttachments.uploading, stopPending, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite,
                         stop = interrupt, onSend = { mode -> submit(text, mode) }, canWriteNow = rawState.canWrite, queueBusy = stopKey(state.environment?.id, state.selectedThreadId) in queueOperationKeys, onCancelQueued = onCancelQueued, onSteerQueued = onSteerQueued, onResumeQueue = onResumeQueue, promptSuggestions = promptSuggestions,
-                        sideInFlight = sideChat.inFlight, sideNotice = sideNotice, onStartSideChat = ::startSideChat, sendHeldNotice = WORKSPACE_MISSING_SEND_NOTICE.takeIf { workspaceHold })
+                        sideInFlight = sideChat.inFlight, sideNotice = sideNotice, onStartSideChat = ::startSideChat, sendHeldNotice = WORKSPACE_MISSING_SEND_NOTICE.takeIf { workspaceHold },
+                        pendingAttachments = pendingAttachments, uploadProgress = composerAttachments.uploadProgress, attachmentError = composerAttachments.error,
+                        onAddAttachmentUris = { uris -> composerAttachments.onAddUris(attachmentKey, uris) },
+                        onRemoveAttachment = { id -> composerAttachments.onRemove(attachmentKey, id) })
                 }
             }
         }
@@ -677,11 +691,19 @@ internal fun ConversationComposer(
     sideInFlight: Boolean = false, sideNotice: String? = null, onStartSideChat: (String) -> Unit = {},
     /** Non-null holds every send (the primary button except Stop, steering and "Send now" of queued messages) and says why. */
     sendHeldNotice: String? = null,
+    pendingAttachments: List<PendingComposerAttachment> = emptyList(),
+    uploadProgress: String? = null,
+    attachmentError: String? = null,
+    onAddAttachmentUris: (List<Uri>) -> Unit = {},
+    onRemoveAttachment: (String) -> Unit = {},
 ) {
     val c = Tf.colors
     val compactHeight = LocalCompactHeight.current
     val layout = LocalConversationLayout.current
     val noticeStyle = TrefoilType.meta.copy(fontSize = 12.sp, color = c.muted)
+    val docPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) onAddAttachmentUris(uris)
+    }
     // The draft holds the user's words and the quotes of assistant responses in one string (so it persists and sends as it is);
     // the field edits the words, the chips show the quotes. A quote alone is a message.
     // Thread references (side chats named in the draft) sit between the quotes and the words, see [splitComposerText].
@@ -691,10 +713,11 @@ internal fun ConversationComposer(
     var openCitation by remember { mutableStateOf<AssistantCitation?>(null) }
     // `/side <question>` starts a side chat instead of sending a message: its own Send, never a steer or a queue.
     val sideQuestion = sideChatQuestion(fullText, state, draft != null)
-    val resolved = if (sideQuestion != null) ComposerButton(ComposerPrimary.Send, state.canWrite && sideQuestion.isNotBlank() && !sideInFlight && !waiting)
-        else resolveComposerButton(state, draft != null, fullText, waiting, stopPending)
+    val hasAttachments = pendingAttachments.isNotEmpty()
+    val resolved = if (sideQuestion != null && !hasAttachments) ComposerButton(ComposerPrimary.Send, state.canWrite && sideQuestion.isNotBlank() && !sideInFlight && !waiting)
+        else resolveComposerButton(state, draft != null, fullText, waiting, stopPending, hasAttachments = hasAttachments)
     val button = if (sendHeldNotice != null) heldComposerButton(resolved, state, stopPending) else resolved
-    val send: (FollowUpMode?) -> Unit = { mode -> if (sideQuestion != null) onStartSideChat(sideQuestion) else onSend(mode) }
+    val send: (FollowUpMode?) -> Unit = { mode -> if (sideQuestion != null && !hasAttachments) onStartSideChat(sideQuestion) else onSend(mode) }
     // The field edits a TextFieldValue (selection, IME composition) that follows the caller's text: a change made elsewhere
     // (a settled send clears it, a restored draft fills it) replaces the value and puts the cursor at the end.
     // Only the caret is saved, never the text (that is the caller's draft), so a rotation or fold keeps the cursor where it was.
@@ -791,15 +814,18 @@ internal fun ConversationComposer(
     }
     ReadingDock(phoneHorizontal = 12.dp, top = if (compactHeight) 2.dp else 4.dp, bottom = if (compactHeight) 8.dp else 16.dp) {
         if (!state.canWrite) Text("Read only · reconnect to continue", Modifier.padding(start = 6.dp, bottom = 6.dp), style = noticeStyle)
-        if (waiting) Text("Waiting for server confirmation…", Modifier.padding(start = 6.dp, bottom = 6.dp), style = noticeStyle)
+        if (uploadProgress != null) Text(uploadProgress, Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("attachment-upload-progress"), style = noticeStyle)
+        else if (waiting) Text("Waiting for server confirmation…", Modifier.padding(start = 6.dp, bottom = 6.dp), style = noticeStyle)
         if (sendHeldNotice != null && state.canWrite) Text(sendHeldNotice, Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("send-held-notice"), style = noticeStyle.copy(color = c.amber))
+        if (attachmentError != null) Text(attachmentError, Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("attachment-error"), style = noticeStyle.copy(color = c.red))
         if (sideNotice != null) Text(sideNotice, Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("side-chat-notice"), style = noticeStyle.copy(color = c.red))
-        else if (sideQuestion != null) Text(stringResource(if (sideInFlight) R.string.side_chat_starting else R.string.side_chat_hint), Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("side-chat-hint"), style = noticeStyle)
+        else if (sideQuestion != null && !hasAttachments) Text(stringResource(if (sideInFlight) R.string.side_chat_starting else R.string.side_chat_hint), Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("side-chat-hint"), style = noticeStyle)
         if (draft == null && (state.queuedMessages.isNotEmpty() || state.queueHeld)) QueuedMessagesStrip(state, canWriteNow && !queueBusy, onCancelQueued, onSteerQueued, onResumeQueue, canSendNow = canWriteNow && !queueBusy && sendHeldNotice == null)
         Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = c.s1, contentColor = c.text, border = BorderStroke(1.dp, c.line)) {
             Column {
                 if (split.citations.isNotEmpty()) CitationChips(split.citations, { openCitation = it }, { onFullText(removeCitation(fullText, it)) })
                 if (split.references.isNotEmpty()) ThreadReferenceChips(split.references, { onFullText(removeThreadReference(fullText, it.contextId)) })
+                if (pendingAttachments.isNotEmpty()) PendingAttachmentChips(pendingAttachments, enabled = !waiting, onRemove = onRemoveAttachment)
                 BasicTextField(
                     value = value, onValueChange = ::edited, maxLines = if (compactHeight) 2 else 6,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = fieldColor), cursorBrush = SolidColor(c.accent),
@@ -821,9 +847,19 @@ internal fun ConversationComposer(
                 )
                 // Wide pane: the 48dp button and pill targets are paid for out of this row's own top and bottom padding, so the composer keeps its height.
                 Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, top = if (layout.wide) 2.dp else 4.dp, bottom = if (layout.wide) 4.dp else 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TfIconButton(
+                        TfIcons.Attach,
+                        "Attach files",
+                        { docPicker.launch(arrayOf("*/*")) },
+                        Modifier.size(if (layout.wide) 40.dp else 36.dp).testTag("composer-attach-button"),
+                        enabled = state.canWrite && !state.busy && !waiting,
+                        iconSize = 18.dp,
+                        tint = c.muted,
+                        tooltip = "Attach files",
+                    )
                     ComposerPickers(state, draft, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, Modifier.weight(1f))
                     // Wide: the two follow-up deliveries are visible next to the button instead of behind its long press.
-                    if (layout.wide && button.offersAlternate && fullText.isNotBlank()) FollowUpChoice(button.action, state.canSteer, button.enabled, send)
+                    if (layout.wide && button.offersAlternate && (fullText.isNotBlank() || hasAttachments)) FollowUpChoice(button.action, state.canSteer, button.enabled, send)
                     PrimaryComposerButton(button, state.canSteer, stop, send)
                 }
             }

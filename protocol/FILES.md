@@ -37,3 +37,17 @@ Completed files expose read-granted content-URI Open/Share intents. APK Install
 requires Android's per-app unknown-source permission and a separate tap after
 returning from Settings, then the normal package installer confirmation. Completion
 never opens or installs a file automatically. There is no broad storage permission.
+
+## File uploads
+
+Adapted from T3 Code `packages/contracts/src/assets.ts`, `packages/contracts/src/model.ts`,
+and `apps/server/src/assets/AttachmentUpload.ts` (MIT).
+
+- Request a signed upload URL via authenticated RPC `attachments.createUploadUrl`:
+  - Images (`image/png`, `image/jpeg`, `image/webp`, `image/gif`, `1 B..10 MiB`, total `≤ 80 MiB` per message): `{ "type": "image", "name": "…", "mimeType": "…", "sizeBytes": … }`.
+  - Files (any other MIME, `1 B..50 MiB`, up to `100` attachments per message): `{ "type": "file", "name": "…", "mimeType": "…", "sizeBytes": … }`.
+- Response returns `attachmentId` (`^[A-Za-z0-9_-]{1,128}$`), `relativeUrl` matching exact same-origin `/api/attachments/upload/{token}`, and `expiresAt`.
+- Trefoil streams the raw file bytes via `POST` to that signed `relativeUrl` with exact `Content-Length`, no bearer token or cookies, and redirects disabled.
+- Uploaded attachments are sent inside `message.dispatch` (including follow-ups) or `orchestration.launchThread` (`initialMessage.attachments`) as `{ "type", "id", "name", "mimeType", "sizeBytes" }`. Text may be empty when at least one attachment is present.
+- On mid-upload failure, cancellation, or definite server rejection, Trefoil best-effort deletes already-uploaded pending attachments via `attachments.delete { "attachmentId": "…" }`.
+- Android picks files with the system document picker (`OpenMultipleDocuments`) without broad storage permissions; pending uploads are held in memory until Send.

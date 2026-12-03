@@ -124,6 +124,7 @@ class T3Client(
     private val ownsPool = http == null
     private val http = (http ?: OkHttpClient()).newBuilder().followRedirects(false).followSslRedirects(false).build()
     private val fileDownloads = mutableSetOf<Call>()
+    private val fileUploads = mutableSetOf<Call>()
     @Volatile private var socket: WebSocket? = null
     @Volatile private var generation = 0L
     private var heartbeat: Job? = null
@@ -1222,6 +1223,7 @@ class T3Client(
     private fun fail(epoch: Long, message: String) = synchronized(lifecycleLock) {
         if (epoch != generation) return@synchronized
         fileDownloads.forEach { it.cancel() }; fileDownloads.clear()
+        fileUploads.forEach { it.cancel() }; fileUploads.clear()
         generation++
         inspector.suspend()
         // A history read in flight belongs to the lost connection; it is dropped when it answers, never replayed.
@@ -1251,6 +1253,7 @@ class T3Client(
     private fun disconnectNow(reason: String? = null) = synchronized(lifecycleLock) {
         cacheState()
         fileDownloads.forEach { it.cancel() }; fileDownloads.clear()
+        fileUploads.forEach { it.cancel() }; fileUploads.clear()
         generation++; threadGeneration++; refreshSignals?.close(); refreshJob?.cancel(); heartbeat?.cancel(); heartbeat = null; stopReplyWatch()
         visits.reset(null); visitTimer?.cancel(); visitTimer = null
         inspector.suspend()
@@ -1446,7 +1449,7 @@ class T3Client(
      * marker only while the shell still lists it; otherwise the selection is cleared.
      */
     private fun selectThreadNow(threadId: String): Unit = synchronized(lifecycleLock) {
-        if (state.value.selectedThreadId != threadId) { fileDownloads.forEach { it.cancel() }; fileDownloads.clear(); resetScreens(interrupt = true); inspector.close(); resetHistory() }
+        if (state.value.selectedThreadId != threadId) { fileDownloads.forEach { it.cancel() }; fileDownloads.clear(); fileUploads.forEach { it.cancel() }; fileUploads.clear(); resetScreens(interrupt = true); inspector.close(); resetHistory() }
         if (state.value.connection != ConnectionStatus.Connected) {
             val cached = state.value.environment?.id?.let { threadProjections[it to threadId] }
             threadReady = false
@@ -2380,6 +2383,67 @@ class T3Client(
         } catch (error: CancellationException) { throw error }
         catch (_: Exception) { throw IllegalStateException(if (current()) "File download failed. The file may be unavailable or access may have been denied." else "Connection or selected thread changed; download cancelled") }
     }
+    override suspend fun uploadAttachment(
+        spec: AttachmentUploadSpec,
+        openInput: () -> java.io.InputStream,
+        environmentId: String,
+        threadId: String?,
+        onProgress: (AttachmentUploadProgress) -> Unit,
+    ): UploadedAttachment {
+        val validated = validateAttachmentUploadSpec(spec.name, spec.mimeType, spec.sizeBytes).getOrThrow()
+        data class UploadTarget(val epoch: Long, val selection: Long, val environment: SavedEnvironment, val threadId: String?)
+        currentCoroutineContext().ensureActive()
+        val captured = synchronized(lifecycleLock) {
+            check(state.value.environment?.id == environmentId) { "Upload context changed" }
+            if (threadId != null) check(state.value.selectedThreadId == threadId) { "Upload context changed" }
+            check(threadWritable() && state.value.canWriteThreads) { "Wait for a fresh connection before uploading" }
+            val base = activeBase ?: error("Connect an environment")
+            UploadTarget(generation, threadGeneration, (state.value.environment ?: error("Connect an environment")).let { it.copy(baseUrl = base.toString()) }, threadId)
+        }
+        fun current() = synchronized(lifecycleLock) {
+            generation == captured.epoch &&
+                (captured.threadId == null || (threadGeneration == captured.selection && state.value.selectedThreadId == captured.threadId)) &&
+                state.value.environment?.id == captured.environment.id &&
+                state.value.connection == ConnectionStatus.Connected
+        }
+        val payload = buildJsonObject {
+            put("type", validated.kind.wire)
+            put("name", validated.name)
+            put("mimeType", validated.mimeType)
+            put("sizeBytes", validated.sizeBytes)
+        }
+        val ticket = try {
+            rpc("attachments.createUploadUrl", payload, captured.epoch, ::current).jsonObject
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: ServerRejected) {
+            val detail = error.error?.string("message")?.trim()?.takeIf { it.isNotEmpty() }?.take(240)
+            throw IllegalStateException(detail ?: "Server rejected the file upload.")
+        } catch (_: Exception) {
+            throw IllegalStateException(if (current()) "Could not start the file upload. Check the connection and try again." else "Connection or selected thread changed; upload cancelled")
+        }
+        currentCoroutineContext().ensureActive()
+        check(current()) { "Connection or selected thread changed; upload cancelled" }
+        val attachmentId = ticket.string("attachmentId")
+        check(isValidAttachmentId(attachmentId)) { "Server returned an invalid attachment identifier" }
+        check((ticket["expiresAt"] as? JsonPrimitive)?.doubleOrNull?.let { it.isFinite() && it > System.currentTimeMillis() } == true) { "Upload access expired; try again" }
+        var registered: Call? = null
+        SignedAttachmentUploader(http).upload(captured.environment, ticket.string("relativeUrl"), validated, openInput, onProgress, ::current) { call ->
+            synchronized(lifecycleLock) {
+                if (call == null) { registered?.let { fileUploads.remove(it) }; registered = null }
+                else { check(current()) { "Connection or selected thread changed; upload cancelled" }; registered = call; fileUploads += call }
+            }
+        }
+        return UploadedAttachment(validated.kind, attachmentId, validated.name, validated.mimeType, validated.sizeBytes)
+    }
+    override suspend fun discardAttachment(attachmentId: String, environmentId: String) {
+        if (!isValidAttachmentId(attachmentId)) return
+        val epoch = synchronized(lifecycleLock) {
+            if (!threadWritable() || state.value.environment?.id != environmentId) return
+            generation
+        }
+        runCatching { rpc("attachments.delete", buildJsonObject { put("attachmentId", attachmentId) }, epoch, guard = ::threadWritable) }
+    }
     private fun requireWrite() { check(state.value.canWrite) { "Wait for a fresh connection before writing" } }
     /** T3 `threadHandoffClosesComposer`: a thread moving, or moved, to another machine takes no messages here. */
     private fun requireNotMoved() { check(!state.value.selectedHandoff.closesComposer) { "This thread moved to another machine" } }
@@ -2453,11 +2517,13 @@ class T3Client(
         val records = threadContextRecords(text, state.value.threads, environmentId) ?: return
         put("context", buildJsonObject { put("version", 1); put("records", records) })
     }
-    override suspend fun sendMessage(text: String) {
-        require(text.isNotBlank()) { "Message is empty" }
+    override suspend fun sendMessage(text: String) = sendMessage(text, emptyList())
+    override suspend fun sendMessage(text: String, attachments: List<UploadedAttachment>) {
+        require(text.isNotBlank() || attachments.isNotEmpty()) { "Message is empty" }
+        validateOutgoingAttachments(attachments.map(UploadedAttachment::toUploadSpec))?.let { throw IllegalArgumentException(it) }
         dispatch("message.dispatch", "message") { requireNotMoved(); buildJsonObject {
             provenance()
-            put("messageId", UUID.randomUUID().toString()); put("text", text); put("attachments", JsonArray(emptyList()))
+            put("messageId", UUID.randomUUID().toString()); put("text", text); put("attachments", JsonArray(attachments.map(::uploadedAttachmentJson)))
             threadContext(text)
             put("dispatchMode", buildJsonObject { put("type", messageDispatchMode(state.value)) })
         } }
@@ -2706,8 +2772,10 @@ class T3Client(
      * [FollowUpMode.Steer] is `start_immediately` with `deliveryIntent: "steer"`, refused locally unless
      * [ClientState.canSteer]. An idle thread starts immediately either way.
      */
-    override suspend fun sendMessage(text: String, mode: FollowUpMode) {
-        require(text.isNotBlank()) { "Message is empty" }
+    override suspend fun sendMessage(text: String, mode: FollowUpMode) = sendMessage(text, mode, emptyList())
+    override suspend fun sendMessage(text: String, mode: FollowUpMode, attachments: List<UploadedAttachment>) {
+        require(text.isNotBlank() || attachments.isNotEmpty()) { "Message is empty" }
+        validateOutgoingAttachments(attachments.map(UploadedAttachment::toUploadSpec))?.let { throw IllegalArgumentException(it) }
         dispatchSelected("message") {
             requireNotMoved()
             val current = state.value
@@ -2716,7 +2784,7 @@ class T3Client(
             if (steer) check(current.canSteer) { "This turn cannot be steered right now; queue the message instead" }
             command("message.dispatch", buildJsonObject {
                 provenance()
-                put("messageId", UUID.randomUUID().toString()); put("text", text); put("attachments", JsonArray(emptyList()))
+                put("messageId", UUID.randomUUID().toString()); put("text", text); put("attachments", JsonArray(attachments.map(::uploadedAttachmentJson)))
                 threadContext(text)
                 if (steer) put("deliveryIntent", "steer")
                 put("dispatchMode", buildJsonObject { put("type", if (busy && !steer) "queue_after_active" else "start_immediately") })
@@ -2753,8 +2821,10 @@ class T3Client(
      * outcome is deduplicated by the server (`resumed`) instead of creating a second thread. The
      * initial `messageId` is derived from the command so a resend carries the same one.
      */
-    override suspend fun launchThread(draft: ThreadDraft, firstMessage: String): String = mutating {
-        require(firstMessage.isNotBlank()) { "Message is empty" }
+    override suspend fun launchThread(draft: ThreadDraft, firstMessage: String): String = launchThread(draft, firstMessage, emptyList())
+    override suspend fun launchThread(draft: ThreadDraft, firstMessage: String, attachments: List<UploadedAttachment>): String = mutating {
+        require(firstMessage.isNotBlank() || attachments.isNotEmpty()) { "Message is empty" }
+        validateOutgoingAttachments(attachments.map(UploadedAttachment::toUploadSpec))?.let { throw IllegalArgumentException(it) }
         require(draft.threadId.isNotBlank() && draft.commandId.isNotBlank()) { "Invalid draft identity" }
         val (epoch, payload) = synchronized(lifecycleLock) {
             // A new thread depends on the shell (projects, models), not on whichever thread is open.
@@ -2764,9 +2834,10 @@ class T3Client(
             check(model.supportedRuntimeModes.isEmpty() || draft.runtimeMode in model.supportedRuntimeModes) { "${model.label} does not support ${draft.runtimeMode.label}" }
             // Only values the catalog still offers are sent; the catalog may have changed since the draft picked them.
             val options = model.validOptions(draft.modelOptions)
+            val titleSeed = firstMessage.ifBlank { attachments.first().name }
             generation to buildJsonObject {
                 put("commandId", draft.commandId); put("threadId", draft.threadId); put("creationSource", CREATION_SOURCE)
-                put("projectId", draft.projectId); put("title", threadTitleSeed(firstMessage)); put("generateTitle", true)
+                put("projectId", draft.projectId); put("title", threadTitleSeed(titleSeed)); put("generateTitle", true)
                 put("modelSelection", buildJsonObject {
                     put("instanceId", model.instanceId); put("model", model.model)
                     if (options.isNotEmpty()) put("options", modelOptionsJson(options))
@@ -2774,7 +2845,7 @@ class T3Client(
                 put("runtimeMode", draft.runtimeMode.wire); put("interactionMode", "default")
                 put("workspaceStrategy", buildJsonObject { put("type", "root") })
                 put("initialMessage", buildJsonObject {
-                    put("messageId", initialMessageId(draft.commandId)); put("text", firstMessage); put("attachments", JsonArray(emptyList()))
+                    put("messageId", initialMessageId(draft.commandId)); put("text", firstMessage); put("attachments", JsonArray(attachments.map(::uploadedAttachmentJson)))
                 })
             }
         }

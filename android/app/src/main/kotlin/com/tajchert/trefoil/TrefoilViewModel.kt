@@ -6,7 +6,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.tajchert.trefoil.core.model.*
 import com.tajchert.trefoil.ui.ComposerSubmission
+import com.tajchert.trefoil.ui.PendingComposerAttachment
 import com.tajchert.trefoil.ui.SendOutcome
+import com.tajchert.trefoil.ui.readDocumentAttachment
 import com.tajchert.trefoil.ui.SideChatResult
 import com.tajchert.trefoil.ui.SideChatState
 import com.tajchert.trefoil.ui.QueueOperationGuard
@@ -263,6 +265,14 @@ class TrefoilViewModel internal constructor(
     private var silentShellRefresh: Job? = null
     private var connectionEpoch = 0L
     var sshFilePickerActive = false
+    private val _composerAttachments = MutableStateFlow<Map<String, List<PendingComposerAttachment>>>(emptyMap())
+    internal val composerAttachments: StateFlow<Map<String, List<PendingComposerAttachment>>> = _composerAttachments.asStateFlow()
+    private val _attachmentUploading = MutableStateFlow(false)
+    internal val attachmentUploading: StateFlow<Boolean> = _attachmentUploading.asStateFlow()
+    private val _attachmentUploadProgress = MutableStateFlow<String?>(null)
+    internal val attachmentUploadProgress: StateFlow<String?> = _attachmentUploadProgress.asStateFlow()
+    private val _attachmentError = MutableStateFlow<String?>(null)
+    internal val attachmentError: StateFlow<String?> = _attachmentError.asStateFlow()
     private val prefs = application.getSharedPreferences("trefoil.ui", android.content.Context.MODE_PRIVATE)
     private val _keepConnected = MutableStateFlow(prefs.getBoolean(KEEP_CONNECTED, false))
     /** Opt-in: a foreground service keeps a live connection open (and auto-reconnect working) while in the background. */
@@ -866,6 +876,111 @@ class TrefoilViewModel internal constructor(
      * the draft and its ids so it can be reconciled or explicitly resent without a duplicate.
      */
     fun send(text: String) = drafts.send(text)
+    internal fun clearAttachmentError() { _attachmentError.value = null }
+    internal fun addComposerAttachments(key: String, uris: List<android.net.Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _attachmentError.value = null
+            val existing = _composerAttachments.value[key].orEmpty()
+            val resolver = getApplication<Application>().contentResolver
+            val added = mutableListOf<PendingComposerAttachment>()
+            var firstError: String? = null
+            val seenUris = existing.mapTo(mutableSetOf()) { it.uriString }
+            withContext(Dispatchers.IO) {
+                for (uri in uris) {
+                    if (!seenUris.add(uri.toString())) continue
+                    val parsed = readDocumentAttachment(resolver, uri)
+                    parsed.onSuccess { item ->
+                        val limitError = validateOutgoingAttachments((existing + added + item).map { it.spec })
+                        if (limitError != null) { if (firstError == null) firstError = limitError }
+                        else added += item
+                    }.onFailure { err ->
+                        if (firstError == null) firstError = err.message ?: "Could not attach file."
+                    }
+                }
+            }
+            if (added.isNotEmpty()) {
+                _composerAttachments.update { map -> map + (key to (map[key].orEmpty() + added)) }
+            }
+            if (firstError != null) _attachmentError.value = firstError
+        }
+    }
+    internal fun removeComposerAttachment(key: String, localId: String) {
+        _attachmentError.value = null
+        _composerAttachments.update { map ->
+            val next = map[key].orEmpty().filterNot { it.localId == localId }
+            if (next.isEmpty()) map - key else map + (key to next)
+        }
+    }
+    private fun clearComposerAttachments(key: String?) {
+        if (key == null) return
+        _composerAttachments.update { it - key }
+    }
+    private suspend fun uploadPendingAttachments(
+        environmentId: String,
+        threadId: String?,
+        items: List<PendingComposerAttachment>,
+    ): List<UploadedAttachment> {
+        if (items.isEmpty()) return emptyList()
+        val resolver = getApplication<Application>().contentResolver
+        val uploaded = mutableListOf<UploadedAttachment>()
+        _attachmentUploading.value = true
+        try {
+            items.forEachIndexed { index, item ->
+                val label = "Uploading ${index + 1}/${items.size}: ${item.spec.name}"
+                _attachmentUploadProgress.value = "$label…"
+                val result = client.uploadAttachment(
+                    spec = item.spec,
+                    openInput = {
+                        resolver.openInputStream(android.net.Uri.parse(item.uriString))
+                            ?: throw IllegalStateException("Could not open ${item.spec.name}.")
+                    },
+                    environmentId = environmentId,
+                    threadId = threadId,
+                    onProgress = { p ->
+                        val pct = if (p.totalBytes > 0L) ((p.bytesUploaded * 100L) / p.totalBytes).coerceIn(0L, 100L) else 0L
+                        _attachmentUploadProgress.value = "$label ($pct%)…"
+                    },
+                )
+                uploaded += result
+            }
+            return uploaded
+        } catch (error: Throwable) {
+            withContext(NonCancellable) {
+                uploaded.forEach { client.discardAttachment(it.id, environmentId) }
+            }
+            throw error
+        } finally {
+            _attachmentUploading.value = false
+            _attachmentUploadProgress.value = null
+        }
+    }
+    internal fun sendWithAttachments(text: String, attachments: List<PendingComposerAttachment>, attachmentKey: String?) {
+        if (attachments.isEmpty()) { drafts.send(text); return }
+        if (_attachmentUploading.value) return
+        viewModelScope.launch {
+            _notice.value = null
+            _attachmentError.value = null
+            val current = client.state.value
+            val environmentId = current.environment?.id
+            if (environmentId == null) {
+                _notice.value = "Connect before sending attachments."
+                return@launch
+            }
+            val uploaded = try {
+                uploadPendingAttachments(environmentId, threadId = if (draft.value != null) null else current.selectedThreadId, items = attachments)
+            } catch (e: CancellationException) {
+                coroutineContext.ensureActive()
+                _notice.value = "File upload was cancelled."
+                return@launch
+            } catch (e: Exception) {
+                _notice.value = e.message ?: "Could not upload attachments."
+                return@launch
+            }
+            clearComposerAttachments(attachmentKey)
+            drafts.send(text, uploaded)
+        }
+    }
     /**
      * A composer message for an existing thread: [mode] null on an idle thread, else the follow-up delivery. Sent once through
      * the draft-clearing client (a failed or uncertain outcome keeps the draft and shows a notice; nothing is ever replayed)
@@ -876,16 +991,30 @@ class TrefoilViewModel internal constructor(
         _sendsInFlight.update { it + submission.id }
         viewModelScope.launch {
             _notice.value = null
+            _attachmentError.value = null
             val current = client.state.value
+            var uploaded = emptyList<UploadedAttachment>()
             val failure = if (current.environment?.id != submission.environmentId || current.selectedThreadId != submission.threadId) {
                 "The conversation changed before the message was sent. Send it again."
             } else try {
-                if (mode == null) composerClient.sendMessage(submission.text) else composerClient.sendMessage(submission.text, mode)
+                val envId = submission.environmentId
+                if (submission.attachments.isNotEmpty() && envId != null) {
+                    uploaded = uploadPendingAttachments(envId, submission.threadId, submission.attachments)
+                }
+                if (mode == null) composerClient.sendMessage(submission.text, uploaded)
+                else composerClient.sendMessage(submission.text, mode, uploaded)
+                clearComposerAttachments(submission.attachmentKey)
                 null
             }
             catch (e: CancellationException) { coroutineContext.ensureActive(); UNCERTAIN_MESSAGE }
             catch (_: UncertainOutcomeException) { UNCERTAIN_MESSAGE }
-            catch (e: Exception) { e.message ?: "Could not send the message." }
+            catch (e: Exception) {
+                val envId = submission.environmentId
+                if (uploaded.isNotEmpty() && envId != null) {
+                    withContext(NonCancellable) { uploaded.forEach { client.discardAttachment(it.id, envId) } }
+                }
+                e.message ?: "Could not send the message."
+            }
             if (failure != null) _notice.value = failure
             // Outcome first, so there is never a moment when the id is in neither set.
             _sendOutcomes.update { it + (submission.id to if (failure == null) SendOutcome.Accepted else SendOutcome.Failed) }
@@ -1773,7 +1902,9 @@ internal fun List<SavedEnvironment>.withReconnected(configured: SavedEnvironment
  */
 internal class ComposerDraftSettlingClient(private val inner: TrefoilClient, private val store: ComposerDraftStore) : TrefoilClient by inner {
     override suspend fun sendMessage(text: String) = settling(text) { inner.sendMessage(text) }
+    override suspend fun sendMessage(text: String, attachments: List<UploadedAttachment>) = settling(text) { inner.sendMessage(text, attachments) }
     override suspend fun sendMessage(text: String, mode: FollowUpMode) = settling(text) { inner.sendMessage(text, mode) }
+    override suspend fun sendMessage(text: String, mode: FollowUpMode, attachments: List<UploadedAttachment>) = settling(text) { inner.sendMessage(text, mode, attachments) }
 
     private suspend fun settling(text: String, send: suspend () -> Unit) {
         val state = inner.state.value
@@ -1791,8 +1922,9 @@ internal class ComposerDraftSettlingClient(private val inner: TrefoilClient, pri
      * with fresh ids, otherwise this fails without dispatching. The identity is persisted before dispatch; if that
      * write fails the launch still goes out (fail open: only a retry after a restart loses its identity).
      */
-    override suspend fun launchThread(draft: ThreadDraft, firstMessage: String): String {
-        val environment = inner.state.value.environment?.id ?: return inner.launchThread(draft, firstMessage)
+    override suspend fun launchThread(draft: ThreadDraft, firstMessage: String): String = launchThread(draft, firstMessage, emptyList())
+    override suspend fun launchThread(draft: ThreadDraft, firstMessage: String, attachments: List<UploadedAttachment>): String {
+        val environment = inner.state.value.environment?.id ?: return inner.launchThread(draft, firstMessage, attachments)
         val key = ComposerDraftKey.NewThread(environment, draft.projectId)
         store.awaitLoaded()
         var launch = draft
@@ -1809,7 +1941,7 @@ internal class ComposerDraftSettlingClient(private val inner: TrefoilClient, pri
                 launch = draft.copy(threadId = UUID.randomUUID().toString(), commandId = UUID.randomUUID().toString())
         }
         store.recordLaunch(key, launch.threadId, launch.commandId, firstMessage)
-        val id = try { inner.launchThread(launch, firstMessage) }
+        val id = try { inner.launchThread(launch, firstMessage, attachments) }
         catch (e: CancellationException) { throw e }
         catch (e: UncertainOutcomeException) { throw e }
         catch (e: Exception) { if (!resend) store.dropLaunch(key, launch.commandId); throw e }
@@ -1825,8 +1957,11 @@ internal class ComposerDraftSettlingClient(private val inner: TrefoilClient, pri
 /** Counts the mutations [ThreadDraftController] sends, so a route switch can wait for them to settle. */
 internal class MutationTrackingClient(private val inner: TrefoilClient, private val inFlight: AtomicInteger) : TrefoilClient by inner {
     override suspend fun sendMessage(text: String) = inFlight.tracked { inner.sendMessage(text) }
+    override suspend fun sendMessage(text: String, attachments: List<UploadedAttachment>) = inFlight.tracked { inner.sendMessage(text, attachments) }
     override suspend fun sendMessage(text: String, mode: FollowUpMode) = inFlight.tracked { inner.sendMessage(text, mode) }
+    override suspend fun sendMessage(text: String, mode: FollowUpMode, attachments: List<UploadedAttachment>) = inFlight.tracked { inner.sendMessage(text, mode, attachments) }
     override suspend fun launchThread(draft: ThreadDraft, firstMessage: String) = inFlight.tracked { inner.launchThread(draft, firstMessage) }
+    override suspend fun launchThread(draft: ThreadDraft, firstMessage: String, attachments: List<UploadedAttachment>) = inFlight.tracked { inner.launchThread(draft, firstMessage, attachments) }
     override suspend fun setRuntimeMode(mode: RuntimeMode) = inFlight.tracked { inner.setRuntimeMode(mode) }
     override suspend fun setModel(model: ModelOption) = inFlight.tracked { inner.setModel(model) }
     override suspend fun setModelOption(id: String, value: Any) = inFlight.tracked { inner.setModelOption(id, value) }
