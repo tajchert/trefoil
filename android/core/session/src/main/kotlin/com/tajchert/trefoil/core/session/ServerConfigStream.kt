@@ -8,6 +8,9 @@ import com.tajchert.trefoil.core.model.HostPressureAgent
 import com.tajchert.trefoil.core.model.HostPressureKind
 import com.tajchert.trefoil.core.model.HostPressureLevel
 import com.tajchert.trefoil.core.model.ModelOption
+import com.tajchert.trefoil.core.model.ProviderCommandCatalog
+import com.tajchert.trefoil.core.model.ProviderSkill
+import com.tajchert.trefoil.core.model.ProviderSlashCommand
 import com.tajchert.trefoil.core.protocol.objects
 import com.tajchert.trefoil.core.protocol.string
 import kotlinx.serialization.json.JsonArray
@@ -23,19 +26,13 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 /**
- * `subscribeServerConfig` opt-ins of T3 mobile (#35072): providers without per-cwd `workspaceSnapshots`, a
- * `catalogDigest` in place of machine slash commands and skills (Trefoil reads neither), and provider changes as
- * `providerStatusDeltas`. All are `Schema.optional`; older servers drop the keys and send the full shape.
- *
- * Also `omitKeybindings` (Trefoil has no keybinding UI, so the rules and their updates are dead weight) and
- * `hostPressure` (the server then streams `hostPressureUpdated`). The `hostPressure` capability is only advertised in
- * the config this very subscription returns, so the opt-in cannot wait for it: like the others it is optional and an
- * older server drops it, sending no such events. Everything that consumes the events checks they arrive.
+ * `subscribeServerConfig` opt-ins of T3 mobile (#35072): providers without per-cwd `workspaceSnapshots`,
+ * provider changes as `providerStatusDeltas` (which preserve `slashCommands` and `skills` across deltas),
+ * `omitKeybindings` (Trefoil has no keybinding UI), and `hostPressure`. All are `Schema.optional`; older
+ * servers drop unknown keys and send the full shape.
  */
 internal val SERVER_CONFIG_SUBSCRIPTION_INPUT: JsonObject = buildJsonObject {
     put("workspaceSnapshotsOnDemand", true)
-    put("providerCatalogsOnDemand", true)
-    put("providerCatalogDigests", true)
     put("providerStatusDeltas", true)
     put("omitKeybindings", true)
     put("hostPressure", true)
@@ -103,4 +100,41 @@ internal fun catalogModels(providers: List<JsonObject>): List<ModelOption> =
     providers.filter { (it["enabled"] as? JsonPrimitive)?.booleanOrNull != false }.flatMap { provider ->
         val modes = supportedRuntimeModes(provider)
         provider.objects("models").map { catalogModelOption(provider.string("instanceId"), modes, it) }
+    }
+
+/** Slash commands and enabled user-invocable skills of each enabled provider in [providers], keyed by `instanceId`. */
+internal fun catalogProviderCommands(providers: List<JsonObject>): Map<String, ProviderCommandCatalog> =
+    buildMap {
+        providers.filter { (it["enabled"] as? JsonPrimitive)?.booleanOrNull != false }.forEach { provider ->
+            val instanceId = provider.string("instanceId").trim()
+            if (instanceId.isEmpty()) return@forEach
+            val commands = provider.objects("slashCommands").mapNotNull { cmd ->
+                val name = cmd.string("name").trim().removePrefix("/")
+                if (name.isEmpty()) return@mapNotNull null
+                val description = (cmd["description"] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val inputHint = ((cmd["input"] as? JsonObject)?.get("hint") as? JsonPrimitive)?.takeUnless { it is JsonNull }?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                ProviderSlashCommand(name = name, description = description, inputHint = inputHint)
+            }.distinctBy { it.name.lowercase() }
+            val skills = provider.objects("skills").mapNotNull { skill ->
+                if ((skill["enabled"] as? JsonPrimitive)?.booleanOrNull == false) return@mapNotNull null
+                if ((skill["userInvocable"] as? JsonPrimitive)?.booleanOrNull == false) return@mapNotNull null
+                val name = skill.string("name").trim()
+                if (name.isEmpty()) return@mapNotNull null
+                val description = (skill["description"] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val shortDescription = (skill["shortDescription"] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val displayName = (skill["displayName"] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val scope = (skill["scope"] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                ProviderSkill(
+                    name = name,
+                    description = description,
+                    shortDescription = shortDescription,
+                    displayName = displayName,
+                    scope = scope,
+                    userInvocable = true,
+                )
+            }.distinctBy { it.name.lowercase() }
+            if (commands.isNotEmpty() || skills.isNotEmpty()) {
+                put(instanceId, ProviderCommandCatalog(slashCommands = commands, skills = skills))
+            }
+        }
     }

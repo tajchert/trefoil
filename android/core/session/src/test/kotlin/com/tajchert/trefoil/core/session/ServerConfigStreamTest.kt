@@ -47,8 +47,43 @@ class ServerConfigStreamTest {
     }
 
     @Test fun theSubscriptionAsksForTheSlimShapeAndNeverOmitsProviders() {
-        assertEquals(setOf("workspaceSnapshotsOnDemand", "providerCatalogsOnDemand", "providerCatalogDigests", "providerStatusDeltas", "omitKeybindings", "hostPressure"), SERVER_CONFIG_SUBSCRIPTION_INPUT.keys)
+        assertEquals(setOf("workspaceSnapshotsOnDemand", "providerStatusDeltas", "omitKeybindings", "hostPressure"), SERVER_CONFIG_SUBSCRIPTION_INPUT.keys)
         assertNull(SERVER_CONFIG_SUBSCRIPTION_INPUT["omitProviders"])
+    }
+
+    @Test fun providerCommandsAndUserInvocableSkillsAreParsedPerEnabledInstance() {
+        val providers = objects("""[
+            {
+                "instanceId":"antigravity",
+                "enabled":true,
+                "models":[],
+                "slashCommands":[
+                    {"name":"compact","description":"Compact conversation context"},
+                    {"name":"/plan","input":{"hint":"Describe what to plan"}},
+                    {"name":"compact","description":"Duplicate ignored"}
+                ],
+                "skills":[
+                    {"name":"run-workflow","shortDescription":"Run workflow script","enabled":true,"scope":"user"},
+                    {"name":"disabled-skill","enabled":false},
+                    {"name":"agent-only","enabled":true,"userInvocable":false}
+                ]
+            },
+            {
+                "instanceId":"disabled",
+                "enabled":false,
+                "models":[],
+                "slashCommands":[{"name":"ignored"}],
+                "skills":[]
+            }
+        ]""")
+        val catalog = catalogProviderCommands(providers)
+        assertEquals(setOf("antigravity"), catalog.keys)
+        val agy = catalog.getValue("antigravity")
+        assertEquals(listOf("compact", "plan"), agy.slashCommands.map { it.name })
+        assertEquals("Compact conversation context", agy.slashCommands[0].description)
+        assertEquals("Describe what to plan", agy.slashCommands[1].inputHint)
+        assertEquals(listOf("run-workflow"), agy.skills.map { it.name })
+        assertEquals("Run workflow script", agy.skills[0].shortDescription)
     }
 
     @Test fun hostPressureParsesLeniently() {

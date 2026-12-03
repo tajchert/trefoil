@@ -113,7 +113,7 @@ internal fun removeThreadReference(text: String, contextId: String): String {
 
 /* ---------- /side ---------- */
 
-private val SideCommandPrefix = Regex("^/side\\s+")
+private val SideCommandPrefix = Regex("^/(?:side|btw)\\s+", RegexOption.IGNORE_CASE)
 
 /** Whether `/side` can start a side chat from the selected thread: the server supports it and this thread may have one. */
 internal fun sideChatsAvailable(state: ClientState, isDraft: Boolean): Boolean {

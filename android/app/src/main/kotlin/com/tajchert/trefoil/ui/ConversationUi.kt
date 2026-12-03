@@ -702,7 +702,33 @@ internal fun ConversationComposer(
     var caretEnd by rememberSaveable { mutableIntStateOf(text.length) }
     var edit by remember { mutableStateOf(TextFieldValue(text, TextRange(caretStart.coerceIn(0, text.length), caretEnd.coerceIn(0, text.length)))) }
     val value = if (edit.text == text) edit else TextFieldValue(text, TextRange(text.length))
-    fun edited(next: TextFieldValue) { edit = next; caretStart = next.selection.start; caretEnd = next.selection.end; if (next.text != text) onText(next.text) }
+    // An explicit key: the picker's saved state must not depend on where the composer sits in the (wide or narrow) layout tree.
+    var modelOpen by rememberSaveable(key = "composer-model-open") { mutableStateOf(false) }
+    var dismissedSlash by remember { mutableStateOf<SlashTrigger?>(null) }
+    fun edited(next: TextFieldValue) { dismissedSlash = null; edit = next; caretStart = next.selection.start; caretEnd = next.selection.end; if (next.text != text) onText(next.text) }
+    val slashTrigger = if (state.canWrite && !waiting && value.selection.collapsed) detectSlashTrigger(value.text, value.selection.end) else null
+    val slashMenuVisible = slashTrigger != null && slashTrigger != dismissedSlash
+    val slashItems = remember(slashTrigger, state.providerCommands, state.selectedModel, state.defaultModelSelection, state.models, state.sideChatsSupported, state.threads, state.selectedThreadId, state.messages, state.canWrite, draft) {
+        if (slashTrigger == null) emptyList() else buildSlashMenuItems(slashTrigger, state, draft)
+    }
+    fun selectSlashItem(item: SlashMenuItem) {
+        val trigger = slashTrigger ?: return
+        when (val action = item.action) {
+            SlashMenuAction.OpenModelPicker -> {
+                edited(applySlashMenuSelection(value, trigger, ""))
+                if (modelPickerLoading(state.models, state.connection) || (state.canWrite && !state.busy && state.models.isNotEmpty())) {
+                    modelOpen = true
+                }
+            }
+            is SlashMenuAction.InsertText -> edited(applySlashMenuSelection(value, trigger, action.replacement))
+        }
+    }
+    val slashKeys = Modifier.onPreviewKeyEvent { event ->
+        if (slashMenuVisible && event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+            dismissedSlash = slashTrigger
+            true
+        } else false
+    }
     // Hardware keyboard: Enter sends exactly as the primary button would, Shift/Alt+Enter breaks the line. See composerEnterDecision.
     val enterKeys = Modifier.onPreviewKeyEvent { event ->
         val native = event.nativeKeyEvent
@@ -796,6 +822,7 @@ internal fun ConversationComposer(
         if (sideNotice != null) Text(sideNotice, Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("side-chat-notice"), style = noticeStyle.copy(color = c.red))
         else if (sideQuestion != null) Text(stringResource(if (sideInFlight) R.string.side_chat_starting else R.string.side_chat_hint), Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("side-chat-hint"), style = noticeStyle)
         if (draft == null && (state.queuedMessages.isNotEmpty() || state.queueHeld)) QueuedMessagesStrip(state, canWriteNow && !queueBusy, onCancelQueued, onSteerQueued, onResumeQueue, canSendNow = canWriteNow && !queueBusy && sendHeldNotice == null)
+        if (slashMenuVisible) SlashCommandMenu(slashItems, ::selectSlashItem)
         Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = c.s1, contentColor = c.text, border = BorderStroke(1.dp, c.line)) {
             Column {
                 if (split.citations.isNotEmpty()) CitationChips(split.citations, { openCitation = it }, { onFullText(removeCitation(fullText, it)) })
@@ -803,7 +830,7 @@ internal fun ConversationComposer(
                 BasicTextField(
                     value = value, onValueChange = ::edited, maxLines = if (compactHeight) 2 else 6,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = fieldColor), cursorBrush = SolidColor(c.accent),
-                    modifier = suggestionKeys.then(enterKeys).then(suggestionSwipe).focusRequester(focus)
+                    modifier = slashKeys.then(suggestionKeys).then(enterKeys).then(suggestionSwipe).focusRequester(focus)
                         // The size animation is only for the hint wrapping onto a second line; typed text must grow the field as before.
                         // It clips, so it wraps the field's padding, which has the room the 28dp accept pill overflows a line into.
                         .then(if (text.isEmpty() && !reducedMotion) Modifier.animateContentSize(tween(180)) else Modifier)
@@ -821,7 +848,7 @@ internal fun ConversationComposer(
                 )
                 // Wide pane: the 48dp button and pill targets are paid for out of this row's own top and bottom padding, so the composer keeps its height.
                 Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, top = if (layout.wide) 2.dp else 4.dp, bottom = if (layout.wide) 4.dp else 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ComposerPickers(state, draft, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, Modifier.weight(1f))
+                    ComposerPickers(state, draft, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, modelOpen = modelOpen, onModelOpenChange = { modelOpen = it }, modifier = Modifier.weight(1f))
                     // Wide: the two follow-up deliveries are visible next to the button instead of behind its long press.
                     if (layout.wide && button.offersAlternate && fullText.isNotBlank()) FollowUpChoice(button.action, state.canSteer, button.enabled, send)
                     PrimaryComposerButton(button, state.canSteer, stop, send)
@@ -950,16 +977,24 @@ private fun ReadOnlySubagentBarCard(thread: ThreadSummary, now: Long, onOpenPare
 }
 
 @Composable
-private fun ComposerPickers(state: ClientState, draft: ThreadDraft?, onSetRuntimeMode: (RuntimeMode) -> Unit, onSetModel: (ModelOption) -> Unit, onSetModelOption: (String, Any) -> Unit, onSetModelFavorite: (ModelKey, Boolean) -> Unit, modifier: Modifier = Modifier) {
+private fun ComposerPickers(
+    state: ClientState,
+    draft: ThreadDraft?,
+    onSetRuntimeMode: (RuntimeMode) -> Unit,
+    onSetModel: (ModelOption) -> Unit,
+    onSetModelOption: (String, Any) -> Unit,
+    onSetModelFavorite: (ModelKey, Boolean) -> Unit,
+    modelOpen: Boolean,
+    onModelOpenChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val c = Tf.colors
     val mode = if (draft != null) draft.runtimeMode else state.selectedRuntimeMode
     val model = if (draft != null) draft.model else state.selectedModel
     val enabled = state.canWrite && !state.busy
     var modeOpen by remember { mutableStateOf(false) }
-    // An explicit key: the picker's saved state must not depend on where the composer sits in the (wide or narrow) layout tree.
-    var modelOpen by rememberSaveable(key = "composer-model-open") { mutableStateOf(false) }
     // Ctrl+Shift+L opens the picker of the conversation on screen, under the model pill's own enabled rule (and not again while it is open).
-    RegisterShortcut(ShortcutId.ModelPicker, enabled = !modelOpen && (modelPickerLoading(state.models, state.connection) || (enabled && state.models.isNotEmpty()))) { modelOpen = true }
+    RegisterShortcut(ShortcutId.ModelPicker, enabled = !modelOpen && (modelPickerLoading(state.models, state.connection) || (enabled && state.models.isNotEmpty()))) { onModelOpenChange(true) }
     // The pills are Material Surfaces with onClick: each already has a 48dp touch area around its 32dp look (see ConversationTargetsTest).
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(Modifier.weight(1f, fill = false)) {
@@ -967,10 +1002,10 @@ private fun ComposerPickers(state: ClientState, draft: ThreadDraft?, onSetRuntim
             val explicit = if (draft != null) draft.modelOptions else state.selectedModelOptions
             val loading = modelPickerLoading(state.models, state.connection)
             val pillLabel = modelPillLabel(shown, explicit, loading)
-            TfPill(pillLabel, { modelOpen = true }, icon = TfIcons.Sparkle, enabled = loading || (enabled && state.models.isNotEmpty()), contentDescription = modelPillDescription(shown, explicit, loading))
+            TfPill(pillLabel, { onModelOpenChange(true) }, icon = TfIcons.Sparkle, enabled = loading || (enabled && state.models.isNotEmpty()), contentDescription = modelPillDescription(shown, explicit, loading))
             if (modelOpen) ModelPickerSheet(
                 models = pickerModels(state.models, model, state.selectedProviderLocked, draft != null), providers = state.providers,
-                current = shown, explicit = explicit, enabled = enabled, dismiss = { modelOpen = false },
+                current = shown, explicit = explicit, enabled = enabled, dismiss = { onModelOpenChange(false) },
                 onSetModel = onSetModel, onSetModelOption = onSetModelOption, threadSelection = draft == null,
                 preferences = state.modelPreferences, canWriteSettings = state.canWriteSettings, onToggleFavorite = onSetModelFavorite,
                 loading = loading,
@@ -981,7 +1016,7 @@ private fun ComposerPickers(state: ClientState, draft: ThreadDraft?, onSetRuntim
         val reasoning = effortShown?.reasoning
         if (reasoning != null && effort != null) {
             val choices = reasoning.selectableChoices
-            TfIconPill(TfIcons.effort(effortBarCount(choices.indexOfFirst { it.id == effort.id }, choices.size)), { modelOpen = true },
+            TfIconPill(TfIcons.effort(effortBarCount(choices.indexOfFirst { it.id == effort.id }, choices.size)), { onModelOpenChange(true) },
                 enabled = enabled && state.models.isNotEmpty(), contentDescription = "${reasoning.label.ifBlank { "Reasoning" }}: ${effort.label}")
         }
         Box {

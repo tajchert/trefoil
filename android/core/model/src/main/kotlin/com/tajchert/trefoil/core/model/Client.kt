@@ -266,6 +266,8 @@ data class ClientState(
     val threadActionsConfigured: Boolean = false,
     val settlementUndo: SettlementUndo? = null,
     val providers: List<ProviderInstance> = emptyList(),
+    /** Slash commands and skills advertised by each enabled provider instance, keyed by `instanceId`. */
+    val providerCommands: Map<String, ProviderCommandCatalog> = emptyMap(),
     val runs: List<ConversationRun> = emptyList(),
     /** Raw `orchestration.subscribePromptSuggestion` value for the selected thread; read it through [offeredPromptSuggestion]. Cleared on thread switch and disconnect. */
     val promptSuggestion: PromptSuggestion? = null,
