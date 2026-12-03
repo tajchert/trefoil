@@ -24,7 +24,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
+import kotlin.math.roundToInt
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -54,12 +57,12 @@ internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMeta
     val user = message.role == "user"
     val clipboard = LocalClipboardManager.current
     val layout = LocalConversationLayout.current
-    // Wide column: the bubble shrink-wraps up to its cap at the column's end; files sit under it (user) or at prose width.
+    // Both phone and wide columns shrink-wrap user bubbles up to their cap at the column's end; files sit under it (user) or at prose width.
     val cardWidth = if (!layout.wide) Modifier.fillMaxWidth(if (user) .86f else 1f) else Modifier.widthIn(max = (if (user) layout.bubbleMax else layout.proseMax).dp).fillMaxWidth()
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (user) Alignment.End else Alignment.Start) {
         if (user) {
             Surface(shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp), color = c.s2, contentColor = c.text,
-                modifier = if (layout.wide) Modifier.widthIn(max = layout.bubbleMax.dp) else Modifier.fillMaxWidth(.86f)) {
+                modifier = (if (layout.wide) Modifier.widthIn(max = layout.bubbleMax.dp) else Modifier.maxWidthFraction(.86f)).testTag("user-message-bubble")) {
                 // A message that quotes an assistant response shows the quote as a block, never the raw `t3-citation://` link.
                 val citations = remember(message.text) { collectAssistantCitations(message.text) }
                 SelectionContainer {
@@ -95,6 +98,13 @@ internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMeta
 }
 
 private fun messageTime(value: String?): String? = timelineInstant(value)?.let { DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withZone(ZoneId.systemDefault()).format(it) }
+
+/** Caps maximum width to [fraction] of the incoming maxWidth while letting the child shrink-wrap narrower content. */
+private fun Modifier.maxWidthFraction(fraction: Float): Modifier = layout { measurable, constraints ->
+    val maxWidth = if (constraints.hasBoundedWidth) (constraints.maxWidth * fraction).roundToInt() else constraints.maxWidth
+    val placeable = measurable.measure(constraints.copy(minWidth = minOf(constraints.minWidth, maxWidth), maxWidth = maxWidth))
+    layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+}
 
 /* ---------- Work log: flat, muted rows (after T3 Code's TimelineWorkGroupRows) ---------- */
 

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.width
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.test.*
@@ -686,5 +687,26 @@ class ConversationUiTest {
         compose.onNodeWithText("What should the agent do?").performTextInput("Second task")
         compose.onNodeWithContentDescription("Send message").performClick()
         compose.runOnIdle { assertEquals(listOf("First task", "Second task"), sends) }
+    }
+
+    @Test fun phoneUserBubbleShrinkWrapsShortMessagesAndCapsLongOnes() {
+        val longText = "This is a deliberately long message that must wrap across multiple lines. ".repeat(12)
+        compose.setContent {
+            MaterialTheme {
+                androidx.compose.foundation.layout.Column(Modifier.width(360.dp)) {
+                    MessageRow(ConversationMessage("short", "user", "Hi"), stacked = false, showMetadata = false)
+                    MessageRow(ConversationMessage("long", "user", longText), stacked = false, showMetadata = false)
+                }
+            }
+        }
+        val bubbles = compose.onAllNodesWithTag("user-message-bubble")
+        bubbles.assertCountEquals(2)
+        val shortWidth = bubbles[0].getUnclippedBoundsInRoot().width
+        val longWidth = bubbles[1].getUnclippedBoundsInRoot().width
+        // Short message shrink-wraps well below the 86% cap (~309.6dp on 360dp).
+        assertTrue("Expected short bubble to shrink-wrap, was $shortWidth", shortWidth < 150.dp)
+        // Long message wraps at ~86% of 360dp (~309.6dp) instead of filling 100%.
+        assertTrue("Expected long bubble wider than short, was $longWidth vs $shortWidth", longWidth > 250.dp)
+        assertTrue("Expected long bubble capped at 86%, was $longWidth", longWidth <= 312.dp)
     }
 }
