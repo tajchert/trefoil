@@ -179,6 +179,8 @@ class TrefoilViewModel internal constructor(
     val replyDraftPreviews: StateFlow<Map<ComposerDraftKey, ComposerDraft>> = composerDraftStore.drafts
         .map { all -> all.filterKeys { it is ComposerDraftKey.Reply }.mapValues { (_, d) -> d.copy(text = assistantCitationsToPlainText(d.text).lineSequence().map { it.trim() }.first { it.isNotEmpty() }, updatedAtMillis = 0) } }
         .distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+    /** Voice dictation for every composer; process-independent of the T3 connection. */
+    val dictation: com.tajchert.trefoil.voice.DictationController = com.tajchert.trefoil.voice.NoopDictationController
     /** The client every composer send goes through: it counts the mutation and clears the accepted reply's draft. */
     private val composerClient = ComposerDraftSettlingClient(MutationTrackingClient(client, mutationsInFlight), composerDraftStore)
     private val drafts = ThreadDraftController(viewModelScope, composerClient) { _notice.value = it }
