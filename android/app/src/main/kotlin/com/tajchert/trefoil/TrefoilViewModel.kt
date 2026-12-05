@@ -186,6 +186,18 @@ class TrefoilViewModel internal constructor(
         { com.tajchert.trefoil.voice.MediaVoiceRecorder(application) },
         java.io.File(application.cacheDir, "dictation"), android.os.SystemClock::elapsedRealtime)
     val dictation: com.tajchert.trefoil.voice.DictationController = cloudflareDictation
+    /**
+     * The single consumer of dictation results, for the whole app: a transcript goes to its composer when that one is on screen
+     * and editable (composers register with [dictationRouter]), else it is appended to its stored draft. Runs on the main thread
+     * once the stored drafts have loaded, so nothing a stopped activity would miss is held in memory.
+     */
+    internal val dictationRouter = com.tajchert.trefoil.ui.DictationRouter({ key -> composerDraftStore.get(key)?.text }, { key, text -> composerDraftStore.updateText(key, text) })
+    init {
+        viewModelScope.launch {
+            composerDraftStore.awaitLoaded()
+            dictation.transcripts.collect { dictationRouter.route(it) }
+        }
+    }
     /** The client every composer send goes through: it counts the mutation and clears the accepted reply's draft. */
     private val composerClient = ComposerDraftSettlingClient(MutationTrackingClient(client, mutationsInFlight), composerDraftStore)
     private val drafts = ThreadDraftController(viewModelScope, composerClient) { _notice.value = it }

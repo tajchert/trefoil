@@ -1,5 +1,8 @@
 package com.tajchert.trefoil.ui
 
+import android.os.Handler
+import android.os.Looper
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -28,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -98,6 +102,7 @@ import com.tajchert.trefoil.voice.DictationFailure
 import com.tajchert.trefoil.voice.DictationState
 import com.tajchert.trefoil.voice.Transcript
 import com.tajchert.trefoil.voice.VoiceSettings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.net.URLDecoder
@@ -106,47 +111,67 @@ import java.net.URLEncoder
 /**
  * What composers need for voice dictation, provided once by the activity. Null (the default) leaves the mic out, as in
  * screenshot tests and previews that do not set it up.
- * [withMicrophone] runs its action once RECORD_AUDIO is granted (asking first when needed); [openSettings] shows the Voice input sheet.
+ * [withMicrophone] runs its action once RECORD_AUDIO is granted (asking first when needed); [openSettings] shows the Voice input sheet;
+ * [router] is the view model's, which delivers every transcript.
  */
 @Stable
 internal class VoiceDictationUi(
     val controller: DictationController,
     val withMicrophone: (onGranted: () -> Unit) -> Unit,
     val openSettings: () -> Unit,
-    val inserts: DictationInserts = DictationInserts(),
+    val router: DictationRouter = DictationRouter({ null }, { _, _ -> }),
 )
 
 internal val LocalVoiceDictation = staticCompositionLocalOf<VoiceDictationUi?> { null }
 
 /**
- * The composers on screen, by dictation target. A transcript goes to the most recently shown composer of its target; one with
- * no composer on screen (or whose composer cannot take it now) is left to the caller, which appends it to the stored draft.
- * Main thread only.
+ * Delivers each transcript once: to the composer on screen for its target when that composer can take text now, else appended
+ * to the target's stored draft so no speech is lost. Composers register while they are composed; the view model is the single
+ * consumer of the controller's transcripts and calls [route] only after the stored drafts loaded. Main thread only.
  */
-internal class DictationInserts {
-    private val byTarget = HashMap<String, MutableList<(String) -> Boolean>>()
+internal class DictationRouter(
+    private val draftText: (ComposerDraftKey) -> String?,
+    private val updateDraft: (ComposerDraftKey, String) -> Unit,
+) {
+    private class Composer(val editable: () -> Boolean, val insert: (String) -> Boolean)
+    private val byTarget = HashMap<String, MutableList<Composer>>()
 
-    /** Registers [insert] for [target]; returns the call that removes it. [insert] returns false when it cannot take the text now. */
-    fun register(target: String, insert: (String) -> Boolean): () -> Unit {
-        byTarget.getOrPut(target) { mutableListOf() } += insert
-        return { byTarget[target]?.let { list -> list.removeAll { it === insert }; if (list.isEmpty()) byTarget.remove(target) } }
+    /** Bumped on every append to a stored draft, so a composer of that draft on screen can re-read it. */
+    var draftAppends by mutableIntStateOf(0)
+        private set
+
+    /**
+     * Registers a composer for [target]; returns the call that removes it. [editable] says whether it takes text now; [insert]
+     * puts the text at its cursor and returns false when it cannot (the text then goes to the stored draft).
+     */
+    fun register(target: String, editable: () -> Boolean, insert: (String) -> Boolean): () -> Unit {
+        val composer = Composer(editable, insert)
+        byTarget.getOrPut(target) { mutableListOf() } += composer
+        return { byTarget[target]?.let { list -> list.remove(composer); if (list.isEmpty()) byTarget.remove(target) } }
     }
 
-    /** True when a composer on screen took [transcript]. */
-    fun deliver(transcript: Transcript): Boolean = byTarget[transcript.target]?.lastOrNull()?.invoke(transcript.text) ?: false
+    fun isRegistered(target: String): Boolean = byTarget[target]?.isNotEmpty() == true
+
+    /** True when the most recently shown composer of [target] is on screen and takes text now. */
+    fun canInsert(target: String): Boolean = byTarget[target]?.lastOrNull()?.editable?.invoke() == true
+
+    /** Delivers [transcript]; false only for a target that names no composer draft (the text is then dropped). */
+    fun route(transcript: Transcript): Boolean {
+        if (transcript.text.isBlank()) return true
+        val composer = byTarget[transcript.target]?.lastOrNull()
+        if (composer != null && composer.editable() && composer.insert(transcript.text)) return true
+        val key = parseDictationTarget(transcript.target) ?: return false
+        val current = draftText(key).orEmpty()
+        updateDraft(key, insertTranscript(current, current.length, current.length, transcript.text).first)
+        draftAppends++
+        return true
+    }
 }
 
-/**
- * Inserts [transcript] into the composer on screen for its target, or else appends it to that target's stored draft so nothing
- * is lost. Returns false only for a target that names no composer draft.
- */
-internal fun routeTranscript(transcript: Transcript, inserts: DictationInserts, draftText: (ComposerDraftKey) -> String?, updateDraft: (ComposerDraftKey, String) -> Unit): Boolean {
-    if (transcript.text.isBlank()) return true
-    if (inserts.deliver(transcript)) return true
-    val key = parseDictationTarget(transcript.target) ?: return false
-    val current = draftText(key).orEmpty()
-    updateDraft(key, insertTranscript(current, current.length, current.length, transcript.text).first)
-    return true
+/** Stops a recording whose composer is no longer on screen (a thread switch, a closed sheet): it transcribes into the stored draft. */
+internal fun stopOrphanedRecording(controller: DictationController, router: DictationRouter, target: String) {
+    val state = controller.state.value
+    if (state is DictationState.Recording && state.target == target && !router.isRegistered(target)) controller.stop()
 }
 
 /** Stable target string of a composer draft: the controller's opaque `target`, parsed back by [parseDictationTarget]. */
@@ -244,23 +269,37 @@ private fun DictationState.phase(): DictationPhase = when (this) {
 
 /**
  * A composer's action row: [idle] normally, the dictation bar (recording, transcribing or failed) while dictation for [target]
- * runs. Also registers [onInsert] so a transcript for [target] lands at this composer's cursor while it is on screen;
- * [onInsert] returns false when the composer cannot take it (the text then goes to the stored draft).
+ * runs. Also registers [onInsert] so a transcript for [target] lands at this composer's cursor while it is on screen and
+ * [editable]; [onInsert] returns false when the composer cannot take it (the text then goes to the stored draft). A recording
+ * whose composer leaves the screen (other than for a configuration change) is stopped and transcribed into the stored draft.
  */
 @Composable
-internal fun DictationActionRow(target: String?, onInsert: (String) -> Boolean, barModifier: Modifier = Modifier, idle: @Composable () -> Unit) {
+internal fun DictationActionRow(target: String?, onInsert: (String) -> Boolean, barModifier: Modifier = Modifier, editable: Boolean = true, idle: @Composable () -> Unit) {
     val ui = LocalVoiceDictation.current
     if (ui == null || target == null) { idle(); return }
     val latestInsert by rememberUpdatedState(onInsert)
+    val latestTarget by rememberUpdatedState(target)
+    val latestEditable by rememberUpdatedState(editable)
+    val activity = LocalActivity.current
     // A polite live region speaks "Transcript inserted" after each insertion; the tick re-arms it for the next one.
     var insertedTick by remember { mutableIntStateOf(0) }
     DisposableEffect(ui, target) {
-        val remove = ui.inserts.register(target) { text -> latestInsert(text).also { if (it) insertedTick++ } }
-        onDispose(remove)
+        // Bound to the target it registered with: after a switch the composer's state belongs to another draft, so it declines.
+        val remove = ui.router.register(target, { latestEditable && latestTarget == target }) { text ->
+            latestTarget == target && latestInsert(text).also { if (it) insertedTick++ }
+        }
+        onDispose {
+            remove()
+            // Checked a frame later: a composer that only moved (a layout change) registers again before then.
+            if (activity?.isChangingConfigurations != true) Handler(Looper.getMainLooper()).post { stopOrphanedRecording(ui.controller, ui.router, target) }
+        }
     }
     var announcement by remember { mutableStateOf("") }
     LaunchedEffect(insertedTick) {
         if (insertedTick == 0) return@LaunchedEffect
+        // Cleared first, so a second insertion within the window is a change the screen reader announces again.
+        announcement = ""
+        delay(150)
         announcement = "Transcript inserted"
         delay(2_000)
         announcement = ""
@@ -306,6 +345,8 @@ internal fun DictationMicButton(target: String?, enabled: Boolean, hints: () -> 
             if (target == null) return@TfIconButton
             if (!settings.configured) ui.openSettings()
             else ui.withMicrophone {
+                // The grant may come after a dialog: start only if this composer is still on screen and takes text.
+                if (!ui.router.canInsert(target)) return@withMicrophone
                 haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
                 ui.controller.start(target, dictationPrompt(ui.controller.settings.value, latestHints))
             }
@@ -403,6 +444,18 @@ private fun LevelMeter(level: Float, modifier: Modifier) {
 
 /* ---------- Voice input settings ---------- */
 
+/** Microphone access was denied for good: dictation needs it turned on in the app's system settings. */
+@Composable
+internal fun MicrophoneBlockedDialog(onOpenSettings: () -> Unit, onDismiss: () -> Unit) {
+    val c = Tf.colors
+    AlertDialog(onDismissRequest = onDismiss, containerColor = c.sheet, shape = RoundedCornerShape(28.dp),
+        icon = { Icon(TfIcons.Mic, null, tint = c.muted) },
+        title = { Text("Microphone is off") },
+        text = { Text("Dictation needs microphone access. Turn it on for Trefoil in system settings.", color = c.muted) },
+        confirmButton = { TextButton(onClick = { onDismiss(); onOpenSettings() }, modifier = Modifier.handPointer()) { Text("Open settings") } },
+        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.handPointer()) { Text("Not now") } })
+}
+
 /** The Voice input settings as a sheet (dialog on wide windows). */
 @Composable
 internal fun VoiceSettingsSheet(controller: DictationController, onDismiss: () -> Unit) {
@@ -426,10 +479,13 @@ internal fun VoiceSettingsContent(controller: DictationController, onDismiss: ()
     var useHints by rememberSaveable { mutableStateOf(settings.useThreadHints) }
     var check by remember { mutableStateOf(initialCheck) }
     var busy by remember { mutableStateOf(false) }
+    // A save that failed; never contains the token.
+    var saveError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
-    suspend fun save(tokenValue: String? = token.trim().ifEmpty { null }) {
-        controller.saveSettings(accountId.trim(), tokenValue, language, useHints)
-        if (tokenValue != null) token = ""
+    suspend fun save(tokenValue: String? = token.trim().ifEmpty { null }): Boolean {
+        saveError = saveVoiceSettings { controller.saveSettings(accountId.trim(), tokenValue, language, useHints) }
+        if (saveError == null && tokenValue != null) token = ""
+        return saveError == null
     }
     Column(modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, bottom = 20.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -440,10 +496,10 @@ internal fun VoiceSettingsContent(controller: DictationController, onDismiss: ()
             Text("Dictate into any composer. Audio goes to Cloudflare Workers AI (Whisper) on your own account and is deleted once transcribed.",
                 style = TrefoilType.preview, color = c.muted)
             Text("CLOUDFLARE", style = TrefoilType.section, color = c.muted, modifier = Modifier.padding(top = 4.dp))
-            OutlinedTextField(accountId, { accountId = it; check = null }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Account ID") },
+            OutlinedTextField(accountId, { accountId = it; check = null; saveError = null }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Account ID") },
                 textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = MonoFamily, fontSize = 15.sp), shape = TfFieldShape, colors = tfFieldColors(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, autoCorrectEnabled = false))
-            OutlinedTextField(token, { token = it; check = null }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(if (settings.hasToken) "API token · saved" else "API token") },
+            OutlinedTextField(token, { token = it; check = null; saveError = null }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(if (settings.hasToken) "API token · saved" else "API token") },
                 placeholder = { if (settings.hasToken) Text("Saved · leave blank to keep") },
                 visualTransformation = PasswordVisualTransformation(), shape = TfFieldShape, colors = tfFieldColors(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
@@ -451,7 +507,7 @@ internal fun VoiceSettingsContent(controller: DictationController, onDismiss: ()
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Create a token at dash.cloudflare.com → My Profile → API Tokens → “Workers AI” template. The account ID is on the Workers AI overview.",
                     style = TrefoilType.meta, color = c.muted, modifier = Modifier.weight(1f))
-                if (settings.hasToken) TextButton(onClick = { scope.launch { busy = true; try { save(tokenValue = ""); check = null } finally { busy = false } } }, enabled = !busy,
+                if (settings.hasToken) TextButton(onClick = { scope.launch { busy = true; try { if (save(tokenValue = "")) check = null } finally { busy = false } } }, enabled = !busy,
                     modifier = Modifier.handPointer()) { Text("Remove token", color = c.red) }
             }
             Text("LANGUAGE", style = TrefoilType.section, color = c.muted, modifier = Modifier.padding(top = 4.dp))
@@ -476,26 +532,46 @@ internal fun VoiceSettingsContent(controller: DictationController, onDismiss: ()
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text("Use thread context as hints", style = TrefoilType.rowTitle.copy(fontSize = 15.sp), color = c.text)
-                    Text("Sends file and code names from the open thread so Whisper spells them right.", style = TrefoilType.meta, color = c.muted)
+                    Text("Sends file and code names from the open thread, and your draft so far, so Whisper spells them right.", style = TrefoilType.meta, color = c.muted)
                 }
                 Switch(useHints, null, colors = SwitchDefaults.colors(checkedTrackColor = c.accent, checkedThumbColor = c.onAccent, uncheckedTrackColor = c.s2, uncheckedBorderColor = c.line, uncheckedThumbColor = c.muted))
             }
-            check?.let { result ->
+            val result = saveError?.let { it to false } ?: check?.let { credentialCheckMessage(it) to (it == CredentialCheck.Ok) }
+            result?.let { (message, ok) ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
-                    Box(Modifier.size(8.dp).background(if (result == CredentialCheck.Ok) c.green else c.red, CircleShape))
-                    Text(credentialCheckMessage(result), style = TrefoilType.meta, color = c.text)
+                    Box(Modifier.size(8.dp).background(if (ok) c.green else c.red, CircleShape))
+                    Text(message, style = TrefoilType.meta, color = c.text)
                 }
             }
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                 if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = c.accent, trackColor = c.s2, strokeWidth = 2.dp)
-                OutlinedButton(onClick = { scope.launch { busy = true; try { save(); check = controller.verifyCredentials() } finally { busy = false } } },
+                OutlinedButton(onClick = { scope.launch { busy = true; try { if (save()) check = verifyVoiceCredentials(controller) } finally { busy = false } } },
                     enabled = !busy && accountId.isNotBlank() && (settings.hasToken || token.isNotBlank()), modifier = Modifier.heightIn(min = 48.dp).handPointer(),
                     border = androidx.compose.foundation.BorderStroke(1.dp, c.line), colors = ButtonDefaults.outlinedButtonColors(contentColor = c.text)) { Text("Test") }
-                Button(onClick = { scope.launch { busy = true; try { save(); onDismiss() } finally { busy = false } } }, enabled = !busy,
+                Button(onClick = { scope.launch { busy = true; try { if (save()) onDismiss() } finally { busy = false } } }, enabled = !busy,
                     modifier = Modifier.heightIn(min = 48.dp).handPointer(), colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent)) { Text("Save") }
             }
         }
     }
 }
 
+/** Runs a settings save; null when it worked, else a short message that never repeats the token. Cancellation propagates. */
+internal suspend fun saveVoiceSettings(save: suspend () -> Unit): String? = try {
+    save(); null
+} catch (e: CancellationException) {
+    throw e
+} catch (_: IllegalArgumentException) {
+    "Token contains invalid characters."
+} catch (_: Exception) {
+    "Couldn't save. Try again."
+}
+
+/** [DictationController.verifyCredentials], with an unexpected failure reported as [CredentialCheck.Error]. */
+internal suspend fun verifyVoiceCredentials(controller: DictationController): CredentialCheck = try {
+    controller.verifyCredentials()
+} catch (e: CancellationException) {
+    throw e
+} catch (_: Exception) {
+    CredentialCheck.Error
+}

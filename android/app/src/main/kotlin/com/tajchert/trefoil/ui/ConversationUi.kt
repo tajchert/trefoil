@@ -200,13 +200,27 @@ internal fun Conversation(
     var text by rememberSaveable(state.environment?.id, composerKey) { mutableStateOf(editorKey?.let { composerDrafts.get(it)?.text }.orEmpty()) }
     // The store loads asynchronously: a stored draft that arrives later fills an untouched, empty composer, never one the user edited.
     var edited by rememberSaveable(state.environment?.id, composerKey) { mutableStateOf(false) }
-    LaunchedEffect(editorKey, composerDrafts.loaded) {
-        if (composerDrafts.loaded && !edited && text.isBlank()) editorKey?.let { composerDrafts.get(it)?.text }?.takeIf { it.isNotBlank() }?.let { text = it }
+    // The stored draft as this composer last wrote or read it (null until the store loaded). A different stored text was written
+    // elsewhere (a transcript appended while the composer was away or read-only) and is newer than the restored editor text, so it wins.
+    var syncedDraft by rememberSaveable(state.environment?.id, composerKey) {
+        mutableStateOf(if (composerDrafts.loaded) editorKey?.let { composerDrafts.get(it)?.text }.orEmpty() else null)
+    }
+    val draftAppends = LocalVoiceDictation.current?.router?.draftAppends ?: 0
+    LaunchedEffect(editorKey, composerDrafts.loaded, draftAppends) {
+        if (!composerDrafts.loaded) return@LaunchedEffect
+        val stored = editorKey?.let { composerDrafts.get(it)?.text }.orEmpty()
+        val synced = syncedDraft
+        syncedDraft = stored
+        if (stored.isBlank()) return@LaunchedEffect
+        if ((!edited && text.isBlank()) || (synced != null && stored != synced && stored != text)) text = stored
     }
     var editRevision by rememberSaveable(state.environment?.id, composerKey) { mutableStateOf(0) }
     // The last `/side` failure (or a reference that did not fit), shown above the composer until the text is edited again.
     var sideNotice by rememberSaveable(state.environment?.id, composerKey) { mutableStateOf<String?>(null) }
-    fun editText(value: String) { text = value; edited = true; editRevision++; sideNotice = null; if (composerDrafts.loaded) editorKey?.let { composerDrafts.updateText(it, value) } }
+    fun editText(value: String) {
+        text = value; edited = true; editRevision++; sideNotice = null
+        if (composerDrafts.loaded) editorKey?.let { composerDrafts.updateText(it, value); syncedDraft = composerDrafts.get(it)?.text.orEmpty() }
+    }
     var submitted by rememberSaveable(state.environment?.id, composerKey) { mutableStateOf<String?>(null) }
     // Every message and queued message present at submission: a confirmation must be something new (an older identical one moving into the timeline is not).
     var idsAtSend by rememberSaveable(state.environment?.id, composerKey) { mutableStateOf(arrayListOf<String>()) }

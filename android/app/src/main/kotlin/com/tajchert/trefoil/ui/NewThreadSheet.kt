@@ -214,6 +214,16 @@ internal fun NewThreadSheetContent(
         restored.offeredEffort(saved.effort)?.let { chosenEffort = it }
         restored.offeredFast(saved.fastMode)?.let { chosenFast = it }
     }
+    // The selected project's stored prompt as this sheet last saw it. Every edit writes through, so a different stored text was
+    // written elsewhere (a transcript appended while the field was read-only) and wins over the field.
+    var syncedPrompt by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(composerDrafts.drafts, loaded, projectId, environmentId) {
+        if (!loaded || environmentId == null || projectId.isEmpty()) return@LaunchedEffect
+        val stored = composerDrafts.get(ComposerDraftKey.NewThread(environmentId, projectId))?.text.orEmpty()
+        val synced = syncedPrompt
+        syncedPrompt = stored
+        if (synced != null && stored.isNotBlank() && stored != synced && stored != prompt) prompt = stored
+    }
     val allowedModes = allowedRuntimeModes(model)
     val mode = resolveRuntimeMode(RuntimeMode.fromWire(chosenMode) ?: defaults.runtimeMode, allowedModes)
     // Write-through: every user change goes to the store (it debounces); initial composition never writes, so it cannot
@@ -265,8 +275,8 @@ internal fun NewThreadSheetContent(
     val dictationKey = environmentId?.let { env -> projectId.takeIf { it.isNotEmpty() }?.let { ComposerDraftKey.NewThread(env, it) } }
     val dictationTarget = dictationKey?.dictationTarget()
     fun insertDictation(transcript: String): Boolean {
-        // Before the drafts load the field is read-only; the transcript then goes to the stored draft instead.
-        if (!loaded) return false
+        // A read-only field (drafts loading, a start in flight) takes nothing; the transcript then goes to the stored draft.
+        if (!promptEditable) return false
         val (next, cursor) = insertTranscript(promptValue.text, promptValue.selection.min, promptValue.selection.max, transcript)
         promptEdit = TextFieldValue(next, TextRange(cursor))
         if (next != prompt) { prompt = next; touched = true; persist(text = next) }
@@ -364,7 +374,7 @@ internal fun NewThreadSheetContent(
                 ),
             )
             val actionRowPadding = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp, top = 2.dp)
-            DictationActionRow(dictationTarget, ::insertDictation, actionRowPadding) { Row(Modifier.fillMaxWidth().then(actionRowPadding), verticalAlignment = Alignment.CenterVertically) {
+            DictationActionRow(dictationTarget, ::insertDictation, actionRowPadding, editable = promptEditable) { Row(Modifier.fillMaxWidth().then(actionRowPadding), verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.weight(1f))
                 DictationMicButton(dictationTarget, enabled = promptEditable,
                     hints = { dictationHintInput(state, dictationKey!!, promptValue.text.substring(0, promptValue.selection.min.coerceIn(0, promptValue.text.length))) })

@@ -41,12 +41,11 @@ import com.tajchert.trefoil.ui.SideChatUi
 import com.tajchert.trefoil.ui.ThreadWorkspaceUi
 import com.tajchert.trefoil.ui.TrefoilApp
 import com.tajchert.trefoil.ui.LocalMcpSignIn
-import com.tajchert.trefoil.ui.DictationInserts
 import com.tajchert.trefoil.ui.LocalVoiceDictation
 import com.tajchert.trefoil.ui.TrefoilTheme
 import com.tajchert.trefoil.ui.VoiceDictationUi
 import com.tajchert.trefoil.ui.VoiceSettingsSheet
-import com.tajchert.trefoil.ui.routeTranscript
+import com.tajchert.trefoil.ui.MicrophoneBlockedDialog
 import com.tajchert.trefoil.voice.DictationState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -123,43 +122,48 @@ class MainActivity : ComponentActivity() {
         // Denied changes nothing else: the keep-alive service still runs, and Android only hides its notifications.
         permissionRequests.finished()
     }
-    /** Every notification permission request goes through here, so one user action never opens two dialogs. */
+    /** Every permission request (notifications and the microphone) goes through here, so the app never opens two dialogs at once. */
     private val permissionRequests: SinglePermissionRequest = SinglePermissionRequest { notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }
     private fun notificationPermissionGranted() = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
         checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     private fun requestNotificationPermission() {
         if (notificationPermissionGranted()) return
-        // A toggle's request counts as the one-time request too.
-        uiPrefs.edit().putBoolean(AGENT_NOTIFICATION_PERMISSION_ASKED, true).apply()
-        permissionRequests.request()
+        // A toggle's request counts as the one-time request too, once its dialog actually opened.
+        if (permissionRequests.request()) uiPrefs.edit().putBoolean(AGENT_NOTIFICATION_PERMISSION_ASKED, true).apply()
     }
     private val uiPrefs by lazy { getSharedPreferences("trefoil.ui", MODE_PRIVATE) }
     /** What a mic tap does once RECORD_AUDIO is granted; dropped on denial and with the activity (a rotation asks for a new tap). */
     private var pendingMicrophoneAction: (() -> Unit)? = null
     private val microphonePermission: androidx.activity.result.ActivityResultLauncher<String> = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        microphoneRequests.finished()
+        permissionRequests.finished()
         val action = pendingMicrophoneAction
         pendingMicrophoneAction = null
-        if (granted) action?.invoke()
-        else Toast.makeText(this, if (shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) "Allow microphone access to dictate."
-            else "Microphone access is off for Trefoil. Turn it on in system settings to dictate.", Toast.LENGTH_LONG).show()
+        when {
+            granted -> action?.invoke()
+            shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) -> Toast.makeText(this, "Allow microphone access to dictate.", Toast.LENGTH_LONG).show()
+            // Denied for good (or Android no longer asks): only the app's system settings can turn it on.
+            else -> microphoneBlocked = true
+        }
     }
-    /** One microphone dialog at a time: a second mic tap while it shows is dropped. */
-    private val microphoneRequests: SinglePermissionRequest = SinglePermissionRequest { microphonePermission.launch(Manifest.permission.RECORD_AUDIO) }
+    /** Shows the "Microphone is off" dialog with its Open settings action. */
+    private var microphoneBlocked by mutableStateOf(false)
+    /** A mic tap while a permission dialog shows is dropped (the shared [permissionRequests]). */
     private fun withMicrophone(action: () -> Unit) {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) { action(); return }
-        if (microphoneRequests.request()) pendingMicrophoneAction = action
+        if (permissionRequests.request { microphonePermission.launch(Manifest.permission.RECORD_AUDIO) }) pendingMicrophoneAction = action
     }
-    /** Composers on screen that take dictated text; transcripts for others go to their stored drafts. */
-    private val dictationInserts = DictationInserts()
+    private fun openAppSettings() {
+        try { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))) }
+        catch (_: android.content.ActivityNotFoundException) { Toast.makeText(this, "Open Settings › Apps › Trefoil › Permissions to allow the microphone.", Toast.LENGTH_LONG).show() }
+    }
     /**
      * Agent notifications are on by default, so on Android 13+ the permission is asked once without a toggle: the first time a
      * machine is connected while the setting is on and the permission is missing. Denial changes nothing else.
      */
     private fun askNotificationPermissionOnce() {
         if (!shouldAskAgentNotificationPermission(Build.VERSION.SDK_INT, connected = true, model.agentNotifications.value, notificationPermissionGranted(), uiPrefs.getBoolean(AGENT_NOTIFICATION_PERMISSION_ASKED, false))) return
-        uiPrefs.edit().putBoolean(AGENT_NOTIFICATION_PERMISSION_ASKED, true).apply()
-        permissionRequests.request()
+        // Asked only once the dialog opened: one blocked by another permission dialog asks again on the next connection.
+        if (permissionRequests.request()) uiPrefs.edit().putBoolean(AGENT_NOTIFICATION_PERMISSION_ASKED, true).apply()
     }
     /** The "Keep connected in background" toggle; turning it on asks for the notification permission on Android 13+. */
     fun onKeepConnectedChange(enabled: Boolean) {
@@ -220,15 +224,6 @@ class MainActivity : ComponentActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 combine(model.state.map { it.connection == com.tajchert.trefoil.core.model.ConnectionStatus.Connected }.distinctUntilChanged(), model.agentNotifications) { connected, on -> connected && on }
                     .collect { if (it) askNotificationPermissionOnce() }
-            }
-        }
-        lifecycleScope.launch {
-            // Dictation results: into the composer of their target when it is on screen, else appended to its stored draft.
-            // Resumed only, so a composer restored after a rotation has registered before a waiting transcript is delivered.
-            repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                model.dictation.transcripts.collect { transcript ->
-                    routeTranscript(transcript, dictationInserts, { model.composerDraft(it)?.text }, model::updateComposerDraftText)
-                }
             }
         }
         lifecycleScope.launch {
@@ -310,7 +305,7 @@ class MainActivity : ComponentActivity() {
                 mcpSignInUi(mcpSignInState, state, model.mcpSignIn)
             }
             var voiceSettingsOpen by rememberSaveable { mutableStateOf(false) }
-            val voiceUi = remember { VoiceDictationUi(model.dictation, ::withMicrophone, { voiceSettingsOpen = true }, dictationInserts) }
+            val voiceUi = remember { VoiceDictationUi(model.dictation, ::withMicrophone, { voiceSettingsOpen = true }, model.dictationRouter) }
             ProvideWindowFold { CompositionLocalProvider(LocalMcpSignIn provides mcpSignInUi, LocalVoiceDictation provides voiceUi) { TrefoilApp(
                 onThreadShown = model::setThreadShown,
                 onHtmlPreviewTheme = model::setHtmlPreviewTheme,
@@ -404,6 +399,7 @@ class MainActivity : ComponentActivity() {
                 pullRequests = pullRequestUi,
             )
                 if (voiceSettingsOpen) TrefoilTheme { VoiceSettingsSheet(model.dictation) { voiceSettingsOpen = false } }
+                if (microphoneBlocked) TrefoilTheme { MicrophoneBlockedDialog(::openAppSettings) { microphoneBlocked = false } }
             } }
         }
     }
@@ -421,10 +417,12 @@ internal const val AGENT_NOTIFICATION_PERMISSION_ASKED = "agentNotificationPermi
 internal class SinglePermissionRequest(private val launch: () -> Unit) {
     private var inFlight = false
     /** Launches the dialog unless one is showing; true when it launched. */
-    fun request(): Boolean {
+    fun request(): Boolean = request(launch)
+    /** Launches [dialog] (another permission's) unless a dialog is showing; true when it launched. */
+    fun request(dialog: () -> Unit): Boolean {
         if (inFlight) return false
         inFlight = true
-        try { launch() } catch (e: RuntimeException) { inFlight = false; throw e }
+        try { dialog() } catch (e: RuntimeException) { inFlight = false; throw e }
         return true
     }
     fun finished() { inFlight = false }
