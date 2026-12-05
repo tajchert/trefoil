@@ -98,7 +98,7 @@ internal fun MachineStatusIndicator(status: MachineStatus, modifier: Modifier = 
     if (status.inProgress) WorkingSpinner(modifier, size = size * 1.6f, color = status.color(c)) else StatusDot(status.color(c), modifier, size = size)
 }
 
-/** Overflow (⋮) button with the app menu (screen sessions, limits & usage, machines, connect, disconnect). */
+/** Overflow (⋮) button with the app menu (screen sessions, limits & usage, machines, connect, voice input, disconnect). */
 @Composable
 internal fun ShellMenuButton(state: ClientState, actions: ShellActions, tint: Color) {
     var open by remember { mutableStateOf(false) }
@@ -123,6 +123,11 @@ internal fun ColumnScope.ShellMenuItems(state: ClientState, actions: ShellAction
         onClick = { close(); actions.onMachines() })
     DropdownMenuItem(text = { Text("Connect machine") }, enabled = !state.busy, leadingIcon = { Icon(TfIcons.Plus, null, Modifier.size(20.dp)) },
         onClick = { close(); actions.onConnectMachine() })
+    // Voice input works without a machine (only internet), so it is offered whatever the connection.
+    LocalVoiceDictation.current?.let { voice ->
+        DropdownMenuItem(text = { Text("Voice input…") }, leadingIcon = { Icon(TfIcons.Mic, null, Modifier.size(20.dp)) },
+            onClick = { close(); voice.openSettings() })
+    }
     if (actions.onKeepConnectedChange != null || actions.onAgentNotificationsChange != null) HorizontalDivider(Modifier.padding(vertical = 4.dp))
     if (actions.onKeepConnectedChange != null) DropdownMenuItem(text = { Text("Keep connected in background") },
         trailingIcon = { Checkbox(checked = actions.keepConnected, onCheckedChange = null) },

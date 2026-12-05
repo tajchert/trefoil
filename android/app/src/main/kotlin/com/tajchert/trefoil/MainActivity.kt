@@ -41,6 +41,14 @@ import com.tajchert.trefoil.ui.SideChatUi
 import com.tajchert.trefoil.ui.ThreadWorkspaceUi
 import com.tajchert.trefoil.ui.TrefoilApp
 import com.tajchert.trefoil.ui.LocalMcpSignIn
+import com.tajchert.trefoil.ui.DictationInserts
+import com.tajchert.trefoil.ui.LocalVoiceDictation
+import com.tajchert.trefoil.ui.TrefoilTheme
+import com.tajchert.trefoil.ui.VoiceDictationUi
+import com.tajchert.trefoil.ui.VoiceSettingsSheet
+import com.tajchert.trefoil.ui.routeTranscript
+import com.tajchert.trefoil.voice.DictationState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.CompositionLocalProvider
 import com.tajchert.trefoil.ui.issues.IssuesUi
 import com.tajchert.trefoil.notifications.AgentAlertNotifier
@@ -126,6 +134,24 @@ class MainActivity : ComponentActivity() {
         permissionRequests.request()
     }
     private val uiPrefs by lazy { getSharedPreferences("trefoil.ui", MODE_PRIVATE) }
+    /** What a mic tap does once RECORD_AUDIO is granted; dropped on denial and with the activity (a rotation asks for a new tap). */
+    private var pendingMicrophoneAction: (() -> Unit)? = null
+    private val microphonePermission: androidx.activity.result.ActivityResultLauncher<String> = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        microphoneRequests.finished()
+        val action = pendingMicrophoneAction
+        pendingMicrophoneAction = null
+        if (granted) action?.invoke()
+        else Toast.makeText(this, if (shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) "Allow microphone access to dictate."
+            else "Microphone access is off for Trefoil. Turn it on in system settings to dictate.", Toast.LENGTH_LONG).show()
+    }
+    /** One microphone dialog at a time: a second mic tap while it shows is dropped. */
+    private val microphoneRequests: SinglePermissionRequest = SinglePermissionRequest { microphonePermission.launch(Manifest.permission.RECORD_AUDIO) }
+    private fun withMicrophone(action: () -> Unit) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) { action(); return }
+        if (microphoneRequests.request()) pendingMicrophoneAction = action
+    }
+    /** Composers on screen that take dictated text; transcripts for others go to their stored drafts. */
+    private val dictationInserts = DictationInserts()
     /**
      * Agent notifications are on by default, so on Android 13+ the permission is asked once without a toggle: the first time a
      * machine is connected while the setting is on and the permission is missing. Denial changes nothing else.
@@ -151,6 +177,8 @@ class MainActivity : ComponentActivity() {
     }
     override fun onStop() {
         model.pause()
+        // Android silences the microphone in the background: leaving the app ends a recording and transcribes what was said.
+        if (!isChangingConfigurations && model.dictation.state.value is DictationState.Recording) model.dictation.stop()
         // While keep-alive runs, link checks and reconnect-when-online need network changes in the background too.
         if (!model.keepAliveActive.value) unregisterNetworkCallback()
         super.onStop()
@@ -192,6 +220,15 @@ class MainActivity : ComponentActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 combine(model.state.map { it.connection == com.tajchert.trefoil.core.model.ConnectionStatus.Connected }.distinctUntilChanged(), model.agentNotifications) { connected, on -> connected && on }
                     .collect { if (it) askNotificationPermissionOnce() }
+            }
+        }
+        lifecycleScope.launch {
+            // Dictation results: into the composer of their target when it is on screen, else appended to its stored draft.
+            // Resumed only, so a composer restored after a rotation has registered before a waiting transcript is delivered.
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                model.dictation.transcripts.collect { transcript ->
+                    routeTranscript(transcript, dictationInserts, { model.composerDraft(it)?.text }, model::updateComposerDraftText)
+                }
             }
         }
         lifecycleScope.launch {
@@ -272,7 +309,9 @@ class MainActivity : ComponentActivity() {
             val mcpSignInUi = remember(mcpSignInState, state.environment?.id, state.connection, state.canManageProviders) {
                 mcpSignInUi(mcpSignInState, state, model.mcpSignIn)
             }
-            ProvideWindowFold { CompositionLocalProvider(LocalMcpSignIn provides mcpSignInUi) { TrefoilApp(
+            var voiceSettingsOpen by rememberSaveable { mutableStateOf(false) }
+            val voiceUi = remember { VoiceDictationUi(model.dictation, ::withMicrophone, { voiceSettingsOpen = true }, dictationInserts) }
+            ProvideWindowFold { CompositionLocalProvider(LocalMcpSignIn provides mcpSignInUi, LocalVoiceDictation provides voiceUi) { TrefoilApp(
                 onThreadShown = model::setThreadShown,
                 onHtmlPreviewTheme = model::setHtmlPreviewTheme,
                 usageOpenRequest = usageRequest,
@@ -363,7 +402,9 @@ class MainActivity : ComponentActivity() {
                 onAgentNotificationsChange = ::onAgentNotificationsChange,
                 changes = changesUi,
                 pullRequests = pullRequestUi,
-            ) } }
+            )
+                if (voiceSettingsOpen) TrefoilTheme { VoiceSettingsSheet(model.dictation) { voiceSettingsOpen = false } }
+            } }
         }
     }
 }

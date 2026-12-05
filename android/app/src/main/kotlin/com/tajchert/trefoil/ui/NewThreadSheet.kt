@@ -260,6 +260,18 @@ internal fun NewThreadSheetContent(
     // The field edits a TextFieldValue that follows the prompt (as the message box does), so the key handler can see an IME composition.
     var promptEdit by remember { mutableStateOf(TextFieldValue(prompt, TextRange(prompt.length))) }
     val promptValue = if (promptEdit.text == prompt) promptEdit else TextFieldValue(prompt, TextRange(prompt.length))
+    // Voice dictation into the prompt: the project's NewThread draft key is the target, the same one a new-thread conversation uses.
+    val promptEditable = !state.busy && loaded
+    val dictationKey = environmentId?.let { env -> projectId.takeIf { it.isNotEmpty() }?.let { ComposerDraftKey.NewThread(env, it) } }
+    val dictationTarget = dictationKey?.dictationTarget()
+    fun insertDictation(transcript: String): Boolean {
+        // Before the drafts load the field is read-only; the transcript then goes to the stored draft instead.
+        if (!loaded) return false
+        val (next, cursor) = insertTranscript(promptValue.text, promptValue.selection.min, promptValue.selection.max, transcript)
+        promptEdit = TextFieldValue(next, TextRange(cursor))
+        if (next != prompt) { prompt = next; touched = true; persist(text = next) }
+        return true
+    }
 
     val activity = remember(state.threads) { projectActivity(state.threads) }
     val ordered = remember(state.projects, activity) { projectsByRecentActivity(state.projects, activity) }
@@ -342,7 +354,7 @@ internal fun NewThreadSheetContent(
     val editor: @Composable (Dp, Boolean) -> Unit = { top, collapsesPicker ->
         Column(Modifier.padding(top = top).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(c.s1).border(1.dp, c.line, RoundedCornerShape(24.dp))) {
             TextField(
-                promptValue, { promptEdit = it; if (it.text != prompt) { prompt = it.text; touched = true; persist(text = it.text) } }, Modifier.fillMaxWidth().heightIn(min = 140.dp).onFocusChanged { if (it.isFocused && collapsesPicker && selectedProject != null) collapsePicker() }, minLines = 5, maxLines = 10, enabled = !state.busy && loaded,
+                promptValue, { promptEdit = it; if (it.text != prompt) { prompt = it.text; touched = true; persist(text = it.text) } }, Modifier.fillMaxWidth().heightIn(min = 140.dp).onFocusChanged { if (it.isFocused && collapsesPicker && selectedProject != null) collapsePicker() }, minLines = 5, maxLines = 10, enabled = promptEditable,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, lineHeight = 24.sp),
                 placeholder = { Text("What should the agent do?", fontSize = 17.sp, lineHeight = 24.sp) },
                 colors = TextFieldDefaults.colors(
@@ -351,13 +363,16 @@ internal fun NewThreadSheetContent(
                     cursorColor = c.accent, focusedPlaceholderColor = c.muted, unfocusedPlaceholderColor = c.muted,
                 ),
             )
-            Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 8.dp, top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            val actionRowPadding = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp, top = 2.dp)
+            DictationActionRow(dictationTarget, ::insertDictation, actionRowPadding) { Row(Modifier.fillMaxWidth().then(actionRowPadding), verticalAlignment = Alignment.CenterVertically) {
                 Spacer(Modifier.weight(1f))
+                DictationMicButton(dictationTarget, enabled = promptEditable,
+                    hints = { dictationHintInput(state, dictationKey!!, promptValue.text.substring(0, promptValue.selection.min.coerceIn(0, promptValue.text.length))) })
                 TfTooltip("Start") { FilledIconButton(
                     onClick = { model?.let { start(ThreadDraft(projectId, it, mode, modelOptions = it.validOptions(explicitOptions)), prompt) } }, enabled = canStart, modifier = Modifier.size(48.dp).focusRing().handPointer(canStart),
                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = c.accent, contentColor = c.onAccent, disabledContainerColor = c.accent.copy(alpha = .35f), disabledContentColor = c.onAccent.copy(alpha = .7f)),
                 ) { Icon(TfIcons.Send, "Start") } }
-            }
+            } }
         }
 
         FlowRow(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

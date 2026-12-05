@@ -40,6 +40,7 @@ import com.tajchert.trefoil.core.model.ClientState
 import com.tajchert.trefoil.core.model.MachineProbe
 import com.tajchert.trefoil.core.model.SavedEnvironment
 import com.tajchert.trefoil.ui.InterFamily
+import com.tajchert.trefoil.ui.LocalVoiceDictation
 import com.tajchert.trefoil.ui.MachineStatusIndicator
 import com.tajchert.trefoil.ui.ShellActions
 import com.tajchert.trefoil.ui.ShellMenuItems
@@ -309,6 +310,10 @@ internal fun ShellDrawerSheet(model: ShellNavModel, drawerState: DrawerState, cl
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = c.line)
             Text("Machines", style = TrefoilType.meta, color = c.muted, modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp).semantics { heading() })
             MachineMenuItems(model, close)
+            LocalVoiceDictation.current?.let { voice ->
+                DropdownMenuItem(text = { Text("Voice input…") }, leadingIcon = { Icon(TfIcons.Mic, null, Modifier.size(20.dp)) },
+                    onClick = { close(); voice.openSettings() })
+            }
             val actions = model.actions
             if (actions.onKeepConnectedChange != null || actions.onAgentNotificationsChange != null || actions.onDisconnect != null) HorizontalDivider(Modifier.padding(vertical = 4.dp), color = c.line)
             if (actions.onKeepConnectedChange != null) DropdownMenuItem(text = { Text("Keep connected in background") },

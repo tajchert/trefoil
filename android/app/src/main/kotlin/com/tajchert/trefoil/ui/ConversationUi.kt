@@ -703,6 +703,16 @@ internal fun ConversationComposer(
     var edit by remember { mutableStateOf(TextFieldValue(text, TextRange(caretStart.coerceIn(0, text.length), caretEnd.coerceIn(0, text.length)))) }
     val value = if (edit.text == text) edit else TextFieldValue(text, TextRange(text.length))
     fun edited(next: TextFieldValue) { edit = next; caretStart = next.selection.start; caretEnd = next.selection.end; if (next.text != text) onText(next.text) }
+    // Voice dictation: this composer's draft key is its target; a transcript lands at the selection (replacing it). See VoiceDictationUi.kt.
+    val dictationKey = state.environment?.id?.let { environment ->
+        if (draft != null) ComposerDraftKey.NewThread(environment, draft.projectId) else state.selectedThreadId?.let { ComposerDraftKey.Reply(environment, it) }
+    }
+    val dictationTarget = dictationKey?.dictationTarget()
+    fun insertDictation(transcript: String): Boolean {
+        val (next, cursor) = insertTranscript(value.text, value.selection.min, value.selection.max, transcript)
+        edited(TextFieldValue(next, TextRange(cursor)))
+        return true
+    }
     // Hardware keyboard: Enter sends exactly as the primary button would, Shift/Alt+Enter breaks the line. See composerEnterDecision.
     val enterKeys = Modifier.onPreviewKeyEvent { event ->
         val native = event.nativeKeyEvent
@@ -820,11 +830,17 @@ internal fun ConversationComposer(
                     },
                 )
                 // Wide pane: the 48dp button and pill targets are paid for out of this row's own top and bottom padding, so the composer keeps its height.
-                Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, top = if (layout.wide) 2.dp else 4.dp, bottom = if (layout.wide) 4.dp else 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ComposerPickers(state, draft, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, Modifier.weight(1f))
-                    // Wide: the two follow-up deliveries are visible next to the button instead of behind its long press.
-                    if (layout.wide && button.offersAlternate && fullText.isNotBlank()) FollowUpChoice(button.action, state.canSteer, button.enabled, send)
-                    PrimaryComposerButton(button, state.canSteer, stop, send)
+                val actionRowPadding = Modifier.padding(start = 10.dp, end = 6.dp, top = if (layout.wide) 2.dp else 4.dp, bottom = if (layout.wide) 4.dp else 6.dp)
+                // While this composer dictates, the recording, transcribing or failed bar takes the action row's place at the same height.
+                DictationActionRow(dictationTarget, ::insertDictation, actionRowPadding) {
+                    Row(Modifier.fillMaxWidth().then(actionRowPadding), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ComposerPickers(state, draft, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, Modifier.weight(1f))
+                        // Wide: the two follow-up deliveries are visible next to the button instead of behind its long press.
+                        if (layout.wide && button.offersAlternate && fullText.isNotBlank()) FollowUpChoice(button.action, state.canSteer, button.enabled, send)
+                        DictationMicButton(dictationTarget, enabled = true,
+                            hints = { dictationHintInput(state, dictationKey!!, value.text.substring(0, value.selection.min.coerceIn(0, value.text.length))) })
+                        PrimaryComposerButton(button, state.canSteer, stop, send)
+                    }
                 }
             }
         }

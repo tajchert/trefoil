@@ -15,6 +15,22 @@ import com.tajchert.trefoil.core.model.PromptSuggestion
 import com.tajchert.trefoil.ui.PromptSuggestionUi
 import com.tajchert.trefoil.ui.adaptive.LocalCompactHeight
 import com.tajchert.trefoil.ui.ConversationComposer
+import com.tajchert.trefoil.ui.LocalVoiceDictation
+import com.tajchert.trefoil.ui.VoiceDictationUi
+import com.tajchert.trefoil.ui.VoiceSettingsContent
+import com.tajchert.trefoil.ui.dictationTarget
+import com.tajchert.trefoil.core.model.DictationLanguage
+import com.tajchert.trefoil.core.session.ComposerDraftKey
+import com.tajchert.trefoil.voice.CredentialCheck
+import com.tajchert.trefoil.voice.DictationController
+import com.tajchert.trefoil.voice.DictationFailure
+import com.tajchert.trefoil.voice.DictationState
+import com.tajchert.trefoil.voice.Transcript
+import com.tajchert.trefoil.voice.VoiceSettings
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
 
 private val fx = ConversationFixtures
 
@@ -154,3 +170,95 @@ fun Composer_Suggestion_Compact_Light() = Composer(suggesting(LongSuggestion), c
 @Preview(showBackground = true, widthDp = 400)
 @Composable
 fun Composer_Suggestion_Pending_Light() = Composer(suggesting(ShortSuggestion))
+
+/** A [DictationController] frozen in one state, for rendering the composer's dictation states. */
+private class FakeDictationController(state: DictationState, settings: VoiceSettings = ConfiguredVoice) : DictationController {
+    override val state: StateFlow<DictationState> = MutableStateFlow(state)
+    override val settings: StateFlow<VoiceSettings> = MutableStateFlow(settings)
+    override val transcripts: Flow<Transcript> = emptyFlow()
+    override fun start(target: String, prompt: String?) = Unit
+    override fun stop() = Unit
+    override fun cancel() = Unit
+    override fun retry() = Unit
+    override fun dismiss() = Unit
+    override suspend fun saveSettings(accountId: String, token: String?, language: DictationLanguage, useThreadHints: Boolean) = Unit
+    override suspend fun verifyCredentials(): CredentialCheck = CredentialCheck.Ok
+}
+
+private val ConfiguredVoice = VoiceSettings(accountId = "4f1c0e2b9a7d4c3e8b6a5d2f1e0c9b8a", hasToken = true, language = DictationLanguage.Auto, useThreadHints = true)
+
+/** The idle chat's reply composer as the dictation target. */
+private fun chatTarget(): String {
+    val state = fx.chatState()
+    return ComposerDraftKey.Reply(state.environment!!.id, state.selectedThreadId!!).dictationTarget()
+}
+
+@Composable
+private fun DictatingComposer(state: (String) -> DictationState, text: String = "", dark: Boolean = false) {
+    val controller = FakeDictationController(state(chatTarget()))
+    CompositionLocalProvider(LocalVoiceDictation provides VoiceDictationUi(controller, { it() }, {})) { Composer(fx.chatState(), text, dark) }
+}
+
+/** Idle with voice input set up: the mic sits between the pickers and Send. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400)
+@Composable
+fun Composer_Dictation_Mic_Light() = DictatingComposer({ DictationState.Idle }, "Rename the helper in ")
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun Composer_Dictation_Mic_Dark() = DictatingComposer({ DictationState.Idle }, "Rename the helper in ", dark = true)
+
+/** Recording: a red dot, the timer and the input level replace the action row; cancel and stop on the right. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400)
+@Composable
+fun Composer_Dictation_Recording_Light() = DictatingComposer({ DictationState.Recording(it, elapsedMs = 14_200, level = .62f) }, "Rename the helper in ")
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun Composer_Dictation_Recording_Dark() = DictatingComposer({ DictationState.Recording(it, elapsedMs = 14_200, level = .62f) }, "Rename the helper in ", dark = true)
+
+/** Transcribing: a spinner and cancel. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400)
+@Composable
+fun Composer_Dictation_Transcribing_Light() = DictatingComposer({ DictationState.Transcribing(it) }, "Rename the helper in ")
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun Composer_Dictation_Transcribing_Dark() = DictatingComposer({ DictationState.Transcribing(it) }, "Rename the helper in ", dark = true)
+
+/** A retryable failure keeps the audio: the message, Retry and dismiss. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400)
+@Composable
+fun Composer_Dictation_Failed_Light() = DictatingComposer({ DictationState.Failed(it, DictationFailure.Network, canRetry = true) }, "Rename the helper in ")
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun Composer_Dictation_Failed_Dark() = DictatingComposer({ DictationState.Failed(it, DictationFailure.Network, canRetry = true) }, "Rename the helper in ", dark = true)
+
+@Composable
+private fun VoiceSettings(dark: Boolean) {
+    PinnedTheme(darkTheme = dark) {
+        Surface(Modifier.fillMaxWidth(), color = com.tajchert.trefoil.ui.Tf.colors.sheet) {
+            VoiceSettingsContent(FakeDictationController(DictationState.Idle), {}, initialCheck = CredentialCheck.Ok)
+        }
+    }
+}
+
+/** Voice input settings with a saved token and a passed Test. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 760)
+@Composable
+fun VoiceSettings_Saved_Light() = VoiceSettings(dark = false)
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 760, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun VoiceSettings_Saved_Dark() = VoiceSettings(dark = true)
