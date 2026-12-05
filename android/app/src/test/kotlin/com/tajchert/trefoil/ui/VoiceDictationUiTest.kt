@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import com.tajchert.trefoil.voice.VoiceSettings
+import com.tajchert.trefoil.core.session.ComposerDraftStore
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -193,8 +195,47 @@ class VoiceDictationUiTest {
         assertEquals(TranscriptionHintInput(projectTitle = "trefoil", draftBeforeCursor = "x"), fresh)
     }
 
-    @Test fun promptIsSkippedWithoutBuildingHintsWhenHintsAreOff() {
+    @Test fun promptIsSkippedWithoutBuildingHintsWhenHintsAreOff() = runTest {
         assertNull(dictationPrompt(VoiceSettings(useThreadHints = false)) { error("hints must not be built") })
+        assertEquals("Rozmowa o kodzie. Nazwy: TrefoilViewModel.",
+            dictationPrompt(VoiceSettings(useThreadHints = true)) { TranscriptionHintInput(recentMessages = listOf("TrefoilViewModel")) })
+    }
+
+    @Test fun aTranscriptThatWouldOverfillTheStoredDraftIsNotAppended() {
+        val notices = mutableListOf<String>()
+        val texts = mutableMapOf<ComposerDraftKey, String>()
+        val router = DictationRouter({ texts[it] }, { k, v -> texts[k] = v }, { notices += it })
+        val key = ComposerDraftKey.Reply("e", "t")
+        val full = "a".repeat(ComposerDraftStore.MAX_TEXT - 3)
+        texts[key] = full
+        assertTrue(router.route(Transcript(key.dictationTarget(), "one two")))
+        assertEquals(full, texts[key])
+        assertEquals(listOf(DRAFT_FULL_MESSAGE), notices)
+        assertEquals(0, router.draftAppends)
+        assertTrue(router.route(Transcript(key.dictationTarget(), "ok")))
+        assertEquals(ComposerDraftStore.MAX_TEXT, texts[key]!!.length)
+        assertEquals(1, notices.size)
+    }
+
+    @Test fun aComposerShowsItsOwnStateAndAnOffScreenTargetsTranscriptionOrFailure() {
+        val d = Drafts()
+        val mine = ComposerDraftKey.Reply("e", "mine").dictationTarget()
+        val gone = ComposerDraftKey.Reply("e", "gone").dictationTarget()
+        d.router.register(mine, { true }) { true }
+        assertNull(shownDictationState(DictationState.Idle, mine, d.router))
+        val own = DictationState.Recording(mine, 1, 0f)
+        assertEquals(own, shownDictationState(own, mine, d.router))
+        // Another target's recording is stopped by its composer leaving; only its transcription or failure is shown here.
+        assertNull(shownDictationState(DictationState.Recording(gone, 1, 0f), mine, d.router))
+        val transcribing = DictationState.Transcribing(gone)
+        val failed = DictationState.Failed(gone, com.tajchert.trefoil.voice.DictationFailure.Network, canRetry = true)
+        assertEquals(transcribing, shownDictationState(transcribing, mine, d.router))
+        assertEquals(failed, shownDictationState(failed, mine, d.router))
+        // While that target's own composer is on screen, it shows the state there instead.
+        val remove = d.router.register(gone, { true }) { true }
+        assertNull(shownDictationState(failed, mine, d.router))
+        remove()
+        assertEquals(failed, shownDictationState(failed, mine, d.router))
     }
 
     @Test fun elapsedFormatsAsMinutesAndSeconds() {

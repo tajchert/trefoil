@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -50,11 +51,11 @@ class CloudflareDictationController(
     /** Recorder releases and file deletions; outlives [scope] so teardown in [close] still runs. */
     private val cleanup = CoroutineScope(SupervisorJob() + recorderDispatcher)
 
-    /** A clip being sent or kept for retry. */
-    private class Clip(val target: String, val file: File, val prompt: String?, val recordedMs: Long)
+    /** A clip being sent or kept for retry; [prompt] is cleared when the user turns thread hints off. */
+    private class Clip(val target: String, val file: File, var prompt: String?, val recordedMs: Long)
 
     /** One recording, from opening the microphone until [finish]. */
-    private class Session(val target: String, val file: File, val prompt: String?, val recorder: VoiceRecorder) {
+    private class Session(val target: String, val file: File, var prompt: String?, val recorder: VoiceRecorder) {
         /** [clock] time the recorder started; null while the microphone is still opening. */
         var startedAt: Long? = null
         var ticker: Job? = null
@@ -68,6 +69,10 @@ class CloudflareDictationController(
         val cutoff = wallClock() - STALE_AFTER_MS
         scope.launch(ioDispatcher) {
             audioDir.listFiles()?.filter { it.name.startsWith(FILE_PREFIX) && it.lastModified() < cutoff }?.forEach { it.delete() }
+        }
+        // Turning thread hints off also drops the prompts of the recording and of a clip kept for retry.
+        scope.launch {
+            settings.collect { if (!it.useThreadHints) { session?.prompt = null; kept?.prompt = null } }
         }
     }
 
@@ -189,9 +194,10 @@ class CloudflareDictationController(
                 val clip = Clip(s.target, s.file, s.prompt, elapsed)
                 kept = clip
                 _state.value = DictationState.Transcribing(s.target)
+                // In the cleanup scope: a cancel before or during finalization must not skip the recorder's stop and release.
+                val finalized = cleanup.async { runCatching { s.recorder.stop() }.getOrDefault(false) }
                 transcription = scope.launch {
-                    val finalized = withContext(recorderDispatcher) { s.recorder.stop() }
-                    if (finalized) send(clip) else complete(clip, TranscriptionResult.Failure(DictationFailure.Recorder))
+                    if (finalized.await()) send(clip) else complete(clip, TranscriptionResult.Failure(DictationFailure.Recorder))
                 }
             }
         }
@@ -201,7 +207,11 @@ class CloudflareDictationController(
         val result = try {
             val credentials = store.credentials()
             if (credentials == null) TranscriptionResult.Failure(DictationFailure.NotConfigured)
-            else transcriber.transcribe(credentials.accountId, credentials.token, clip.file, settings.value.language, clip.prompt, clip.recordedMs)
+            else {
+                // Checked at every upload, retries included: hints turned off since the recording started are not sent.
+                val prompt = clip.prompt.takeIf { settings.value.useThreadHints }
+                transcriber.transcribe(credentials.accountId, credentials.token, clip.file, settings.value.language, prompt, clip.recordedMs)
+            }
         } catch (e: CancellationException) { throw e } catch (_: Exception) {
             TranscriptionResult.Failure(DictationFailure.Recorder)
         }

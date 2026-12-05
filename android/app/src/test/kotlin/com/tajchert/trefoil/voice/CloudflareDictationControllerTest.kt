@@ -187,6 +187,50 @@ class CloudflareDictationControllerTest {
         assertFalse(h.recorder.file!!.exists())
     }
 
+    @Test fun `turning thread hints off drops the prompt from a retry`() = runTest {
+        val h = Harness(this)
+        h.controller.start("t", "secret names")
+        advanceTimeBy(2_000)
+        h.transcriber.respond(TranscriptionResult.Failure(DictationFailure.Network))
+        h.controller.stop()
+        runCurrent()
+        assertEquals("secret names", h.transcriber.calls[0].prompt)
+
+        h.store.state.value = h.store.state.value.copy(useThreadHints = false)
+        runCurrent()
+        h.store.state.value = h.store.state.value.copy(useThreadHints = true) // turning them back on does not restore it
+        runCurrent()
+        h.transcriber.respond(TranscriptionResult.Text("ok"))
+        h.controller.retry()
+        runCurrent()
+        assertEquals(null, h.transcriber.calls[1].prompt)
+    }
+
+    @Test fun `hints turned off while recording are not sent`() = runTest {
+        val h = Harness(this)
+        h.controller.start("t", "secret names")
+        advanceTimeBy(2_000)
+        h.store.state.value = h.store.state.value.copy(useThreadHints = false)
+        h.transcriber.respond(TranscriptionResult.Text("ok"))
+        h.controller.stop()
+        runCurrent()
+        assertEquals(null, h.transcriber.calls.single().prompt)
+    }
+
+    @Test fun `stop then cancel before finalization still releases the recorder`() = runTest {
+        val h = Harness(this)
+        h.controller.start("t", null)
+        advanceTimeBy(2_000)
+        h.controller.stop()
+        h.controller.cancel() // before the queued finalization ran
+        assertEquals(DictationState.Idle, h.state)
+        runCurrent()
+        assertTrue(h.recorder.released)
+        assertFalse(h.recorder.file!!.exists())
+        assertTrue(h.transcriber.calls.isEmpty())
+        assertEquals(DictationState.Idle, h.state)
+    }
+
     @Test fun `dismiss deletes kept audio`() = runTest {
         val h = Harness(this)
         h.controller.start("t", null)

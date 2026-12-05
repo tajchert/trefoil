@@ -243,6 +243,19 @@ fun Composer_Dictation_Failed_Light() = DictatingComposer({ DictationState.Faile
 @Composable
 fun Composer_Dictation_Failed_Dark() = DictatingComposer({ DictationState.Failed(it, DictationFailure.Network, canRetry = true) }, "Rename the helper in ", dark = true)
 
+/** A failed clip of a conversation no longer on screen: any composer shows it, labelled, with Retry and dismiss. */
+private val OtherConversation = ComposerDraftKey.Reply("env", "another-thread").dictationTarget()
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400)
+@Composable
+fun Composer_Dictation_FailedElsewhere_Light() = DictatingComposer({ DictationState.Failed(OtherConversation, DictationFailure.Network, canRetry = true) }, "Rename the helper in ")
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun Composer_Dictation_FailedElsewhere_Dark() = DictatingComposer({ DictationState.Failed(OtherConversation, DictationFailure.Network, canRetry = true) }, "Rename the helper in ", dark = true)
+
 @Composable
 private fun VoiceSettings(dark: Boolean) {
     PinnedTheme(darkTheme = dark) {

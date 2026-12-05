@@ -191,7 +191,7 @@ class TrefoilViewModel internal constructor(
      * and editable (composers register with [dictationRouter]), else it is appended to its stored draft. Runs on the main thread
      * once the stored drafts have loaded, so nothing a stopped activity would miss is held in memory.
      */
-    internal val dictationRouter = com.tajchert.trefoil.ui.DictationRouter({ key -> composerDraftStore.get(key)?.text }, { key, text -> composerDraftStore.updateText(key, text) })
+    internal val dictationRouter = com.tajchert.trefoil.ui.DictationRouter({ key -> composerDraftStore.get(key)?.text }, { key, text -> composerDraftStore.updateText(key, text) }) { _notice.value = it }
     init {
         viewModelScope.launch {
             composerDraftStore.awaitLoaded()

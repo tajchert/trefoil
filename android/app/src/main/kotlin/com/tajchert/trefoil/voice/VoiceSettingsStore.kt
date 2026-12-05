@@ -2,7 +2,6 @@ package com.tajchert.trefoil.voice
 
 import android.content.Context
 import android.util.AtomicFile
-import androidx.core.content.edit
 import com.tajchert.trefoil.core.model.DictationLanguage
 import com.tajchert.trefoil.security.ProcessKeyCache
 import com.tajchert.trefoil.security.SecretEnvelope
@@ -11,6 +10,7 @@ import java.io.File
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -77,21 +77,29 @@ class EncryptedVoiceSettingsStore(context: Context) : VoiceSettingsStore {
         cipher.doFinal(encrypted).decodeToString()
     } catch (_: Exception) { null }
 
+    /**
+     * Writes and publishes [settings] as one step that a closed sheet (a cancelled caller) cannot interrupt, so the flow never
+     * lags what is stored. A preference commit that fails is reported as an [java.io.IOException] after publishing.
+     */
     override suspend fun save(accountId: String, token: String?, language: DictationLanguage, useThreadHints: Boolean) {
         val normalized = token?.takeIf { it.isNotBlank() }?.let { requireNotNull(normalizeApiToken(it)) { "Invalid API token format" } }
-        withContext(Dispatchers.IO) {
+        withContext(Dispatchers.IO + NonCancellable) {
             synchronized(LOCK) {
-                when {
-                    token == null -> Unit
-                    normalized == null -> tokenFile.delete()
-                    else -> writeToken(normalized)
-                }
-                prefs.edit(commit = true) {
-                    putString(ACCOUNT_ID, accountId.trim()); putString(LANGUAGE, language.name); putBoolean(THREAD_HINTS, useThreadHints)
+                try {
+                    when {
+                        token == null -> Unit
+                        normalized == null -> tokenFile.delete()
+                        else -> writeToken(normalized)
+                    }
+                    val committed = prefs.edit()
+                        .putString(ACCOUNT_ID, accountId.trim()).putString(LANGUAGE, language.name).putBoolean(THREAD_HINTS, useThreadHints)
+                        .commit()
+                    if (!committed) throw java.io.IOException("Voice settings were not written")
+                } finally {
+                    state.value = readSettings()
                 }
             }
         }
-        state.value = readSettings()
     }
 
     private fun writeToken(token: String) {

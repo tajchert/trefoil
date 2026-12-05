@@ -92,6 +92,7 @@ import com.tajchert.trefoil.core.model.TranscriptionHintInput
 import com.tajchert.trefoil.core.model.buildTranscriptionPrompt
 import com.tajchert.trefoil.core.model.insertTranscript
 import com.tajchert.trefoil.core.session.ComposerDraftKey
+import com.tajchert.trefoil.core.session.ComposerDraftStore
 import com.tajchert.trefoil.ui.adaptive.TfAdaptiveSheet
 import com.tajchert.trefoil.ui.adaptive.TfIconButton
 import com.tajchert.trefoil.ui.adaptive.focusRing
@@ -103,8 +104,10 @@ import com.tajchert.trefoil.voice.DictationState
 import com.tajchert.trefoil.voice.Transcript
 import com.tajchert.trefoil.voice.VoiceSettings
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.net.URLDecoder
 import java.net.URLEncoder
 
@@ -128,13 +131,18 @@ internal val LocalVoiceDictation = staticCompositionLocalOf<VoiceDictationUi?> {
  * Delivers each transcript once: to the composer on screen for its target when that composer can take text now, else appended
  * to the target's stored draft so no speech is lost. Composers register while they are composed; the view model is the single
  * consumer of the controller's transcripts and calls [route] only after the stored drafts loaded. Main thread only.
+ * A transcript that would push the stored draft past [ComposerDraftStore.MAX_TEXT] is not appended; [notify] says so.
  */
 internal class DictationRouter(
     private val draftText: (ComposerDraftKey) -> String?,
     private val updateDraft: (ComposerDraftKey, String) -> Unit,
+    private val notify: (String) -> Unit = {},
 ) {
     private class Composer(val editable: () -> Boolean, val insert: (String) -> Boolean)
     private val byTarget = HashMap<String, MutableList<Composer>>()
+
+    /** Bumped on every register and unregister, so composition that asks [isRegistered] re-reads it when composers come and go. */
+    private var registrations by mutableIntStateOf(0)
 
     /** Bumped on every append to a stored draft, so a composer of that draft on screen can re-read it. */
     var draftAppends by mutableIntStateOf(0)
@@ -147,10 +155,17 @@ internal class DictationRouter(
     fun register(target: String, editable: () -> Boolean, insert: (String) -> Boolean): () -> Unit {
         val composer = Composer(editable, insert)
         byTarget.getOrPut(target) { mutableListOf() } += composer
-        return { byTarget[target]?.let { list -> list.remove(composer); if (list.isEmpty()) byTarget.remove(target) } }
+        registrations++
+        return {
+            byTarget[target]?.let { list -> if (list.remove(composer)) registrations++; if (list.isEmpty()) byTarget.remove(target) }
+        }
     }
 
-    fun isRegistered(target: String): Boolean = byTarget[target]?.isNotEmpty() == true
+    /** Whether a composer of [target] is on screen; observable from composition. */
+    fun isRegistered(target: String): Boolean {
+        registrations // read for snapshot observation
+        return byTarget[target]?.isNotEmpty() == true
+    }
 
     /** True when the most recently shown composer of [target] is on screen and takes text now. */
     fun canInsert(target: String): Boolean = byTarget[target]?.lastOrNull()?.editable?.invoke() == true
@@ -162,11 +177,18 @@ internal class DictationRouter(
         if (composer != null && composer.editable() && composer.insert(transcript.text)) return true
         val key = parseDictationTarget(transcript.target) ?: return false
         val current = draftText(key).orEmpty()
-        updateDraft(key, insertTranscript(current, current.length, current.length, transcript.text).first)
+        val next = insertTranscript(current, current.length, current.length, transcript.text).first
+        if (next.length > ComposerDraftStore.MAX_TEXT) {
+            notify(DRAFT_FULL_MESSAGE)
+            return true
+        }
+        updateDraft(key, next)
         draftAppends++
         return true
     }
 }
+
+internal const val DRAFT_FULL_MESSAGE = "Draft is full — transcript not inserted."
 
 /** Stops a recording whose composer is no longer on screen (a thread switch, a closed sheet): it transcribes into the stored draft. */
 internal fun stopOrphanedRecording(controller: DictationController, router: DictationRouter, target: String) {
@@ -225,9 +247,15 @@ internal fun dictationHintInput(state: ClientState, key: ComposerDraftKey, draft
     }
 }
 
-/** The Whisper prompt for a recording, or null when thread hints are off. */
-internal fun dictationPrompt(settings: VoiceSettings, input: () -> TranscriptionHintInput): String? =
-    if (settings.useThreadHints) buildTranscriptionPrompt(input(), settings.language) else null
+/**
+ * The Whisper prompt for a recording, or null when thread hints are off. [input] is read on the caller's (main) thread, where the
+ * composer state lives; the prompt is built on [Dispatchers.Default] so a long thread never stalls the UI.
+ */
+internal suspend fun dictationPrompt(settings: VoiceSettings, input: () -> TranscriptionHintInput): String? {
+    if (!settings.useThreadHints) return null
+    val hints = input()
+    return withContext(Dispatchers.Default) { buildTranscriptionPrompt(hints, settings.language) }
+}
 
 internal fun dictationFailureMessage(failure: DictationFailure): String = when (failure) {
     DictationFailure.NotConfigured -> "Set up voice input to dictate."
@@ -305,22 +333,37 @@ internal fun DictationActionRow(target: String?, onInsert: (String) -> Boolean, 
         announcement = ""
     }
     val state by ui.controller.state.collectAsState()
-    val active = state.takeIf { it.target == target && it !is DictationState.Idle }
+    val shown = shownDictationState(state, target, ui.router)
+    val foreign = shown != null && shown.target != target
     val reducedMotion = rememberAnimationsOff()
     Box {
         Box(Modifier.size(1.dp).semantics { liveRegion = LiveRegionMode.Polite; contentDescription = announcement })
-        AnimatedContent(active?.phase() ?: DictationPhase.Idle, label = "dictation-row",
+        AnimatedContent((shown?.phase() ?: DictationPhase.Idle) to foreign, label = "dictation-row",
             transitionSpec = { fadeIn(tween(if (reducedMotion) 0 else 160)) togetherWith fadeOut(tween(if (reducedMotion) 0 else 100)) },
-        ) { phase ->
+        ) { (phase, otherTarget) ->
             // The phase picks the layout; the values inside it (timer, level) read the latest state without re-running the transition.
-            val current = state.takeIf { it.target == target }
+            val current = shownDictationState(state, target, ui.router)
             when (phase) {
                 DictationPhase.Idle -> idle()
                 DictationPhase.Recording -> (current as? DictationState.Recording)?.let { DictationRecordingBar(it, ui.controller, barModifier) } ?: idle()
-                DictationPhase.Transcribing -> DictationTranscribingBar(ui.controller, barModifier)
-                DictationPhase.Failed -> (current as? DictationState.Failed)?.let { DictationFailedBar(it, ui, barModifier) } ?: idle()
+                DictationPhase.Transcribing -> DictationTranscribingBar(ui.controller, barModifier, otherTarget)
+                DictationPhase.Failed -> (current as? DictationState.Failed)?.let { DictationFailedBar(it, ui, barModifier, otherTarget) } ?: idle()
             }
         }
+    }
+}
+
+/**
+ * The dictation state a composer of [target] shows: its own recording, transcription or failure, or the transcription or failure
+ * of a target with no composer on screen (left mid-dictation), which any visible composer shows so it can be cancelled, retried
+ * or dismissed. Null shows the composer's own action row.
+ */
+internal fun shownDictationState(state: DictationState, target: String, router: DictationRouter): DictationState? {
+    val stateTarget = state.target ?: return null
+    return when {
+        stateTarget == target -> state
+        (state is DictationState.Transcribing || state is DictationState.Failed) && !router.isRegistered(stateTarget) -> state
+        else -> null
     }
 }
 
@@ -339,6 +382,7 @@ internal fun DictationMicButton(target: String?, enabled: Boolean, hints: () -> 
     val busyElsewhere = (state is DictationState.Recording || state is DictationState.Transcribing) && state.target != target
     val on = enabled && target != null && !busyElsewhere
     val latestHints by rememberUpdatedState(hints)
+    val scope = rememberCoroutineScope()
     TfIconButton(
         TfIcons.Mic, "Start dictation",
         onClick = {
@@ -348,7 +392,12 @@ internal fun DictationMicButton(target: String?, enabled: Boolean, hints: () -> 
                 // The grant may come after a dialog: start only if this composer is still on screen and takes text.
                 if (!ui.router.canInsert(target)) return@withMicrophone
                 haptics.performHapticFeedback(HapticFeedbackType.ToggleOn)
-                ui.controller.start(target, dictationPrompt(ui.controller.settings.value, latestHints))
+                // The prompt takes milliseconds off the main thread; the haptic is the tap's immediate feedback. A composer that
+                // leaves meanwhile cancels this scope, and a second tap is ignored by the controller once recording.
+                scope.launch {
+                    val prompt = dictationPrompt(ui.controller.settings.value, latestHints)
+                    if (ui.router.canInsert(target)) ui.controller.start(target, prompt)
+                }
             }
         },
         modifier = modifier.size(48.dp).focusRing(CircleShape).semantics { if (busyElsewhere) stateDescription = "Dictating in another composer" },
@@ -383,22 +432,35 @@ private fun DictationRecordingBar(state: DictationState.Recording, controller: D
     }
 }
 
+/** Label of a bar showing dictation for a composer that is no longer on screen. */
+private const val FOREIGN_DICTATION = "For another conversation"
+
+/** [foreign]: the clip belongs to a composer no longer on screen; its transcript goes to that composer's draft. */
 @Composable
-private fun DictationTranscribingBar(controller: DictationController, modifier: Modifier) {
+private fun DictationTranscribingBar(controller: DictationController, modifier: Modifier, foreign: Boolean = false) {
     val c = Tf.colors
-    DictationBarRow(modifier.testTag("dictation-transcribing")) {
+    DictationBarRow(modifier.testTag(if (foreign) "dictation-transcribing-other" else "dictation-transcribing")) {
         Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(16.dp), color = c.accent, trackColor = c.s2, strokeWidth = 2.dp) }
-        Text("Transcribing…", style = TrefoilType.meta, color = c.text, maxLines = 1, modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+        if (foreign) Column(Modifier.weight(1f).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+            Text("Transcribing…", style = TrefoilType.meta, color = c.text, maxLines = 1)
+            Text(FOREIGN_DICTATION, style = TrefoilType.meta, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        else Text("Transcribing…", style = TrefoilType.meta, color = c.text, maxLines = 1, modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
         TfIconButton(TfIcons.Close, "Cancel transcription", { controller.cancel() }, Modifier.size(48.dp), tint = c.muted, iconSize = 20.dp)
     }
 }
 
+/** [foreign]: the clip belongs to a composer no longer on screen; a retried transcript goes to that composer's draft. */
 @Composable
-private fun DictationFailedBar(state: DictationState.Failed, ui: VoiceDictationUi, modifier: Modifier) {
+private fun DictationFailedBar(state: DictationState.Failed, ui: VoiceDictationUi, modifier: Modifier, foreign: Boolean = false) {
     val c = Tf.colors
-    DictationBarRow(modifier.testTag("dictation-failed")) {
+    DictationBarRow(modifier.testTag(if (foreign) "dictation-failed-other" else "dictation-failed")) {
         Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) { Icon(TfIcons.Mic, null, Modifier.size(18.dp), tint = c.red) }
-        Text(dictationFailureMessage(state.failure), style = TrefoilType.meta, color = c.text, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        if (foreign) Column(Modifier.weight(1f).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+            Text(dictationFailureMessage(state.failure), style = TrefoilType.meta, color = c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(FOREIGN_DICTATION, style = TrefoilType.meta, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        else Text(dictationFailureMessage(state.failure), style = TrefoilType.meta, color = c.text, maxLines = 2, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
         if (state.failure.needsSettings) TfPill("Settings", { ui.controller.dismiss(); ui.openSettings() }, Modifier.handPointer(), icon = TfIcons.Settings)
         else if (state.canRetry) TfPill("Retry", { ui.controller.retry() }, Modifier.handPointer(), icon = TfIcons.Refresh, contentDescription = "Retry transcription")

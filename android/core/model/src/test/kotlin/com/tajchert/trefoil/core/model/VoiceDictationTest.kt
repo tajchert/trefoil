@@ -163,6 +163,72 @@ class VoiceDictationTest {
         assertTrue(result.endsWith("word60"))
     }
 
+    @Test fun estimatesTokensConservativelyForAsciiDiacriticsAndEmoji() {
+        assertEquals(0.3, estimateWhisperTokens("a"), 1e-9)
+        assertEquals(1.0, estimateWhisperTokens("."), 1e-9)
+        assertEquals(2.0, estimateWhisperTokens("ł"), 1e-9)
+        assertEquals(4.0, estimateWhisperTokens("😀"), 1e-9)
+    }
+
+    @Test fun keepsEmojiAndDiacriticHeavyPromptsWithinTheTokenBudget() {
+        val ranked = (0 until 30).map { "Ident${'A' + it % 26}${'A' + it / 26}" }
+        val messages = listOf(ranked.joinToString(" ") { "$it $it $it" }) // repeated so they rank by first appearance
+        val drafts = listOf(
+            "😀".repeat(168),
+            (1..40).joinToString(" ") { "zażółć$it 😀" },
+            (1..40).joinToString(" ") { "gęślą jaźń" },
+        )
+        for (draft in drafts) {
+            val result = prompt(messages, project = "Trefoil", draft = draft)!!
+            assertTrue("${estimateWhisperTokens(result)} tokens", estimateWhisperTokens(result) <= 200.0)
+            assertTrue(result.length <= 600)
+        }
+        // A word-separated draft keeps its newest words; the highest-ranked names survive and the lowest go first.
+        val polish = (1..40).joinToString(" ") { "gęślą jaźń$it" }
+        val result = prompt(messages, project = "Trefoil", draft = polish)!!
+        assertTrue(result, result.endsWith("jaźń40"))
+        val kept = result.substringAfter("Nazwy: ").substringBefore(". ").split(", ")
+        assertTrue(kept.isNotEmpty())
+        assertEquals(ranked.take(kept.size), kept)
+        assertTrue(estimateWhisperTokens(result) <= 200.0)
+    }
+
+    @Test fun trimsTheDraftTailWhenItAloneExceedsTheBudget() {
+        val draft = (1..60).joinToString(" ") { "😀😀" }
+        val result = prompt(draft = draft)!!
+        assertTrue(estimateWhisperTokens(result) <= 200.0)
+        val tail = result.removePrefix("Rozmowa o kodzie. ")
+        assertTrue(tail.isNotEmpty() && draft.endsWith(tail) && " $tail" in " $draft")
+    }
+
+    @Test fun dropsAProjectTitleThatWouldTakeTooMuchOfTheBudget() {
+        assertEquals("Rozmowa o kodzie. Nazwy: TrefoilViewModel.", prompt(listOf("TrefoilViewModel"), project = "🚀".repeat(20)))
+    }
+
+    @Test fun worstCaseInputsBuildQuickly() {
+        val inputs = listOf(
+            TranscriptionHintInput(recentMessages = List(20) { "@".repeat(4_000) }),
+            TranscriptionHintInput(recentMessages = List(20) { "a@".repeat(2_000) }),
+            TranscriptionHintInput(recentMessages = List(20) { "x@y.".repeat(1_000) }),
+            TranscriptionHintInput(recentMessages = List(20) { "a.b-c_d".repeat(600) }),
+            TranscriptionHintInput(recentMessages = List(20) { "`" + "(".repeat(3_990) + "`" }),
+            TranscriptionHintInput(recentMessages = List(20) { "`a" + "(x".repeat(1_990) + "`" }),
+            TranscriptionHintInput(recentMessages = List(20) { "`x`".repeat(1_300) }),
+            TranscriptionHintInput(recentMessages = List(20) { "https://" + "a".repeat(3_990) }),
+            TranscriptionHintInput(recentMessages = List(20) { "@".repeat(100_000) }, threadTitle = "@".repeat(100_000),
+                draftBeforeCursor = "😀 ".repeat(50_000)),
+        )
+        inputs.forEach { buildTranscriptionPrompt(it, DictationLanguage.Auto) } // warm up the JIT and the regexes
+        for (input in inputs) {
+            val best = (1..3).minOf {
+                val start = System.nanoTime()
+                buildTranscriptionPrompt(input, DictationLanguage.Auto)
+                (System.nanoTime() - start) / 1_000_000
+            }
+            assertTrue("took $best ms", best < 50)
+        }
+    }
+
     // endregion
 
     // region insertTranscript

@@ -32,14 +32,14 @@ data class TranscriptionHintInput(
  *
  * Whisper drops the first spoken word when the prompt is a bare word list, so the names are phrased as a sentence
  * (`Rozmowa o kodzie projektu X. Nazwy: a, b.`). File names and backticked spans rank first, then identifiers by
- * recency-weighted frequency. The whole prompt stays under [PROMPT_MAX_CHARS] (Whisper's limit is 224 tokens).
+ * recency-weighted frequency. Whisper reads at most 224 prompt tokens, so the prompt stays within [PROMPT_MAX_TOKENS] by the
+ * conservative [estimateWhisperTokens]: the lowest-ranked names are dropped first, then the draft tail is shortened from its start.
+ * Inputs are capped and scanned in linear time, so a long thread never stalls the tap.
  */
 fun buildTranscriptionPrompt(input: TranscriptionHintInput, language: DictationLanguage): String? {
-    val project = input.projectTitle?.collapseWhitespace()?.trimEnd('.')?.takeIf { it.isNotEmpty() && it.length <= PROJECT_MAX_CHARS }
+    val project = input.projectTitle?.take(SCAN_MAX_CHARS)?.collapseWhitespace()?.trimEnd('.')
+        ?.takeIf { it.isNotEmpty() && it.length <= PROJECT_MAX_CHARS && promptCost(it) <= PROJECT_MAX_TOKENS }
     val terms = rankedHintTerms(input).filter { it != project }
-    val tail = draftTail(input.draftBeforeCursor)
-    if (terms.isEmpty() && tail.isEmpty()) return null
-
     val english = language == DictationLanguage.English
     val intro = when {
         english && project != null -> "A conversation about the code of project $project."
@@ -47,19 +47,55 @@ fun buildTranscriptionPrompt(input: TranscriptionHintInput, language: DictationL
         project != null -> "Rozmowa o kodzie projektu $project."
         else -> "Rozmowa o kodzie."
     }
+    val tail = fitTail(draftTail(input.draftBeforeCursor), PROMPT_MAX_TOKENS - promptCost(intro) - promptCost(" "))
+    if (terms.isEmpty() && tail.isEmpty()) return null
+
     val namesLabel = if (english) "Names:" else "Nazwy:"
-    val budget = PROMPT_MAX_CHARS - (if (tail.isEmpty()) 0 else tail.length + 1)
+    val charBudget = PROMPT_MAX_CHARS - (if (tail.isEmpty()) 0 else tail.length + 1)
+    val tokenBudget = PROMPT_MAX_TOKENS - (if (tail.isEmpty()) 0 else promptCost(" $tail"))
     val fitted = mutableListOf<String>()
     var length = intro.length + 1 + namesLabel.length + 1 // "Intro. Names: " before the first name
+    var cost = promptCost("$intro $namesLabel ") + promptCost(".")
     for (term in terms) {
         if (fitted.size >= MAX_TERMS) break
         val added = term.length + (if (fitted.isEmpty()) 1 else 2) // the closing "." once, then ", " separators
-        if (length + added > budget) continue
+        val addedCost = promptCost(term) + (if (fitted.isEmpty()) 0 else promptCost(", "))
+        if (length + added > charBudget || cost + addedCost > tokenBudget) continue // a lower-ranked, shorter name may still fit
         fitted += term
         length += added
+        cost += addedCost
     }
     val sentence = if (fitted.isEmpty()) intro else "$intro $namesLabel ${fitted.joinToString(", ")}."
     return if (tail.isEmpty()) sentence else "$sentence $tail"
+}
+
+/**
+ * A conservative estimate of how many Whisper (GPT-2 style byte-level BPE) tokens [text] takes: an ASCII letter, digit or space
+ * counts 0.3, other ASCII (punctuation) 1, and every UTF-8 byte of a non-ASCII character 1 (a Polish diacritic 2, an emoji 4).
+ */
+fun estimateWhisperTokens(text: String): Double = promptCost(text) / COST_PER_TOKEN.toDouble()
+
+/** [estimateWhisperTokens] in tenths of a token, so budgets add up exactly. */
+private fun promptCost(text: String): Int {
+    var cost = 0
+    for (c in text) cost += charCost(c)
+    return cost
+}
+
+private fun charCost(c: Char): Int = when {
+    c.code < 0x80 -> if (c.isLetterOrDigit() || c == ' ') 3 else COST_PER_TOKEN
+    c.code < 0x800 -> 2 * COST_PER_TOKEN
+    c.isSurrogate() -> 2 * COST_PER_TOKEN // a pair is one 4-byte character
+    else -> 3 * COST_PER_TOKEN
+}
+
+/** The end of [tail] that costs at most [budget] tenths of a token, starting at a whole word (empty when no word fits). */
+private fun fitTail(tail: String, budget: Int): String {
+    if (promptCost(tail) <= budget) return tail
+    var cost = 0
+    var cut = tail.length
+    while (cut > 0 && cost + charCost(tail[cut - 1]) <= budget) { cut--; cost += charCost(tail[cut]) }
+    return if (tail[cut - 1] == ' ') tail.substring(cut).trim() else tail.substring(cut).substringAfter(' ', missingDelimiterValue = "").trim()
 }
 
 /**
@@ -94,6 +130,13 @@ fun insertTranscript(text: String, selectionStart: Int, selectionEnd: Int, trans
 }
 
 private const val PROMPT_MAX_CHARS = 600
+/** Whisper's prompt limit is 224 tokens; the estimate is conservative, and this leaves room for its error. */
+private const val PROMPT_MAX_TOKENS = 200 * 10
+private const val COST_PER_TOKEN = 10
+private const val PROJECT_MAX_TOKENS = 40 * 10
+/** Each title and message is scanned only up to this many characters; the draft only its last [DRAFT_SCAN_CHARS]. */
+private const val SCAN_MAX_CHARS = 4_000
+private const val DRAFT_SCAN_CHARS = 1_000
 private const val MAX_TERMS = 25
 private const val MAX_FILE_TERMS = 12
 private const val DRAFT_TAIL_CHARS = 150
@@ -105,11 +148,9 @@ private val OPENING_BRACKETS = setOf('(', '[', '{')
 private val SENTENCE_ENDS = setOf('.', '!', '?')
 
 private val URL = Regex("""(?i)\b(?:https?|ftp|wss?|ssh|file)://\S+|\bwww\.\S+""")
-private val EMAIL = Regex("""\S+@\S+\.\S+""")
 private val BACKTICKED = Regex("""(?<!`)`([^`\n]+)`(?!`)""")
 private val TOKEN = Regex("""[\p{L}\p{N}_.\-]+""")
 private val ASCII_NAME = Regex("""[A-Za-z_][A-Za-z0-9_.\-]*""")
-private val CALL_SUFFIX = Regex("""\(.*\)$""")
 
 /** Words that match an identifier shape but are prose: abbreviations and common hyphenated words. */
 private val COMMON_WORDS = setOf(
@@ -130,11 +171,11 @@ private fun rankedHintTerms(input: TranscriptionHintInput): List<String> {
     val backticked = TermScores()
     val identifiers = TermScores()
     val sources = buildList {
-        input.threadTitle?.let { add(it to 1.0) }
-        input.recentMessages.forEachIndexed { index, message -> add(message to RECENCY_DECAY.pow(index)) }
+        input.threadTitle?.let { add(it.take(SCAN_MAX_CHARS) to 1.0) }
+        input.recentMessages.forEachIndexed { index, message -> add(message.take(SCAN_MAX_CHARS) to RECENCY_DECAY.pow(index)) }
     }
     for ((raw, weight) in sources) {
-        val text = raw.replace(URL, " ").replace(EMAIL, " ")
+        val text = withoutEmails(raw.replace(URL, " "))
         BACKTICKED.findAll(text).forEach { match -> backtickTerm(match.groupValues[1])?.let { backticked.add(it, weight) } }
         TOKEN.findAll(text).forEach { match -> identifierTerm(match.value)?.let { identifiers.add(it, weight) } }
     }
@@ -144,6 +185,38 @@ private fun rankedHintTerms(input: TranscriptionHintInput): List<String> {
     }?.let(ranked::add)
     identifiers.ranked().forEach(ranked::add)
     return ranked.toList()
+}
+
+/**
+ * [text] with every whitespace-delimited word shaped like an e-mail address (`x@y.z`: a character before an `@`, and a `.`
+ * with a character on each side somewhere after it) replaced by a space. One linear pass; a regex backtracked badly on `@` runs.
+ */
+private fun withoutEmails(text: String): String {
+    if ('@' !in text) return text
+    val out = StringBuilder(text.length)
+    var start = 0
+    while (start < text.length) {
+        if (text[start].isWhitespace()) { out.append(text[start]); start++; continue }
+        var end = start
+        var at = -1
+        var lastDot = -1
+        while (end < text.length && !text[end].isWhitespace()) {
+            val c = text[end]
+            if (c == '@' && at < 0 && end > start) at = end
+            if (c == '.') lastDot = end
+            end++
+        }
+        if (at >= 0 && lastDot >= at + 2 && lastDot <= end - 2) out.append(' ') else out.append(text, start, end)
+        start = end
+    }
+    return out.toString()
+}
+
+/** [span] without a call's argument list: from its first `(` when it ends with `)`, as in `parse(input, 0)`. */
+private fun withoutCallSuffix(span: String): String {
+    if (!span.endsWith(')')) return span
+    val open = span.indexOf('(')
+    return if (open in 0 until span.length - 1) span.substring(0, open) else span
 }
 
 /** Basenames of [paths], newest first, each followed by its extension-less name when that is CamelCase. */
@@ -159,7 +232,7 @@ private fun fileTerms(paths: List<String>): List<String> = buildList {
 
 /** A single-name backticked span, without call arguments and directories; null for code or prose. */
 private fun backtickTerm(span: String): String? {
-    val name = span.trim().replace(CALL_SUFFIX, "").substringAfterLast('/').trim('.', '-')
+    val name = withoutCallSuffix(span.trim()).substringAfterLast('/').trim('.', '-')
     if (name.length !in TERM_MIN_CHARS..TERM_MAX_CHARS || !ASCII_NAME.matches(name)) return null
     if (name.lowercase() in COMMON_WORDS || name.none(Char::isLetter)) return null
     return name
@@ -204,7 +277,7 @@ private class TermScores {
 
 /** The last [DRAFT_TAIL_CHARS] characters of [draft], whitespace collapsed, starting at a whole word. */
 private fun draftTail(draft: String): String {
-    val text = draft.collapseWhitespace()
+    val text = draft.takeLast(DRAFT_SCAN_CHARS).dropWhile(Char::isLowSurrogate).collapseWhitespace()
     if (text.length <= DRAFT_TAIL_CHARS) return text
     val cut = text.length - DRAFT_TAIL_CHARS
     val tail = text.substring(cut)
