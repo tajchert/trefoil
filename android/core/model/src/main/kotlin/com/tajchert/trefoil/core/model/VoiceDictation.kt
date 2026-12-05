@@ -30,3 +30,14 @@ data class TranscriptionHintInput(
  * Implemented by the hints stream; see BRIEF.md.
  */
 fun buildTranscriptionPrompt(input: TranscriptionHintInput, language: DictationLanguage): String? = null
+
+/**
+ * Inserts [transcript] into [text], replacing the selection, with spacing and capitalisation fitted to the
+ * surroundings. Returns the new text and the cursor position after the insertion. Implemented by the hints stream.
+ */
+fun insertTranscript(text: String, selectionStart: Int, selectionEnd: Int, transcript: String): Pair<String, Int> {
+    val start = selectionStart.coerceIn(0, text.length)
+    val end = selectionEnd.coerceIn(start, text.length)
+    val inserted = transcript.trim()
+    return (text.substring(0, start) + inserted + text.substring(end)) to (start + inserted.length)
+}
