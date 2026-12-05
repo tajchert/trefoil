@@ -180,7 +180,12 @@ class TrefoilViewModel internal constructor(
         .map { all -> all.filterKeys { it is ComposerDraftKey.Reply }.mapValues { (_, d) -> d.copy(text = assistantCitationsToPlainText(d.text).lineSequence().map { it.trim() }.first { it.isNotEmpty() }, updatedAtMillis = 0) } }
         .distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
     /** Voice dictation for every composer; process-independent of the T3 connection. */
-    val dictation: com.tajchert.trefoil.voice.DictationController = com.tajchert.trefoil.voice.NoopDictationController
+    private val cloudflareDictation = com.tajchert.trefoil.voice.CloudflareDictationController(
+        viewModelScope, com.tajchert.trefoil.voice.EncryptedVoiceSettingsStore(application),
+        com.tajchert.trefoil.voice.CloudflareWhisperClient(AppHttp.client),
+        { com.tajchert.trefoil.voice.MediaVoiceRecorder(application) },
+        java.io.File(application.cacheDir, "dictation"), android.os.SystemClock::elapsedRealtime)
+    val dictation: com.tajchert.trefoil.voice.DictationController = cloudflareDictation
     /** The client every composer send goes through: it counts the mutation and clears the accepted reply's draft. */
     private val composerClient = ComposerDraftSettlingClient(MutationTrackingClient(client, mutationsInFlight), composerDraftStore)
     private val drafts = ThreadDraftController(viewModelScope, composerClient) { _notice.value = it }
@@ -1609,6 +1614,7 @@ class TrefoilViewModel internal constructor(
 
     override fun onCleared() {
         flushComposerDrafts() // on the store's own scope; viewModelScope is already cancelled
+        cloudflareDictation.close() // releases the microphone and drops unsent audio
         // Nothing observes the connection after this, so no alert could be cleared any more.
         agentAlerts.cancelAll()
         if (keepAlive) { _keepAliveActive.value = false; try { keepAliveControl.stop(getApplication()) } catch (_: Exception) {} }

@@ -83,6 +83,7 @@ dependencies {
     testImplementation(libs.glance.appwidget.testing)
     testImplementation(libs.work.testing)
     testImplementation(libs.coroutines.test)
+    testImplementation(libs.mockwebserver)
     testImplementation(platform(libs.compose.bom))
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
