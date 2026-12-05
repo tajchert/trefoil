@@ -62,12 +62,15 @@ internal fun hostPressureThreadNote(pressure: HostPressure, agent: HostPressureA
 
 private fun trimmedNumber(value: Double): String = String.format(Locale.ROOT, "%.1f", value).removeSuffix(".0")
 
-/** Binary units like T3 mobile's `formatBytes`: "512 MB", "1.5 GB". */
+/**
+ * Binary units like T3 mobile's `formatBytes`: "512 MB", "1.5 GB". The unit is chosen after rounding, so a size just under the
+ * next unit reads "1 MB", never "1024 KB".
+ */
 internal fun formatHostBytes(bytes: Long): String {
     val units = listOf("B", "KB", "MB", "GB", "TB")
     var value = bytes.coerceAtLeast(0).toDouble()
     var unit = 0
-    while (value >= 1024 && unit < units.lastIndex) { value /= 1024; unit++ }
+    while (unit < units.lastIndex && (if (unit == 0) value >= 1024 else trimmedNumber(value).toDouble() >= 1024)) { value /= 1024; unit++ }
     return if (unit == 0) "${value.toLong()} B" else "${trimmedNumber(value)} ${units[unit]}"
 }
 

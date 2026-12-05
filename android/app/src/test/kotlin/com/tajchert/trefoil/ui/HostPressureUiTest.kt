@@ -29,6 +29,18 @@ class HostPressureUiTest {
         assertEquals("3 TB", formatHostBytes(3L * 1024 * 1024 * 1024 * 1024))
     }
 
+    @Test fun bytesJustUnderTheNextUnitRoundIntoIt() {
+        assertEquals("1023 B", formatHostBytes(1023)); assertEquals("1 KB", formatHostBytes(1024))
+        assertEquals("1 MB", formatHostBytes(1_048_575)); assertEquals("1 GB", formatHostBytes(1_073_741_823))
+        assertEquals("1023.9 KB", formatHostBytes(1_048_473))
+    }
+
+    @Test fun fileLabelsRoundIntoTheNextUnit() {
+        assertEquals("1023 B", fileByteLabel(1023)); assertEquals("1.0 KB", fileByteLabel(1024))
+        assertEquals("1.0 MB", fileByteLabel(1_048_575)); assertEquals("1.0 GB", fileByteLabel(1_073_741_823))
+        assertEquals("1023.9 KB", fileByteLabel(1_048_473)); assertEquals("2048.0 GB", fileByteLabel(2048L * 1024 * 1024 * 1024))
+    }
+
     @Test fun agentUsageIsCoresOnlyWhenRankedByCpuAndKnown() {
         assertEquals("1.5 GB", hostPressureAgentUsage(agent("t", cores = 2.0), HostPressureKind.Memory))
         assertEquals("2 cores", hostPressureAgentUsage(agent("t", cores = 2.0), HostPressureKind.Cpu))

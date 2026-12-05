@@ -97,9 +97,14 @@ internal fun DownloadFileCard(reference: RemoteFileReference, modifier: Modifier
     }
 }
 
-internal fun fileByteLabel(bytes: Long): String = when {
-    bytes < 1024 -> "${bytes.coerceAtLeast(0)} B"
-    bytes < 1024 * 1024 -> String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0)
-    bytes < 1024 * 1024 * 1024 -> String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024))
-    else -> String.format(Locale.ROOT, "%.1f GB", bytes / (1024.0 * 1024 * 1024))
+/** One decimal in binary units; the unit is chosen after rounding, so a size just under the next unit reads "1.0 MB", never "1024.0 KB". */
+internal fun fileByteLabel(bytes: Long): String {
+    if (bytes < 1024) return "${bytes.coerceAtLeast(0)} B"
+    var value = bytes / 1024.0
+    for (unit in listOf("KB", "MB")) {
+        val text = String.format(Locale.ROOT, "%.1f", value)
+        if (text.toDouble() < 1024) return "$text $unit"
+        value /= 1024
+    }
+    return String.format(Locale.ROOT, "%.1f GB", value)
 }
