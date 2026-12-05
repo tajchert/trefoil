@@ -3,7 +3,12 @@ package com.tajchert.trefoil.voice
 import com.tajchert.trefoil.core.model.DictationLanguage
 import java.io.File
 import java.util.Base64
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -16,6 +21,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -117,7 +123,7 @@ class CloudflareWhisperClientTest {
 
     @Test fun `verify checks the user token then probes the model`() = runBlocking {
         server.enqueue(MockResponse().setBody("""{"success":true,"result":{"status":"active"}}"""))
-        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"success":false,"errors":[{"code":8001}]}"""))
+        server.enqueue(MockResponse().setResponseCode(400).setBody(BAD_INPUT_BODY))
         assertEquals(CredentialCheck.Ok, client.verify("acct123", FAKE_TOKEN))
         assertEquals("/client/v4/user/tokens/verify", server.takeRequest().path)
         val probe = server.takeRequest()
@@ -128,7 +134,7 @@ class CloudflareWhisperClientTest {
     @Test fun `verify falls back to the account token endpoint`() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(401))
         server.enqueue(MockResponse().setBody("""{"success":true,"result":{"status":"active"}}"""))
-        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(MockResponse().setResponseCode(404).setBody(NO_ACCOUNT_BODY))
         assertEquals(CredentialCheck.AccountNotFound, client.verify("acct123", FAKE_TOKEN))
         server.takeRequest()
         assertEquals("/client/v4/accounts/acct123/tokens/verify", server.takeRequest().path)
@@ -146,6 +152,67 @@ class CloudflareWhisperClientTest {
         assertEquals(CredentialCheck.MissingCredentials, client.verify(" ", FAKE_TOKEN))
     }
 
+    @Test fun `verify accepts only the bad-input 400 as a reachable model`() = runBlocking {
+        server.enqueue(MockResponse().setBody(ACTIVE_BODY))
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"success":false,"errors":[{"code":8001,"message":"AiError: Invalid input"}]}"""))
+        assertEquals(CredentialCheck.Error, client.verify("acct123", FAKE_TOKEN))
+        server.enqueue(MockResponse().setBody(ACTIVE_BODY))
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"success":false,"errors":[{"code":"x","message":{"a":1}}]}"""))
+        assertEquals(CredentialCheck.Error, client.verify("acct123", FAKE_TOKEN))
+        server.enqueue(MockResponse().setBody(ACTIVE_BODY))
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}"""))
+        assertEquals(CredentialCheck.Unauthorized, client.verify("acct123", FAKE_TOKEN))
+        server.enqueue(MockResponse().setBody(ACTIVE_BODY))
+        server.enqueue(MockResponse().setResponseCode(403).setBody(NO_ACCOUNT_BODY))
+        assertEquals(CredentialCheck.AccountNotFound, client.verify("acct123", FAKE_TOKEN))
+    }
+
+    @Test fun `wrong-typed JSON fields read as absent instead of throwing`() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"success":true,"result":{"text":{"nested":1}}}"""))
+        assertEquals(TranscriptionResult.Failure(DictationFailure.Server), transcribe())
+        server.enqueue(MockResponse().setBody("""{"success":"yes","result":{"text":"Hello there","transcription_info":{"duration":"2","duration_after_vad":{}},"segments":[{"no_speech_prob":"0.9"},7]}}"""))
+        assertEquals(TranscriptionResult.Text("Hello there"), transcribe())
+        server.enqueue(MockResponse().setBody("""{"success":true,"result":[1,2]}"""))
+        assertEquals(TranscriptionResult.Failure(DictationFailure.Server), transcribe())
+        server.enqueue(MockResponse().setBody("""{"success":true,"result":{"status":{"active":true}}}"""))
+        assertEquals(CredentialCheck.Unauthorized, client.verify("acct123", FAKE_TOKEN))
+    }
+
+    @Test fun `malformed tokens never reach a header`() = runBlocking {
+        assertEquals("abc-DEF_123", normalizeApiToken(" abc-DEF_123\n"))
+        assertEquals("abcdef", normalizeApiToken("abc\r\ndef"))
+        assertNull(normalizeApiToken("abc\u0001def"))
+        assertNull(normalizeApiToken("zażółć"))
+        assertNull(normalizeApiToken("  "))
+        assertEquals(TranscriptionResult.Failure(DictationFailure.Unauthorized),
+            client.transcribe("acct123", "abc\ndef", audio, DictationLanguage.Auto, null, 4_000))
+        assertEquals(CredentialCheck.Unauthorized, client.verify("acct123", "abc\ndef"))
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun `missing or oversized audio is a recorder failure`() {
+        audio.writeBytes(ByteArray((CloudflareWhisperClient.MAX_AUDIO_BYTES + 1).toInt()))
+        assertEquals(TranscriptionResult.Failure(DictationFailure.Recorder), transcribe())
+        audio.delete()
+        assertEquals(TranscriptionResult.Failure(DictationFailure.Recorder), transcribe())
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun `cancelling while the body is still streaming cancels the call`() = runBlocking {
+        val base = OkHttpClient()
+        val stalling = CloudflareWhisperClient(base, server.url("/client/v4"))
+        server.enqueue(success("x".repeat(10_000)).throttleBody(16, 10, TimeUnit.SECONDS))
+        val job = launch(Dispatchers.IO) { stalling.transcribe("acct123", FAKE_TOKEN, audio, DictationLanguage.Auto, null, 4_000) }
+        server.takeRequest(5, TimeUnit.SECONDS)
+        Thread.sleep(300) // headers are in, the body is stalled
+        val cancelledAt = System.nanoTime()
+        withTimeout(2_000) { job.cancelAndJoin() }
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while (base.dispatcher.runningCallsCount() > 0 && System.nanoTime() < deadline) Thread.sleep(20)
+        assertEquals("the OkHttp call stops reading", 0, base.dispatcher.runningCallsCount())
+        assertTrue(System.nanoTime() - cancelledAt < TimeUnit.SECONDS.toNanos(3))
+    }
+
     @Test fun `verify reports network failures`() = runBlocking {
         server.shutdown()
         assertEquals(CredentialCheck.Network, client.verify("acct123", FAKE_TOKEN))
@@ -160,5 +227,9 @@ class CloudflareWhisperClientTest {
 
     private companion object {
         const val FAKE_TOKEN = "fake-test-token"
+        const val ACTIVE_BODY = """{"success":true,"result":{"status":"active"}}"""
+        // Bodies observed live on 2026-12-05 (see BRIEF.md review notes).
+        const val BAD_INPUT_BODY = """{"success":false,"errors":[{"code":5006,"message":"AiError: Bad input: required properties at '/' are 'audio'"}]}"""
+        const val NO_ACCOUNT_BODY = """{"success":false,"errors":[{"code":7003,"message":"Could not route to /accounts/acct123/ai/run, perhaps your object identifier is invalid?"}]}"""
     }
 }

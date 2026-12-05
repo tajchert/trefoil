@@ -6,10 +6,16 @@ import android.os.Build
 import java.io.File
 import kotlin.math.log10
 
-/** One recording session; the dictation controller's seam over [MediaRecorder]. Not thread-safe: use from one thread. */
+/**
+ * One recording session; the dictation controller's seam over [MediaRecorder]. Not thread-safe: the controller calls it
+ * only from one single-threaded dispatcher.
+ */
 interface VoiceRecorder {
-    /** Starts recording into [file]; throws when the microphone cannot be opened. */
-    fun start(file: File)
+    /**
+     * Starts recording into [file], stopping by itself after [maxDurationMs] and then calling [onMaxDuration] (on any
+     * thread); throws when the microphone cannot be opened.
+     */
+    fun start(file: File, maxDurationMs: Long, onMaxDuration: () -> Unit)
 
     /** The input level since the last call, normalized to 0..1 for a meter. */
     fun level(): Float
@@ -24,8 +30,9 @@ interface VoiceRecorder {
 /** AAC in MPEG-4, mono, 16 kHz, 32 kbps: small enough to upload base64 and what Whisper accepts. */
 class MediaVoiceRecorder(private val context: Context) : VoiceRecorder {
     private var recorder: MediaRecorder? = null
+    @Volatile private var maxDurationReached = false
 
-    override fun start(file: File) {
+    override fun start(file: File, maxDurationMs: Long, onMaxDuration: () -> Unit) {
         check(recorder == null) { "Already recording" }
         file.parentFile?.mkdirs()
         @Suppress("DEPRECATION")
@@ -38,6 +45,11 @@ class MediaVoiceRecorder(private val context: Context) : VoiceRecorder {
             created.setAudioSamplingRate(16_000)
             created.setAudioEncodingBitRate(32_000)
             created.setOutputFile(file.absolutePath)
+            created.setMaxDuration(maxDurationMs.toInt())
+            maxDurationReached = false
+            created.setOnInfoListener { _, what, _ ->
+                if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) { maxDurationReached = true; onMaxDuration() }
+            }
             created.prepare()
             created.start()
         } catch (e: Exception) {
@@ -55,8 +67,9 @@ class MediaVoiceRecorder(private val context: Context) : VoiceRecorder {
     override fun stop(): Boolean {
         val active = recorder ?: return false
         recorder = null
-        // stop() throws when no valid audio was captured (e.g. stopped right after start).
-        return try { active.stop(); true } catch (_: Exception) { false } finally { active.release() }
+        // stop() throws when no valid audio was captured (e.g. stopped right after start); after the duration cap the
+        // recorder has already finalized the file, so a failing stop() then still means a usable clip.
+        return try { active.stop(); true } catch (_: Exception) { maxDurationReached } finally { active.release() }
     }
 
     override fun release() {

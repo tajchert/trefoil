@@ -6,6 +6,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -28,7 +29,11 @@ class CloudflareDictationControllerTest {
         val state = MutableStateFlow(VoiceSettings(accountId = if (configured) "acct" else "", hasToken = configured,
             language = DictationLanguage.Polish))
         override val settings: StateFlow<VoiceSettings> = state
-        override suspend fun token(): String? = if (state.value.hasToken) "fake-token" else null
+        var tokenReadFails = false
+        override suspend fun credentials(): VoiceCredentials? {
+            if (tokenReadFails) throw java.io.IOException("unreadable")
+            return if (state.value.configured) VoiceCredentials(state.value.accountId, "fake-token") else null
+        }
         override suspend fun save(accountId: String, token: String?, language: DictationLanguage, useThreadHints: Boolean) {
             state.value = VoiceSettings(accountId, token?.isNotBlank() ?: state.value.hasToken, language, useThreadHints)
         }
@@ -37,9 +42,11 @@ class CloudflareDictationControllerTest {
     private class FakeRecorder(private val failStart: Boolean = false, private val finalizes: Boolean = true) : VoiceRecorder {
         var file: File? = null
         var released = false
-        override fun start(file: File) {
+        var onMaxDuration: (() -> Unit)? = null
+        override fun start(file: File, maxDurationMs: Long, onMaxDuration: () -> Unit) {
+            this.file = file
             if (failStart) throw IllegalStateException("mic busy")
-            file.parentFile?.mkdirs(); file.writeBytes(byteArrayOf(1, 2, 3)); this.file = file
+            file.parentFile?.mkdirs(); file.writeBytes(byteArrayOf(1, 2, 3)); this.onMaxDuration = onMaxDuration
         }
         override fun level() = 0.5f
         override fun stop(): Boolean { released = true; return finalizes }
@@ -65,7 +72,7 @@ class CloudflareDictationControllerTest {
         val dir = File(temp.root, "dictation")
         val controller = CloudflareDictationController(
             scope.backgroundScope, store, transcriber, { recorder }, dir, { scope.testScheduler.currentTime },
-            StandardTestDispatcher(scope.testScheduler),
+            StandardTestDispatcher(scope.testScheduler), StandardTestDispatcher(scope.testScheduler),
         )
         val transcripts = mutableListOf<Transcript>()
         init { scope.backgroundScope.launch { controller.transcripts.toList(transcripts) } }
@@ -101,6 +108,7 @@ class CloudflareDictationControllerTest {
         advanceTimeBy(300)
         h.controller.stop()
         assertEquals(DictationState.Failed("t", DictationFailure.TooShort, canRetry = false), h.state)
+        runCurrent()
         assertTrue(h.transcriber.calls.isEmpty())
         assertFalse(h.recorder.file!!.exists())
     }
@@ -121,12 +129,36 @@ class CloudflareDictationControllerTest {
         assertFalse(h.recorder.file!!.exists())
     }
 
+    @Test fun `many transcripts are buffered without drops`() = runTest {
+        val h = Harness(this)
+        val target = h.controller
+        repeat(80) { i ->
+            target.start("t$i", null)
+            advanceTimeBy(1_000)
+            h.transcriber.respond(TranscriptionResult.Text("text $i"))
+            target.stop()
+            runCurrent()
+        }
+        val unconsumed = CloudflareDictationController(backgroundScope, FakeStore(), h.transcriber, { FakeRecorder() },
+            File(temp.root, "other"), { testScheduler.currentTime }, StandardTestDispatcher(testScheduler), StandardTestDispatcher(testScheduler))
+        repeat(80) { i ->
+            unconsumed.start("u$i", null)
+            advanceTimeBy(1_000)
+            h.transcriber.respond(TranscriptionResult.Text("u $i"))
+            unconsumed.stop()
+            runCurrent()
+        }
+        assertEquals(80, h.transcripts.size)
+        assertEquals(80, unconsumed.transcripts.take(80).toList().size)
+    }
+
     @Test fun `cancel while recording releases the recorder and deletes the audio`() = runTest {
         val h = Harness(this)
         h.controller.start("t", null)
         advanceTimeBy(2_000)
         h.controller.cancel()
         assertEquals(DictationState.Idle, h.state)
+        runCurrent()
         assertTrue(h.recorder.released)
         assertFalse(h.recorder.file!!.exists())
         advanceTimeBy(1_000)
@@ -165,6 +197,7 @@ class CloudflareDictationControllerTest {
         assertTrue(h.recorder.file!!.exists())
         h.controller.dismiss()
         assertEquals(DictationState.Idle, h.state)
+        runCurrent()
         assertFalse(h.recorder.file!!.exists())
     }
 
@@ -207,8 +240,11 @@ class CloudflareDictationControllerTest {
 
         val broken = Harness(this, recorder = FakeRecorder(failStart = true))
         broken.controller.start("t", null)
+        runCurrent()
         assertEquals(DictationState.Failed("t", DictationFailure.Recorder, canRetry = false), broken.state)
         broken.controller.start("t", null) // a Failed state accepts a new start
+        assertTrue(broken.state is DictationState.Recording)
+        runCurrent()
         assertEquals(DictationState.Failed("t", DictationFailure.Recorder, canRetry = false), broken.state)
     }
 
@@ -217,16 +253,55 @@ class CloudflareDictationControllerTest {
         h.controller.start("t", null)
         advanceTimeBy(2_000)
         h.controller.stop()
+        runCurrent()
         assertEquals(DictationState.Failed("t", DictationFailure.Recorder, canRetry = false), h.state)
         assertFalse(h.recorder.file!!.exists())
     }
 
-    @Test fun `stale audio from an earlier process is deleted on start`() = runTest {
+    @Test fun `only audio older than an hour is swept on construction`() = runTest {
         val dir = File(temp.root, "dictation").apply { mkdirs() }
-        val stale = File(dir, "dictation-1.m4a").apply { writeBytes(byteArrayOf(1)); setLastModified(1_000) }
+        val stale = File(dir, "dictation-old.m4a").apply { writeBytes(byteArrayOf(1)); setLastModified(1_000) }
+        val live = File(dir, "dictation-live.m4a").apply { writeBytes(byteArrayOf(1)) }
         Harness(this)
         runCurrent()
         assertFalse(stale.exists())
+        assertTrue("another instance's recent clip survives", live.exists())
+    }
+
+    @Test fun `the recorder's own duration cap ends the recording through the stop path`() = runTest {
+        val h = Harness(this)
+        h.controller.start("t", null)
+        advanceTimeBy(2_000)
+        h.transcriber.results.addLast(CompletableDeferred())
+        h.recorder.onMaxDuration!!.invoke()
+        h.recorder.onMaxDuration!!.invoke() // idempotent
+        runCurrent()
+        assertEquals(DictationState.Transcribing("t"), h.state)
+        assertEquals(1, h.transcriber.calls.size)
+        h.controller.stop() // no-op once transcribing
+        assertEquals(DictationState.Transcribing("t"), h.state)
+        h.controller.cancel()
+    }
+
+    @Test fun `stop before the microphone opened is too short and cleans up`() = runTest {
+        val h = Harness(this)
+        h.controller.start("t", null)
+        h.controller.stop()
+        assertEquals(DictationState.Failed("t", DictationFailure.TooShort, canRetry = false), h.state)
+        runCurrent()
+        assertTrue(h.recorder.released)
+        assertFalse(h.recorder.file!!.exists())
+    }
+
+    @Test fun `local errors while sending become a typed failure`() = runTest {
+        val h = Harness(this)
+        h.controller.start("t", null)
+        advanceTimeBy(2_000)
+        h.store.tokenReadFails = true
+        h.controller.stop()
+        runCurrent()
+        assertEquals(DictationState.Failed("t", DictationFailure.Recorder, canRetry = false), h.state)
+        assertTrue(h.transcriber.calls.isEmpty())
     }
 
     @Test fun `verify uses the stored credentials`() = runTest {

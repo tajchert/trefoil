@@ -8,7 +8,6 @@ import com.tajchert.trefoil.security.ProcessKeyCache
 import com.tajchert.trefoil.security.SecretEnvelope
 import com.tajchert.trefoil.security.keystoreKey
 import java.io.File
-import java.io.FileNotFoundException
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.Dispatchers
@@ -17,22 +16,36 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 
+/** The account id and API token read together, so a concurrent save never mixes an old one with a new one. */
+data class VoiceCredentials(val accountId: String, val token: String) {
+    override fun toString() = "VoiceCredentials(accountId=$accountId, token=<redacted>)"
+}
+
 /** Voice input settings: the Cloudflare API token is a secret, everything else is a plain preference. */
 interface VoiceSettingsStore {
     val settings: StateFlow<VoiceSettings>
 
-    /** The stored API token, or null when none is saved or it cannot be decrypted. Never log it. */
-    suspend fun token(): String?
+    /** One consistent snapshot of the account id and token; null when either is missing or the token cannot be read. */
+    suspend fun credentials(): VoiceCredentials?
 
-    /** A null [token] keeps the stored token, a blank one deletes it. */
+    /**
+     * A null [token] keeps the stored token, a blank one deletes it. Whitespace (a pasted line break) is stripped;
+     * a token with other characters outside printable ASCII is rejected with [IllegalArgumentException].
+     */
     suspend fun save(accountId: String, token: String?, language: DictationLanguage, useThreadHints: Boolean)
+}
+
+/** A Cloudflare API token with pasted whitespace removed, or null when it could not be a valid HTTP header value. */
+internal fun normalizeApiToken(raw: String): String? {
+    val token = raw.filterNot { it.isWhitespace() }
+    return token.takeIf { it.isNotEmpty() && it.all { c -> c in '!'..'~' } }
 }
 
 /**
  * Account id, language and the hints toggle live in `SharedPreferences("trefoil.ui")`; the token is encrypted with its own
  * Android Keystore AES-GCM key (`trefoil.voice.v1`) into `voice-token.v1` in `noBackupFilesDir`, the same envelope as
  * [com.tajchert.trefoil.security.EnvironmentVault] (adapted from Flocket's KeystoreSecretCipher, Apache-2.0).
- * Construction touches only preferences and the token file's existence, never the Keystore.
+ * Construction touches only preferences and the token file's existence, never the Keystore. Never logs the token.
  */
 class EncryptedVoiceSettingsStore(context: Context) : VoiceSettingsStore {
     private val prefs = context.applicationContext.getSharedPreferences("trefoil.ui", Context.MODE_PRIVATE)
@@ -48,25 +61,30 @@ class EncryptedVoiceSettingsStore(context: Context) : VoiceSettingsStore {
         useThreadHints = prefs.getBoolean(THREAD_HINTS, true),
     )
 
-    override suspend fun token(): String? = withContext(Dispatchers.IO) {
+    override suspend fun credentials(): VoiceCredentials? = withContext(Dispatchers.IO) {
         synchronized(LOCK) {
-            val bytes = try { tokenFile.readFully() } catch (_: FileNotFoundException) { return@synchronized null }
-            try {
-                val (nonce, encrypted) = SecretEnvelope.decode(bytes)
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                KEY.use { cipher.init(Cipher.DECRYPT_MODE, it, GCMParameterSpec(128, nonce)) }
-                cipher.doFinal(encrypted).decodeToString().takeIf { it.isNotBlank() }
-            } catch (_: Exception) { null }
+            val accountId = prefs.getString(ACCOUNT_ID, null)?.takeIf { it.isNotBlank() } ?: return@synchronized null
+            val token = readToken()?.let(::normalizeApiToken) ?: return@synchronized null
+            VoiceCredentials(accountId, token)
         }
     }
 
+    /** Missing, unreadable (I/O, Keystore) or undecryptable tokens all read as null; the user re-enters it. */
+    private fun readToken(): String? = try {
+        val (nonce, encrypted) = SecretEnvelope.decode(tokenFile.readFully())
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        KEY.use { cipher.init(Cipher.DECRYPT_MODE, it, GCMParameterSpec(128, nonce)) }
+        cipher.doFinal(encrypted).decodeToString()
+    } catch (_: Exception) { null }
+
     override suspend fun save(accountId: String, token: String?, language: DictationLanguage, useThreadHints: Boolean) {
+        val normalized = token?.takeIf { it.isNotBlank() }?.let { requireNotNull(normalizeApiToken(it)) { "Invalid API token format" } }
         withContext(Dispatchers.IO) {
             synchronized(LOCK) {
                 when {
                     token == null -> Unit
-                    token.isBlank() -> tokenFile.delete()
-                    else -> writeToken(token.trim())
+                    normalized == null -> tokenFile.delete()
+                    else -> writeToken(normalized)
                 }
                 prefs.edit(commit = true) {
                     putString(ACCOUNT_ID, accountId.trim()); putString(LANGUAGE, language.name); putBoolean(THREAD_HINTS, useThreadHints)
@@ -88,7 +106,7 @@ class EncryptedVoiceSettingsStore(context: Context) : VoiceSettingsStore {
         const val ACCOUNT_ID = "voiceAccountId"
         const val LANGUAGE = "voiceLanguage"
         const val THREAD_HINTS = "voiceThreadHints"
-        /** One lock per process: instances share the same file. */
+        /** One lock per process: instances share the same file, and credentials are read and saved under it together. */
         val LOCK = Any()
         val KEY = ProcessKeyCache { keystoreKey("trefoil.voice.v1") }
     }
