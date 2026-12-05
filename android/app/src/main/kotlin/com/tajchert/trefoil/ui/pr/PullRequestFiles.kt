@@ -64,6 +64,17 @@ internal class PrFilesLoader(
         private set
     private var job: Job? = null
 
+    // The cursor is a bare page number with no revision, so after an offline gap the held cursor may point into a newer head. Page one's
+    // parsed content (document equality compares every line) is the fingerprint of the revision the loaded pages came from.
+    private var firstPage: PrDiffPage? = null
+    private var stale = false
+
+    /**
+     * The connection came back after an offline gap: the head may have moved. The next page read first re-reads page one and restarts when
+     * it changed. A no-op until a first page is in and more pages are expected.
+     */
+    fun markStale() { if (state.started && state.nextCursor != null) stale = true }
+
     /** Reads the first page once; a failed first page is retried by [retry]. */
     fun ensure() { if (!state.started && !state.loading && state.error == null) fetch(null) }
 
@@ -80,19 +91,30 @@ internal class PrFilesLoader(
         state = state.copy(loading = true, error = null)
         job = scope.launch {
             try {
-                val page = load(cursor)
-                val joined = appendDiffPage(state.document.takeIf { cursor != null }, page.document)
-                val capped = joined.rows.size >= DIFF_MAX_ROWS
-                state = PrFilesState(
-                    document = joined.copy(rowCapHit = joined.rowCapHit || capped, truncated = joined.truncated || page.truncated),
-                    nextCursor = page.nextCursor, loading = false, error = null, started = true, rowCapHit = capped,
-                )
+                if (cursor != null && stale) {
+                    // A failed read here throws: the pages stay, the error shows, and the flag stays set for the retry.
+                    val first = load(null)
+                    if (first != firstPage) { apply(null, first); return@launch }
+                    stale = false
+                }
+                apply(cursor, load(cursor))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 state = state.copy(loading = false, error = e.message?.takeIf { it.isNotBlank() } ?: PR_FILES_FALLBACK_ERROR)
             }
         }
+    }
+
+    /** Joins [page] onto the loaded pages ([cursor] non-null) or replaces them with it (first page, also a restart). */
+    private fun apply(cursor: String?, page: PrDiffPage) {
+        if (cursor == null) { firstPage = page; stale = false }
+        val joined = appendDiffPage(state.document.takeIf { cursor != null }, page.document)
+        val capped = joined.rows.size >= DIFF_MAX_ROWS
+        state = PrFilesState(
+            document = joined.copy(rowCapHit = joined.rowCapHit || capped, truncated = joined.truncated || page.truncated),
+            nextCursor = page.nextCursor, loading = false, error = null, started = true, rowCapHit = capped,
+        )
     }
 }
 

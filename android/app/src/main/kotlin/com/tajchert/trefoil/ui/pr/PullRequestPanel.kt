@@ -140,10 +140,6 @@ internal fun PullRequestPanel(state: ClientState, ui: PullRequestUi, onClose: ((
     // `ui.panel(key)` already reads when live and unwatched, so only a reconnect (not live -> live) revalidates here; the session
     // ignores it while not live.
     val wasLive = remember(ui, environmentId, key) { booleanArrayOf(live) }
-    LaunchedEffect(key, live) {
-        if (shouldRefreshOnLive(wasLive[0], live)) runCatching { ui.refresh(key) }
-        wasLive[0] = live
-    }
 
     val scope = rememberCoroutineScope()
     val loadDiff = rememberUpdatedState(ui.loadDiff)
@@ -151,6 +147,15 @@ internal fun PullRequestPanel(state: ClientState, ui: PullRequestUi, onClose: ((
     val headSha = panel.detail?.headSha
     val loader = remember(environmentId, key, headSha) { PrFilesLoader(scope) { cursor -> loadDiff.value(key, cursor) } }
     DisposableEffect(loader) { onDispose { loader.cancel() } }
+    // After an offline gap the head may have moved while the refreshed detail is still in flight (or failed): the loaded diff pages are
+    // then checked against a fresh page one before the next page is appended.
+    LaunchedEffect(loader, key, live) {
+        if (shouldRefreshOnLive(wasLive[0], live)) {
+            loader.markStale()
+            runCatching { ui.refresh(key) }
+        }
+        wasLive[0] = live
+    }
     // Viewed marks are the host's state: only a detail that reports `capabilities.viewedFiles` gets them, and a new head starts over.
     val viewedSupported = panel.detail?.viewedFilesStore != null
     val loadViewed = rememberUpdatedState(ui.loadFilesViewed)
