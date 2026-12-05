@@ -1,5 +1,12 @@
 # Android releases
 
+Release `0.29.1` (`versionCode = 49`) is a fix release after reviewing T3 Code nightly `v0.1.15-nightly.20261205.5786`,
+which needs no protocol changes. The pull request Files tab no longer joins diff pages from two revisions: the
+server's diff cursor is only a page number, so after a reconnect the next **Load more** or **Try again** first
+reads every loaded page again and starts over from page one when any of them changed. Byte sizes just under the
+next unit now read "1 MB" rather than "1024 KB" in host pressure warnings and file download cards. Check loading
+more PR files after a reconnect with a push in between on a device; it was not exercised against a live T3 server.
+
 Release `0.29.0` (`versionCode = 48`) adds voice dictation through Cloudflare Workers AI Whisper
 large-v3-turbo, using your own Cloudflare account id and an API token with Workers AI access. The reply composer
 and the new-thread sheet get a mic: tap to record, tap stop, and the transcript goes in at the cursor, spaced and
