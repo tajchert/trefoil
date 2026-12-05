@@ -1,5 +1,17 @@
 # Android releases
 
+Release `0.29.0` (`versionCode = 48`) adds voice dictation through Cloudflare Workers AI Whisper
+large-v3-turbo, using your own Cloudflare account id and an API token with Workers AI access. The reply composer
+and the new-thread sheet get a mic: tap to record, tap stop, and the transcript goes in at the cursor, spaced and
+capitalised to fit the surrounding text. Recording shows a timer, a level meter and cancel; a failed upload keeps
+the clip for **Retry**, and silence hallucinations are dropped. The overflow's **Voice input…** sheet holds the
+account id, the token (stored encrypted and excluded from backup), language (Auto, Polski, English), a **Test**
+button and the **Use thread context as hints** switch, which sends project, thread and branch names, identifiers
+from recent messages and file paths, and the draft so far as Whisper's prompt so code names are spelled right.
+Dictation needs only internet, never sends a message, and a transcript whose composer left the screen is saved to
+that composer's draft. Check dictation in Polish and English, the microphone permission and the settings sheet on a
+device; none were exercised on a device.
+
 Release `0.28.0` (`versionCode = 47`) catches up with T3 Code `59b69dff53`. On servers that support it, the
 thread menu's **Change project…** moves a thread to another project or to scratch, and a thread whose
 workspace folder is gone shows a card (Check again, Change project, Continue without project) that pauses
