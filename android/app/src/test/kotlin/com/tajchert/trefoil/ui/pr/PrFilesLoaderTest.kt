@@ -6,6 +6,7 @@ import com.tajchert.trefoil.core.model.DiffFile
 import com.tajchert.trefoil.core.model.DiffLineKind
 import com.tajchert.trefoil.core.model.DiffRow
 import com.tajchert.trefoil.core.model.PrDiffPage
+import com.tajchert.trefoil.core.model.UnifiedDiffParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -25,15 +26,19 @@ class PrFilesLoaderTest {
         rows = listOf(DiffRow.FileHeader(0, 0), DiffRow.Line(1, 0, DiffLineKind.Add, null, 1, text)),
     )
 
-    private fun page(path: String, text: String, next: String?) = PrDiffPage(doc(path, text), next, truncated = false)
+    private class Spec(val path: String, val text: String, val next: String?)
 
-    private class Fake(val pages: MutableMap<String?, PrDiffPage>) {
+    private fun page(path: String, text: String, next: String?) = Spec(path, text, next)
+
+    /** Builds a fresh [PrDiffPage] on every read, so the loader's comparison is by value, not by reference. */
+    private inner class Fake(val pages: MutableMap<String?, Spec>) {
         val reads = mutableListOf<String?>()
         var failFirst = false
         suspend fun load(cursor: String?): PrDiffPage {
             reads += cursor
             if (cursor == null && failFirst) error("offline")
-            return pages.getValue(cursor)
+            val s = pages.getValue(cursor)
+            return PrDiffPage(doc(s.path, s.text), s.next, truncated = false)
         }
     }
 
@@ -41,7 +46,7 @@ class PrFilesLoaderTest {
 
     private fun paths(l: PrFilesLoader) = l.state.document?.files?.map { it.path }
 
-    private fun oldRevision() = mutableMapOf<String?, PrDiffPage>(
+    private fun oldRevision() = mutableMapOf<String?, Spec>(
         null to page("a1", "x", "2"), "2" to page("a2", "y", "3"), "3" to page("a3", "z", null),
     )
 
@@ -61,6 +66,42 @@ class PrFilesLoaderTest {
         assertEquals(listOf(null, "2", null), fake.reads) // restart read page one only; the next page was not fetched
         l.loadMore(); advanceUntilIdle() // no longer stale: continues from the new cursor
         assertEquals(listOf(null, "2", null, "2"), fake.reads)
+    }
+
+    @Test fun staleLaterPageChangedRestartsEvenWhenPageOneMatches() = runTest {
+        val fake = Fake(oldRevision()); val l = loader(fake)
+        loadTwoPages(l)
+        fake.reads.clear()
+        fake.pages["2"] = page("b2", "shifted", "4")
+        l.markStale(); l.loadMore(); advanceUntilIdle()
+        assertEquals(listOf(null, "2", null), fake.reads) // stopped at the mismatch: no read of the held cursor "3"
+        assertEquals(listOf("a1"), paths(l))
+        assertEquals("2", l.state.nextCursor)
+    }
+
+    @Test fun staleLaterPageNextCursorChangedRestarts() = runTest {
+        val fake = Fake(oldRevision()); val l = loader(fake)
+        loadTwoPages(l)
+        fake.pages["2"] = page("a2", "y", "9") // same content, boundary moved
+        l.markStale(); l.loadMore(); advanceUntilIdle()
+        assertEquals(listOf("a1"), paths(l))
+    }
+
+    @Test fun staleAllLoadedPagesUnchangedFetchesTheHeldCursor() = runTest {
+        val fake = Fake(oldRevision()); val l = loader(fake)
+        loadTwoPages(l)
+        fake.reads.clear()
+        l.markStale(); l.loadMore(); advanceUntilIdle()
+        assertEquals(listOf(null, "2", "3"), fake.reads)
+        assertEquals(listOf("a1", "a2", "a3"), paths(l))
+    }
+
+    @Test fun parsingThePatchTwiceGivesEqualPages() {
+        val patch = "diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n keep\n-let value = old + 1\n+let value = new + 1\n"
+        val a = PrDiffPage(UnifiedDiffParser.parse(patch), "2", truncated = false)
+        val b = PrDiffPage(UnifiedDiffParser.parse(patch), "2", truncated = false)
+        assertTrue(a.document.rows.filterIsInstance<DiffRow.Line>().any { it.wordRanges != null })
+        assertEquals(a, b)
     }
 
     @Test fun stalePageOneUnchangedAppendsTheNextPage() = runTest {
