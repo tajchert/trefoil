@@ -61,6 +61,17 @@ class ComposerDraftUiTest {
         assertTrue(written.last().second.contains("resume me") && written.last().second.contains("!"))
     }
 
+    @Test fun workspacePillStartsAtTheServerDefaultAndSavesTheChoice() {
+        val state = ClientState(environment = SavedEnvironment("e", "E", "https://e.test", "t"), projects = listOf(alpha, beta), models = listOf(ModelOption("codex", "gpt-5")), defaultThreadEnvMode = ThreadEnvMode.Worktree)
+        val written = mutableListOf<Pair<ComposerDraftKey, String?>>()
+        val ui = ComposerDraftUi(emptyMap(), update = { key, _, _, _, _, _, _, envMode -> written += key to envMode })
+        compose.setContent { TrefoilTheme { NewThreadSheetContent(state, {}, { _, _ -> }, composerDrafts = ui, openProjectId = "p1") } }
+        compose.onNodeWithContentDescription("Workspace: New worktree").performClick()
+        compose.onNodeWithText("Current checkout").performClick()
+        compose.onNodeWithContentDescription("Workspace: Current checkout").assertExists()
+        assertEquals(ComposerDraftKey.NewThread("e", "p1") to "local", written.last())
+    }
+
     @Test fun sheetWritesNothingBeforeTheDraftsLoad() {
         val state = ClientState(environment = SavedEnvironment("e", "E", "https://e.test", "t"), projects = listOf(alpha, beta), models = listOf(ModelOption("codex", "gpt-5")))
         val written = mutableListOf<ComposerDraftKey>()

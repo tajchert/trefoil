@@ -238,12 +238,12 @@ internal fun NewThreadSheetContent(
     val envMode = ThreadEnvMode.fromWire(chosenEnv) ?: defaults.envMode
     // Write-through: every user change goes to the store (it debounces); initial composition never writes, so it cannot
     // overwrite a draft that has not loaded yet.
-    fun persist(text: String = prompt, index: Int = modelIndex, modeWire: String = chosenMode ?: mode.wire, effort: String? = chosenEffort, fast: Boolean? = chosenFast, env: String = chosenEnv ?: envMode.wire, id: String = projectId) {
+    fun persist(text: String = prompt, index: Int = modelIndex, modeWire: String = chosenMode ?: mode.wire, effort: String? = chosenEffort, fast: Boolean? = chosenFast, envWire: String = chosenEnv ?: envMode.wire, id: String = projectId) {
         val env = environmentId ?: return
         if (id.isEmpty() || !loaded) return
         val chosen = state.models.getOrNull(index) ?: state.newThreadSettings(id).model
         if (composerDrafts.get(ComposerDraftKey.NewThread(env, id)) == null && id !in createdHere) createdHere = createdHere + id
-        composerDrafts.update(ComposerDraftKey.NewThread(env, id), text, chosen?.instanceId, chosen?.model, modeWire.takeIf { chosen != null }, chosen.offeredEffort(effort), chosen.offeredFast(fast), env)
+        composerDrafts.update(ComposerDraftKey.NewThread(env, id), text, chosen?.instanceId, chosen?.model, modeWire.takeIf { chosen != null }, chosen.offeredEffort(effort), chosen.offeredFast(fast), envWire)
     }
     /**
      * Switching project keeps the typed prompt. A draft already stored for the target is never overwritten: one with
@@ -441,7 +441,7 @@ internal fun NewThreadSheetContent(
                             text = { Column { Text(option.label); Text(option.description, style = TrefoilType.meta, color = c.muted) } },
                             leadingIcon = { Icon(option.icon, null, Modifier.size(18.dp), tint = c.muted) },
                             trailingIcon = { if (option == envMode) Icon(TfIcons.Check, null, Modifier.size(18.dp), tint = c.accent) },
-                            onClick = { if (loaded) { chosenEnv = option.wire; touched = true; persist(env = option.wire) }; envMenu = false })
+                            onClick = { if (loaded) { chosenEnv = option.wire; touched = true; persist(envWire = option.wire) }; envMenu = false })
                     }
                 }
             }
