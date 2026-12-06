@@ -16,7 +16,7 @@ import java.util.concurrent.ConcurrentHashMap
 class NewThreadFlowTest {
   private val descriptor = """{"environmentId":"env-1","label":"Test","orchestrationProtocolVersion":2,"capabilities":{}}"""
   private fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
-  private val config = """{"settings":{"defaultRuntimeMode":"auto-accept-edits","defaultModelSelection":{"instanceId":"codex","model":"gpt-5","options":[{"id":"reasoningEffort","value":"high"},{"id":"future","value":"x"}]},"projectSettingsOverrides":{"p":{"defaultModelSelection":{"instanceId":"claude","model":"sonnet"},"defaultRuntimeMode":"full-access"},"gone":{"defaultModelSelection":{"instanceId":"cursor","model":"x"}},"modeOnly":{"defaultRuntimeMode":"future-mode","enableAgentDeviceAccess":true}}},"providers":[{"instanceId":"codex","driver":"codex","enabled":true,"supportedRuntimeModes":["approval-required","full-access","future-mode"],"models":[{"slug":"gpt-5","name":"GPT-5","capabilities":{"optionDescriptors":[{"id":"reasoningEffort","label":"Reasoning","type":"select","options":[{"id":"low","label":"Low"},{"id":"medium","label":"Medium","isDefault":true},{"id":"high","label":"High"}]},{"id":"fastMode","label":"Fast mode","type":"boolean"},{"id":"future","label":"Future","type":"dial"}]}},{"slug":"gpt-5-mini","name":"Mini","capabilities":null}]},{"instanceId":"claude","driver":"claudeAgent","enabled":true,"models":[{"slug":"sonnet","name":"Sonnet"}]}]}"""
+  private val config = """{"settings":{"defaultRuntimeMode":"auto-accept-edits","defaultThreadEnvMode":"worktree","defaultModelSelection":{"instanceId":"codex","model":"gpt-5","options":[{"id":"reasoningEffort","value":"high"},{"id":"future","value":"x"}]},"projectSettingsOverrides":{"p":{"defaultModelSelection":{"instanceId":"claude","model":"sonnet"},"defaultRuntimeMode":"full-access","defaultThreadEnvMode":"local"},"gone":{"defaultModelSelection":{"instanceId":"cursor","model":"x"}},"modeOnly":{"defaultRuntimeMode":"future-mode","defaultThreadEnvMode":"future-env","enableAgentDeviceAccess":true}}},"providers":[{"instanceId":"codex","driver":"codex","enabled":true,"supportedRuntimeModes":["approval-required","full-access","future-mode"],"models":[{"slug":"gpt-5","name":"GPT-5","capabilities":{"optionDescriptors":[{"id":"reasoningEffort","label":"Reasoning","type":"select","options":[{"id":"low","label":"Low"},{"id":"medium","label":"Medium","isDefault":true},{"id":"high","label":"High"}]},{"id":"fastMode","label":"Fast mode","type":"boolean"},{"id":"future","label":"Future","type":"dial"}]}},{"slug":"gpt-5-mini","name":"Mini","capabilities":null}]},{"instanceId":"claude","driver":"claudeAgent","enabled":true,"models":[{"slug":"sonnet","name":"Sonnet"}]}]}"""
   private val existingThread = """{"thread":{"id":"t","runtimeMode":"full-access","modelSelection":{"instanceId":"codex","model":"gpt-5-mini","options":{"reasoningEffort":"high"}},"futureField":1},"messages":[],"runs":[],"turnItems":[],"runtimeRequests":[]}"""
 
   /** Effect RPC decode failure as T3 v0.1.x sends it for a payload missing a required key. */
@@ -178,7 +178,7 @@ class NewThreadFlowTest {
     assertEquals("gpt-5", payload.obj("modelSelection").string("model"))
     assertEquals("full-access", payload.string("runtimeMode"))
     assertEquals("default", payload.string("interactionMode"))
-    assertEquals("root", payload.obj("workspaceStrategy").string("type"))
+    assertEquals("A local draft runs in the project root", buildJsonObject { put("type", "root") }, payload.obj("workspaceStrategy"))
     val message = payload.obj("initialMessage")
     assertEquals(initialMessageId("launch-1"), message.string("messageId"))
     assertEquals(text, message.string("text"))
@@ -192,6 +192,25 @@ class NewThreadFlowTest {
     assertEquals(RuntimeMode.FullAccess, opened.selectedRuntimeMode)
     assertEquals("GPT-5", opened.selectedModel?.label)
     withTimeout(5_000) { f.client.state.first { it.canWrite && it.selectedThreadId == "t-new" } }
+  }
+
+  @Test fun launchThreadInANewWorktreeSendsATemporaryBranchFromHead() = withServer { f ->
+    f.client.launchThread(ThreadDraft("p", ModelOption("codex", "gpt-5"), commandId = "wt-1", envMode = ThreadEnvMode.Worktree), "hello")
+    f.client.launchThread(ThreadDraft("p", ModelOption("codex", "gpt-5"), commandId = "wt-2", envMode = ThreadEnvMode.Worktree), "again")
+    val strategies = f.payloads("orchestration.launchThread").map { it.obj("workspaceStrategy") }
+    for (strategy in strategies) {
+      assertEquals(setOf("type", "baseRef", "branch"), strategy.keys)
+      assertEquals("worktree", strategy.string("type"))
+      assertEquals("HEAD", strategy.string("baseRef"))
+      assertTrue(strategy.string("branch"), Regex("^t3/[0-9a-f]{8}$").matches(strategy.string("branch")))
+    }
+    assertNotEquals("Each launch gets its own branch", strategies[0].string("branch"), strategies[1].string("branch"))
+  }
+
+  @Test fun temporaryWorktreeBranchNamesMatchT3() {
+    val names = List(200) { temporaryWorktreeBranchName() }
+    assertTrue(names.all { Regex("^t3/[0-9a-f]{8}$").matches(it) })
+    assertTrue("Names are random", names.toSet().size > 190)
   }
 
   @Test fun launchThreadUncertainOutcomeDisablesWritesWithoutReplay() = withServer(timeoutMillis = 300, custom = { _, _, tag, _ -> tag == "orchestration.launchThread" }) { f ->
@@ -290,6 +309,11 @@ class NewThreadFlowTest {
 
   @Test fun configReportsNewThreadDefaultsWithProjectOverrides() = withServer { f ->
     val state = f.client.state.value
+    assertEquals(ThreadEnvMode.Worktree, state.defaultThreadEnvMode)
+    assertEquals(ThreadEnvMode.Local, state.projectDefaults.getValue("p").envMode)
+    assertEquals("A project without an env override uses the server default", ThreadEnvMode.Worktree, state.newThreadSettings("other").envMode)
+    assertEquals(ThreadEnvMode.Local, state.newThreadSettings("p").envMode)
+    assertEquals(ThreadEnvMode.Worktree, state.newThreadSettings("modeOnly").envMode)
     assertEquals(ModelDefault("codex", "gpt-5", mapOf("reasoningEffort" to "high", "future" to "x")), state.defaultModelSelection)
     assertEquals(setOf("p", "gone"), state.projectDefaults.keys)
     val environment = state.newThreadSettings("other")

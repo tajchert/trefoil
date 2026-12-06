@@ -742,6 +742,7 @@ class T3Client(
             val tunnel = PreviewTunnelConfig().withConfig(config)
             val models = catalogModels(config.objects("providers"))
             val defaultMode = RuntimeMode.fromWire(config.obj("settings").string("defaultRuntimeMode"))
+            val defaultEnvMode = ThreadEnvMode.fromWire(config.obj("settings").string("defaultThreadEnvMode"))
             val (defaultModel, projectDefaults) = newThreadDefaults(config["settings"] as? JsonObject)
             val preferences = modelPreferences(config["settings"] as? JsonObject, ModelPreferences())
             val origin = shellOrigin(environment.id, config)
@@ -761,7 +762,7 @@ class T3Client(
                 update { it.copy(canManageProviders = mayManageProviders, usageAccessAnswers = settingsProviderInstances?.let(::usageAccessAnswers)) }
                 // An early shell synchronized before its origin was known has a checkpoint without its cursor.
                 if (shellSynced) checkpointShell(marker = false)
-                update { it.copy(connection = ConnectionStatus.Connected, threadActionsConfigured = true, activeRoute = route, canReadUsage = mayReadUsage, models = models, providers = providers, defaultRuntimeMode = defaultMode, defaultModelSelection = defaultModel, projectDefaults = projectDefaults, modelPreferences = preferences, threadStopSupported = threadStop, sideChatsSupported = sideChats, threadWorkspaceMovesSupported = workspaceMoves, issuesSupported = issues, issueLinkedThreadsSupported = issueLinkedThreads, pullRequestsSupported = pullRequestsCapable, pullRequestChecksSupported = pullRequestChecksCapable, threadHandoffSupported = handoffSupported, canWriteSourceControl = mayWriteSourceControl, previewTunnelSetting = tunnel.capability, previewTunnelDisabled = tunnel.disabled,
+                update { it.copy(connection = ConnectionStatus.Connected, threadActionsConfigured = true, activeRoute = route, canReadUsage = mayReadUsage, models = models, providers = providers, defaultRuntimeMode = defaultMode, defaultThreadEnvMode = defaultEnvMode, defaultModelSelection = defaultModel, projectDefaults = projectDefaults, modelPreferences = preferences, threadStopSupported = threadStop, sideChatsSupported = sideChats, threadWorkspaceMovesSupported = workspaceMoves, issuesSupported = issues, issueLinkedThreadsSupported = issueLinkedThreads, pullRequestsSupported = pullRequestsCapable, pullRequestChecksSupported = pullRequestChecksCapable, threadHandoffSupported = handoffSupported, canWriteSourceControl = mayWriteSourceControl, previewTunnelSetting = tunnel.capability, previewTunnelDisabled = tunnel.disabled,
                     selectedModel = it.selectedModel?.let { selected -> models.firstOrNull { m -> m.instanceId == selected.instanceId && m.model == selected.model } ?: selected }) }
                 // Route hints (a second config snapshot and the link-state read) would compete with the snapshot on a slow
                 // link; they wait for the shell's synchronized marker.
@@ -2772,7 +2773,7 @@ class T3Client(
                     if (options.isNotEmpty()) put("options", modelOptionsJson(options))
                 })
                 put("runtimeMode", draft.runtimeMode.wire); put("interactionMode", "default")
-                put("workspaceStrategy", buildJsonObject { put("type", "root") })
+                put("workspaceStrategy", workspaceStrategyJson(draft.envMode))
                 put("initialMessage", buildJsonObject {
                     put("messageId", initialMessageId(draft.commandId)); put("text", firstMessage); put("attachments", JsonArray(emptyList()))
                 })
@@ -3500,6 +3501,22 @@ internal fun userInputAnswers(questions: List<JsonObject>, answers: Map<String, 
     }
 }
 internal fun initialMessageId(commandId: String): String = UUID.nameUUIDFromBytes("$commandId:initial-message".toByteArray()).toString()
+
+private val worktreeBranchRandom = java.security.SecureRandom()
+
+/** T3 shared `buildTemporaryWorktreeBranchName`: `t3/` plus 4 random bytes as lowercase hex. */
+internal fun temporaryWorktreeBranchName(): String =
+    "t3/" + ByteArray(4).also(worktreeBranchRandom::nextBytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+/**
+ * `launchThread` `workspaceStrategy`: [ThreadEnvMode.Local] runs in the project root; [ThreadEnvMode.Worktree] asks the
+ * server for a new worktree from `HEAD` on a temporary branch. `startFromOrigin` and `repositories` are omitted so the
+ * server decides (T3 web new-thread flow).
+ */
+internal fun workspaceStrategyJson(mode: ThreadEnvMode): JsonObject = when (mode) {
+    ThreadEnvMode.Local -> buildJsonObject { put("type", "root") }
+    ThreadEnvMode.Worktree -> buildJsonObject { put("type", "worktree"); put("baseRef", "HEAD"); put("branch", temporaryWorktreeBranchName()) }
+}
 
 /** T3 client-runtime `deriveThreadTitleSeed`: whitespace-normalized, at most 50 code points plus "...". */
 internal fun threadTitleSeed(text: String, maxLength: Int = 50): String {

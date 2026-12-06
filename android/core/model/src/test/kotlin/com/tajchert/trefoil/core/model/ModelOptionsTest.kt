@@ -59,4 +59,22 @@ class ModelOptionsTest {
         assertFalse(model.sameModelAs(ModelOption("other", "opus")))
         assertFalse(model.sameModelAs(null))
     }
+
+    @Test fun newThreadEnvModeFollowsProjectThenServerThenLocal() {
+        val state = ClientState(projectDefaults = mapOf("wt" to NewThreadDefaults(envMode = ThreadEnvMode.Worktree), "model" to NewThreadDefaults(runtimeMode = RuntimeMode.Auto)))
+        assertEquals(ThreadEnvMode.Local, state.newThreadSettings(null).envMode)
+        assertEquals(ThreadEnvMode.Local, state.newThreadSettings("model").envMode)
+        assertEquals(ThreadEnvMode.Worktree, state.newThreadSettings("wt").envMode)
+        val server = state.copy(defaultThreadEnvMode = ThreadEnvMode.Worktree, projectDefaults = state.projectDefaults + ("local" to NewThreadDefaults(envMode = ThreadEnvMode.Local)))
+        assertEquals(ThreadEnvMode.Worktree, server.newThreadSettings(null).envMode)
+        assertEquals(ThreadEnvMode.Worktree, server.newThreadSettings("model").envMode)
+        assertEquals("A project override wins over the server default", ThreadEnvMode.Local, server.newThreadSettings("local").envMode)
+    }
+
+    @Test fun threadEnvModeWireLiterals() {
+        assertEquals(ThreadEnvMode.Local, ThreadEnvMode.fromWire("local"))
+        assertEquals(ThreadEnvMode.Worktree, ThreadEnvMode.fromWire("worktree"))
+        assertNull(ThreadEnvMode.fromWire("cloud"))
+        assertNull(ThreadEnvMode.fromWire(null))
+    }
 }

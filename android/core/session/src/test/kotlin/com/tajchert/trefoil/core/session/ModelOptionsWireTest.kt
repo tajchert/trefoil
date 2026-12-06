@@ -78,4 +78,15 @@ class ModelOptionsWireTest {
         assertNull(modelFavorites(obj("""{"favorites":"broken"}""")))
         assertEquals(ModelPreferences(synced = true), modelPreferences(obj("""{"favorites":[]}"""), ModelPreferences()))
     }
+
+    @Test fun projectOverridesCarryTheThreadEnvModeAndSkipUnknownLiterals() {
+        val (_, overrides) = newThreadDefaults(obj("""{"projectSettingsOverrides":{
+            "wt":{"defaultThreadEnvMode":"worktree"},
+            "local":{"defaultThreadEnvMode":"local","defaultRuntimeMode":"auto"},
+            "future":{"defaultThreadEnvMode":"cloud"},
+            "notText":{"defaultThreadEnvMode":1}
+        }}""".replace("\n", "")))
+        assertEquals(mapOf("wt" to NewThreadDefaults(envMode = ThreadEnvMode.Worktree), "local" to NewThreadDefaults(runtimeMode = RuntimeMode.Auto, envMode = ThreadEnvMode.Local)), overrides)
+        assertEquals(emptyMap<String, NewThreadDefaults>(), newThreadDefaults(obj("""{"defaultThreadEnvMode":"worktree"}""")).second)
+    }
 }

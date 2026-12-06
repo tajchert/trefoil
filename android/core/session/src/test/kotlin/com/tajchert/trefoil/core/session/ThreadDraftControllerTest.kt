@@ -210,6 +210,21 @@ class ThreadDraftControllerTest {
         assertEquals(draft.commandId, updated.commandId)
     }
 
+    @Test fun envModeChangesOnlyTheDraft() = runTest {
+        val h = harness()
+        h.controller.setEnvMode(ThreadEnvMode.Worktree)
+        assertNull("Without a draft there is nothing to change", h.controller.draft.value)
+        h.controller.start(draft)
+        assertEquals(ThreadEnvMode.Local, h.controller.draft.value!!.envMode)
+        h.controller.setEnvMode(ThreadEnvMode.Worktree)
+        val updated = h.controller.draft.value!!
+        assertEquals(ThreadEnvMode.Worktree, updated.envMode)
+        assertEquals(draft.threadId, updated.threadId)
+        assertEquals(draft.commandId, updated.commandId)
+        h.controller.send("hello"); runCurrent()
+        assertEquals(ThreadEnvMode.Worktree, h.client.launches.single().envMode)
+    }
+
     @Test fun draftModelOptionsAreLocalAndValidatedAgainstTheCatalog() = runTest {
         val effort = ModelOptionDescriptor.Select("effort", "Effort", choices = listOf(ModelOptionChoice("low", "Low"), ModelOptionChoice("high", "High")), isReasoning = true)
         val opus = ModelOption("claude", "opus", "Opus", descriptors = listOf(effort, ModelOptionDescriptor.Toggle("fastMode", "Fast mode")))

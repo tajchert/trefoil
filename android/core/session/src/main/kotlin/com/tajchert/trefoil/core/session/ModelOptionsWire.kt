@@ -10,6 +10,7 @@ import com.tajchert.trefoil.core.model.ModelPreferences
 import com.tajchert.trefoil.core.model.NewThreadDefaults
 import com.tajchert.trefoil.core.model.REASONING_OPTION_IDS
 import com.tajchert.trefoil.core.model.RuntimeMode
+import com.tajchert.trefoil.core.model.ThreadEnvMode
 import com.tajchert.trefoil.core.protocol.objects
 import com.tajchert.trefoil.core.protocol.string
 import kotlinx.serialization.json.JsonArray
@@ -86,16 +87,18 @@ internal fun modelDefault(element: JsonElement?): ModelDefault? {
     return ModelDefault(selection.text("instanceId") ?: return null, selection.text("model") ?: return null, modelOptionValues(selection["options"]))
 }
 
+private fun JsonObject.literal(key: String): String? = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
+
 /**
  * New-thread defaults from `server.getConfig` `settings`: the environment's `defaultModelSelection` and each project's
  * `projectSettingsOverrides` entry (the server already folds legacy project-row defaults into it). Unknown runtime
- * modes and malformed selections are skipped, so the wider scope applies.
+ * modes, unknown thread env modes and malformed selections are skipped, so the wider scope applies.
  */
 internal fun newThreadDefaults(settings: JsonObject?): Pair<ModelDefault?, Map<String, NewThreadDefaults>> {
     val overrides = (settings?.get("projectSettingsOverrides") as? JsonObject).orEmpty().mapNotNull { (projectId, value) ->
         val entry = value as? JsonObject ?: return@mapNotNull null
-        NewThreadDefaults(modelDefault(entry["defaultModelSelection"]), RuntimeMode.fromWire((entry["defaultRuntimeMode"] as? JsonPrimitive)?.takeIf { it.isString }?.content))
-            .takeIf { it.model != null || it.runtimeMode != null }?.let { projectId to it }
+        NewThreadDefaults(modelDefault(entry["defaultModelSelection"]), RuntimeMode.fromWire(entry.literal("defaultRuntimeMode")), ThreadEnvMode.fromWire(entry.literal("defaultThreadEnvMode")))
+            .takeIf { it.model != null || it.runtimeMode != null || it.envMode != null }?.let { projectId to it }
     }.toMap()
     return modelDefault(settings?.get("defaultModelSelection")) to overrides
 }

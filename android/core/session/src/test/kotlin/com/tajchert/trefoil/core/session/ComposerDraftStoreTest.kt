@@ -169,6 +169,26 @@ class ComposerDraftStoreTest {
         assertEquals("old prompt", s.get(newA)!!.text)
     }
 
+    @Test fun envModeRoundTripsAndCountsAsSettings() = runTest {
+        val p = FakePersistence(); val s = store(p)
+        s.update(newA, "", envMode = "worktree")
+        assertEquals("the workspace choice alone counts as a setting", "worktree", s.get(newA)?.envMode)
+        s.updateText(newA, "typed")
+        assertEquals("text edits keep the workspace choice", "worktree", s.get(newA)?.envMode)
+        s.flush()
+        assertEquals("worktree", store(p).also { it.awaitLoaded() }.get(newA)?.envMode)
+        s.update(newA, "typed", "claude", "opus")
+        s.flush()
+        assertFalse("an unset workspace choice is not stored", p.stored!!.contains("envMode"))
+    }
+
+    @Test fun legacyDraftWithoutEnvModeLoadsWithTheProjectDefault() = runTest {
+        val legacy = """{"v":1,"drafts":[{"kind":"newThread","environmentId":"env","projectId":"pA","text":"old prompt","modelInstanceId":"codex","model":"gpt","runtimeMode":"auto","effort":"low","updatedAtMillis":5,"fastMode":true}]}"""
+        assertEquals(ComposerDraft(newA, "old prompt", "codex", "gpt", "auto", "low", updatedAtMillis = 5, fastMode = true), ComposerDraftStore.decode(legacy)[newA])
+        val s = store(FakePersistence(legacy)); s.awaitLoaded()
+        assertNull(s.get(newA)!!.envMode)
+    }
+
     @Test fun textIsCappedAt100k() = runTest {
         val p = FakePersistence(); val s = store(p)
         s.update(reply, "x".repeat(150_000))
