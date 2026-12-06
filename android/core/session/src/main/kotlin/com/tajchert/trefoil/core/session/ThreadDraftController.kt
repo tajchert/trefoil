@@ -112,6 +112,10 @@ class ThreadDraftController(
         if (current != null) _draft.value = current.copy(runtimeMode = mode)
         else mutate("Mode change outcome is uncertain. Reconnect and check the thread.") { client.setRuntimeMode(mode) }
     }
+    /** Draft only: where the thread will run. A launched thread keeps its workspace. */
+    fun setEnvMode(mode: ThreadEnvMode) {
+        _draft.value = _draft.value?.copy(envMode = mode) ?: return
+    }
     /**
      * Draft: updates locally, keeping a mode the model supports and only the options it offers.
      * Selected thread: dispatches `thread.model-selection.set`.
