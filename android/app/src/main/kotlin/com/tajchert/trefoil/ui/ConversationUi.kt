@@ -167,6 +167,8 @@ internal fun Conversation(
     handoff: HandoffUi = HandoffUi(),
     /** The selected thread's missing-folder card, "Change project" sheet and send hold; see [ThreadWorkspaceUi]. */
     workspace: ThreadWorkspaceUi = ThreadWorkspaceUi(),
+    /** Answers a `user_input` request: chosen option labels and typed answers per question id (see [PendingAnswerDraft]). */
+    answer: (String, Map<String, List<String>>, Map<String, String>) -> Unit = { id, answers, _ -> respond(id, "accept", answers) },
 ) {
     val c = Tf.colors
     val readOnly = readOnlyNotice != null
@@ -269,6 +271,37 @@ internal fun Conversation(
         }
         return true
     }
+    // Pending questions: one draft per request (chosen options, typed answers, active question), shared by the request card, the quick
+    // replies and the composer. While the first answerable request is pending the composer edits its active question's typed answer;
+    // the message draft above stays untouched and comes back once the request is gone.
+    var answerDrafts by rememberSaveable(state.environment?.id, composerKey, stateSaver = PendingAnswerDraftsSaver) { mutableStateOf(emptyMap<String, PendingAnswerDraft>()) }
+    fun answerDraft(requestId: String) = answerDrafts[requestId] ?: PendingAnswerDraft()
+    fun updateAnswerDraft(requestId: String, change: (PendingAnswerDraft) -> PendingAnswerDraft) { answerDrafts = answerDrafts + (requestId to change(answerDraft(requestId))) }
+    // One answer at a time and never twice: held until the request leaves the thread, or for 10 s (a failure keeps the drafts for a retry).
+    var answeringId by remember(state.environment?.id, composerKey) { mutableStateOf<String?>(null) }
+    val answeringPending = answeringId?.let { id -> state.requests.any { it.id == id } } == true
+    LaunchedEffect(answeringId, answeringPending) {
+        val id = answeringId ?: return@LaunchedEffect
+        if (!answeringPending) { answeringId = null; answerDrafts = answerDrafts - id; return@LaunchedEffect }
+        delay(ANSWER_HOLD_MS)
+        answeringId = null
+    }
+    val canAnswer = canSend && answeringId == null
+    fun submitAnswer(request: RuntimeRequest) {
+        val payload = answerDraft(request.id).payload(request) ?: return
+        if (!canAnswer) return
+        answeringId = request.id
+        answer(request.id, payload.answers, payload.customAnswers)
+    }
+    fun advanceAnswer(request: RuntimeRequest) {
+        if (!canAnswer) return
+        when (val step = answerDraft(request.id).step(request)) {
+            AnswerStep.Blocked -> Unit
+            is AnswerStep.Next -> updateAnswerDraft(request.id) { it.withActive(step.index) }
+            is AnswerStep.Submit -> submitAnswer(request)
+        }
+    }
+    val answerRequest = if (readOnly || draft != null) null else answerModeRequest(state.requests)
     // Side chats of this thread: the chips above the composer, and how a reference in the draft or in a sent message finds its chat.
     val environmentId = state.environment?.id
     val sideChats = remember(state.threads, state.selectedThreadId, draft) {
@@ -559,7 +592,10 @@ internal fun Conversation(
                         items(liveTurn.orphanSubagents, key = { "subagent:${it.id}" }) { ProseBlock { SubagentTimelineRow(it, onOpenThread, onOpenAgents) } }
                         liveTurn.thinkingLabel?.let { label -> item(key = "thinking") { ProseBlock { ThinkingRow(label) } } }
                         backgroundWork?.let { work -> item(key = "background-work") { ProseBlock { BackgroundWorkRow(work, onOpenThread, onOpenAgents, live = state.canRead && state.connection == ConnectionStatus.Connected) } } }
-                        items(state.requests, key = { "request:${it.id}" }) { ProseBlock { if (readOnly) ReadOnlyRequestNotice(it) else RequestCard(it, canSend, respond) } }
+                        items(state.requests, key = { "request:${it.id}" }) { ProseBlock {
+                            if (readOnly) ReadOnlyRequestNotice(it)
+                            else RequestCard(it, canAnswer, answerDraft(it.id), { change -> updateAnswerDraft(it.id, change) }, { submitAnswer(it) }, answering = it.id == answerRequest?.id, respond = respond)
+                        } }
                         item(key = "bottom") { Spacer(Modifier.height(1.dp)) }
                     }
                     if (!nearBottom) Surface(onClick = { following = true; scope.launch { list.animateScrollToItem(list.layoutInfo.totalItemsCount - 1) } },
@@ -580,10 +616,21 @@ internal fun Conversation(
                         workspace.sheet?.takeIf { it.environmentId == state.environment?.id && it.threadId == state.selectedThreadId }?.let { ThreadWorkspaceSheet(state, it, workspace) }
                         workspace.missing?.takeIf { it.environmentId == state.environment?.id && it.threadId == state.selectedThreadId }?.let { ReadingDock(phoneHorizontal = 12.dp, top = 4.dp) { MissingWorkspaceCard(it, workspace) } }
                     }
-                    QuickReplies(state.requests, canSend, respond)
+                    QuickReplies(state.requests, canAnswer, respond)
                     val providerSubagent = thread != null && thread.isProviderNativeSubagentThread()
                     if (!providerSubagent && onOpenThread != null && sideChats.isNotEmpty()) ReadingDock(phoneHorizontal = 12.dp, top = 4.dp) { SideChatsRow(sideChats, onOpenThread, onDelete = deleteSideChat) }
                     if (providerSubagent) ReadOnlySubagentBar(thread!!, clock, onOpenParent)
+                    else if (answerRequest != null) {
+                        val answerDraftNow = answerDraft(answerRequest.id)
+                        val question = answerDraftNow.activeQuestion(answerRequest)!!
+                        ConversationComposer(state, null, answerDraftNow.composerText(answerRequest),
+                            { typed -> updateAnswerDraft(answerRequest.id) { it.withCustom(question, typed) } }, answeringId != null, stopPending,
+                            onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, stop = interrupt, onSend = {}, canWriteNow = rawState.canWrite,
+                            onCancelQueued = onCancelQueued, onSteerQueued = onSteerQueued, onResumeQueue = onResumeQueue,
+                            answerMode = AnswerComposerMode(answerPlaceholder(question), answerButtonLabel(answerRequest, answerDraftNow),
+                                fieldEnabled = canAnswer && question.acceptsCustom, canAdvance = canAnswer && answerDraftNow.resolves(question),
+                                onAdvance = { advanceAnswer(answerRequest) }))
+                    }
                     else ConversationComposer(state, draft, text, ::editText, submitted != null, stopPending, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite,
                         stop = interrupt, onSend = { mode -> submit(text, mode) }, canWriteNow = rawState.canWrite, queueBusy = stopKey(state.environment?.id, state.selectedThreadId) in queueOperationKeys, onCancelQueued = onCancelQueued, onSteerQueued = onSteerQueued, onResumeQueue = onResumeQueue, promptSuggestions = promptSuggestions,
                         sideInFlight = sideChat.inFlight, sideNotice = sideNotice, onStartSideChat = ::startSideChat, sendHeldNotice = WORKSPACE_MISSING_SEND_NOTICE.takeIf { workspaceHold })
@@ -592,6 +639,9 @@ internal fun Conversation(
         }
     }
 }
+
+/** How long a sent answer holds the composer and the request card while the request is still pending. */
+internal const val ANSWER_HOLD_MS = 10_000L
 
 /** Standalone timeline row for an agent HTML render; the wrapper owns the row's test tag. */
 @Composable
@@ -691,6 +741,8 @@ internal fun ConversationComposer(
     sideInFlight: Boolean = false, sideNotice: String? = null, onStartSideChat: (String) -> Unit = {},
     /** Non-null holds every send (the primary button except Stop, steering and "Send now" of queued messages) and says why. */
     sendHeldNotice: String? = null,
+    /** Non-null while a pending request's question is answered here: the field edits that answer and the button steps through the questions. */
+    answerMode: AnswerComposerMode? = null,
 ) {
     val c = Tf.colors
     val compactHeight = LocalCompactHeight.current
@@ -699,16 +751,18 @@ internal fun ConversationComposer(
     // The draft holds the user's words and the quotes of assistant responses in one string (so it persists and sends as it is);
     // the field edits the words, the chips show the quotes. A quote alone is a message.
     // Thread references (side chats named in the draft) sit between the quotes and the words, see [splitComposerText].
-    val split = remember(fullText) { splitComposerText(fullText) }
+    // An answer is plain text: no quotes or thread references are parsed out of it.
+    val split = remember(fullText, answerMode != null) { if (answerMode != null) ComposerParts(fullText, emptyList(), emptyList()) else splitComposerText(fullText) }
     val text = split.words
-    val onText: (String) -> Unit = { onFullText(joinComposerText(it, split.citations, split.references)) }
+    val onText: (String) -> Unit = { if (answerMode != null) onFullText(it) else onFullText(joinComposerText(it, split.citations, split.references)) }
     var openCitation by remember { mutableStateOf<AssistantCitation?>(null) }
     // `/side <question>` starts a side chat instead of sending a message: its own Send, never a steer or a queue.
-    val sideQuestion = sideChatQuestion(fullText, state, draft != null)
+    val sideQuestion = if (answerMode != null) null else sideChatQuestion(fullText, state, draft != null)
     val resolved = if (sideQuestion != null) ComposerButton(ComposerPrimary.Send, state.canWrite && sideQuestion.isNotBlank() && !sideInFlight && !waiting)
         else resolveComposerButton(state, draft != null, fullText, waiting, stopPending)
     val button = if (sendHeldNotice != null) heldComposerButton(resolved, state, stopPending) else resolved
-    val send: (FollowUpMode?) -> Unit = { mode -> if (sideQuestion != null) onStartSideChat(sideQuestion) else onSend(mode) }
+    val send: (FollowUpMode?) -> Unit = { mode -> if (answerMode != null) answerMode.onAdvance() else if (sideQuestion != null) onStartSideChat(sideQuestion) else onSend(mode) }
+    val canSendKey = if (answerMode != null) answerMode.canAdvance else button.enabled && button.action != ComposerPrimary.Stop
     // The field edits a TextFieldValue (selection, IME composition) that follows the caller's text: a change made elsewhere
     // (a settled send clears it, a restored draft fills it) replaces the value and puts the cursor at the end.
     // Only the caret is saved, never the text (that is the caller's draft), so a rotation or fold keeps the cursor where it was.
@@ -735,11 +789,11 @@ internal fun ConversationComposer(
             shift = event.isShiftPressed, alt = event.isAltPressed, ctrl = event.isCtrlPressed, meta = event.isMetaPressed,
             hardware = isHardwareKeyboardEvent(native.deviceId, native.flags), composing = value.composition != null,
         )
-        when (composerEnterDecision(key, canSend = button.enabled && button.action != ComposerPrimary.Stop)) {
+        when (composerEnterDecision(key, canSend = canSendKey)) {
             ComposerEnterDecision.Ignore -> false
             ComposerEnterDecision.Swallow -> true
             // Ctrl+Shift+Enter while a turn runs sends the way the primary button does not (Steer <-> Queue); with no alternate it is the primary send.
-            ComposerEnterDecision.Send -> { send((if (key.ctrl && key.shift) alternateFollowUp(button, state.canSteer) else null) ?: button.action.followUp); true }
+            ComposerEnterDecision.Send -> { send((if (key.ctrl && key.shift && answerMode == null) alternateFollowUp(button, state.canSteer) else null) ?: button.action.followUp); true }
             ComposerEnterDecision.Newline -> {
                 if (key.isDown) edited(value.withLineBreak())
                 true
@@ -747,7 +801,7 @@ internal fun ConversationComposer(
         }
     }
     // Prompt suggestion: a ghost in the empty field's placeholder slot. Accepting writes it into the draft (never sends); see PromptSuggestionHint.kt.
-    val candidate = promptSuggestionCandidate(state, draft != null, fullText, waiting, canWriteNow, promptSuggestions.dismissed)
+    val candidate = if (answerMode != null) null else promptSuggestionCandidate(state, draft != null, fullText, waiting, canWriteNow, promptSuggestions.dismissed)
     val hint = rememberSettledPromptSuggestion(candidate, promptSuggestions.appearDelayMs)
     val ghostOn = hint.shown
     val reducedMotion = rememberAnimationsOff()
@@ -819,13 +873,13 @@ internal fun ConversationComposer(
         if (sendHeldNotice != null && state.canWrite) Text(sendHeldNotice, Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("send-held-notice"), style = noticeStyle.copy(color = c.amber))
         if (sideNotice != null) Text(sideNotice, Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("side-chat-notice"), style = noticeStyle.copy(color = c.red))
         else if (sideQuestion != null) Text(stringResource(if (sideInFlight) R.string.side_chat_starting else R.string.side_chat_hint), Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("side-chat-hint"), style = noticeStyle)
-        if (draft == null && (state.queuedMessages.isNotEmpty() || state.queueHeld)) QueuedMessagesStrip(state, canWriteNow && !queueBusy, onCancelQueued, onSteerQueued, onResumeQueue, canSendNow = canWriteNow && !queueBusy && sendHeldNotice == null)
+        if (draft == null && answerMode == null && (state.queuedMessages.isNotEmpty() || state.queueHeld)) QueuedMessagesStrip(state, canWriteNow && !queueBusy, onCancelQueued, onSteerQueued, onResumeQueue, canSendNow = canWriteNow && !queueBusy && sendHeldNotice == null)
         Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = c.s1, contentColor = c.text, border = BorderStroke(1.dp, c.line)) {
             Column {
                 if (split.citations.isNotEmpty()) CitationChips(split.citations, { openCitation = it }, { onFullText(removeCitation(fullText, it)) })
                 if (split.references.isNotEmpty()) ThreadReferenceChips(split.references, { onFullText(removeThreadReference(fullText, it.contextId)) })
                 BasicTextField(
-                    value = value, onValueChange = ::edited, maxLines = if (compactHeight) 2 else 6,
+                    value = value, onValueChange = ::edited, maxLines = if (compactHeight) 2 else 6, enabled = answerMode?.fieldEnabled ?: true,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = fieldColor), cursorBrush = SolidColor(c.accent),
                     modifier = suggestionKeys.then(enterKeys).then(suggestionSwipe).focusRequester(focus)
                         // The size animation is only for the hint wrapping onto a second line; typed text must grow the field as before.
@@ -834,7 +888,7 @@ internal fun ConversationComposer(
                         .fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = if (compactHeight) 10.dp else 14.dp, bottom = 2.dp),
                     decorationBox = { inner ->
                         Box {
-                            if (text.isEmpty()) Text(composerPlaceholder(state, draft != null), Modifier.graphicsLayer { alpha = placeholderAlpha }.then(if (ghostOn) Modifier.clearAndSetSemantics {} else Modifier),
+                            if (text.isEmpty()) Text(answerMode?.placeholder ?: composerPlaceholder(state, draft != null), Modifier.graphicsLayer { alpha = placeholderAlpha }.then(if (ghostOn) Modifier.clearAndSetSemantics {} else Modifier),
                                 style = MaterialTheme.typography.bodyLarge, color = c.muted)
                             PromptSuggestionPresence(ghostOn, reducedMotion) {
                                 hint.display?.let { PromptSuggestionGhost(it, promptSuggestionMaxLines(compactHeight), ::acceptSuggestion, ::dismissSuggestion, offset = { dragX }) }
@@ -850,10 +904,13 @@ internal fun ConversationComposer(
                     Row(Modifier.fillMaxWidth().then(actionRowPadding), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         ComposerPickers(state, draft, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, Modifier.weight(1f))
                         // Wide: the two follow-up deliveries are visible next to the button instead of behind its long press.
-                        if (layout.wide && button.offersAlternate && fullText.isNotBlank()) FollowUpChoice(button.action, state.canSteer, button.enabled, send)
-                        DictationMicButton(dictationTarget, enabled = true,
-                            hints = { dictationHintInput(state, dictationKey!!, value.text.substring(0, value.selection.min.coerceIn(0, value.text.length))) })
-                        PrimaryComposerButton(button, state.canSteer, stop, send)
+                        if (answerMode != null) AnswerComposerButton(answerMode)
+                        else {
+                            if (layout.wide && button.offersAlternate && fullText.isNotBlank()) FollowUpChoice(button.action, state.canSteer, button.enabled, send)
+                            DictationMicButton(dictationTarget, enabled = true,
+                                hints = { dictationHintInput(state, dictationKey!!, value.text.substring(0, value.selection.min.coerceIn(0, value.text.length))) })
+                            PrimaryComposerButton(button, state.canSteer, stop, send)
+                        }
                     }
                 }
             }
@@ -884,6 +941,24 @@ private fun FollowUpSegment(label: String, icon: ImageVector, selected: Boolean,
             Icon(icon, null, Modifier.size(14.dp), tint = if (selected) c.bg else c.muted)
             Text(label, style = TrefoilType.meta, color = if (selected) c.bg else c.text, maxLines = 1)
         }
+    }
+}
+
+/**
+ * The composer while it answers a pending request's question: [placeholder] for the active question, [label] "Next" or
+ * "Answer", [canAdvance] whether the active question resolves, [onAdvance] moves on or sends the whole answer.
+ */
+internal data class AnswerComposerMode(val placeholder: String, val label: String, val fieldEnabled: Boolean, val canAdvance: Boolean, val onAdvance: () -> Unit)
+
+/** "Next" or "Answer": a labelled pill in the primary button's place, so the step is readable without an icon. */
+@Composable
+private fun AnswerComposerButton(mode: AnswerComposerMode) {
+    val c = Tf.colors
+    val shape = RoundedCornerShape(22.dp)
+    Surface(onClick = mode.onAdvance, enabled = mode.canAdvance, shape = shape, color = c.accent, contentColor = c.onAccent,
+        modifier = Modifier.height(if (LocalConversationLayout.current.wide) 48.dp else 44.dp).alpha(if (mode.canAdvance) 1f else .4f)
+            .focusRing(shape).handPointer(mode.canAdvance).semantics { contentDescription = mode.label; role = Role.Button }.testTag("answer-composer-button")) {
+        Box(Modifier.fillMaxHeight().padding(horizontal = 18.dp), contentAlignment = Alignment.Center) { Text(mode.label, style = MaterialTheme.typography.labelLarge, maxLines = 1) }
     }
 }
 

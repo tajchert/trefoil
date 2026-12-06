@@ -371,6 +371,7 @@ class MainActivity : ComponentActivity() {
                 stoppedForwards = stoppedForwards,
                 onDismissStoppedForwards = model::dismissStoppedForwards,
                 onRespond = model::respond,
+                onAnswer = model::answer,
                 draft = draft,
                 sendFailed = model.sendFailed,
                 onStartDraft = model::startDraft,

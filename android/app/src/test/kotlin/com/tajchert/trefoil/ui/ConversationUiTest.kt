@@ -197,6 +197,29 @@ class ConversationUiTest {
         compose.onNode(hasSetTextAction()).assertTextEquals("Draft")
     }
 
+    @Test fun pendingQuestionsAreAnsweredFromTheComposerAndTheDraftComesBack() {
+        val request = RuntimeRequest("ask", "Before I tag", questions = listOf(Question("name", "Release name?"), Question("branch", "Which branch?", options = listOf("main", "dev"))))
+        val requests = mutableStateOf(listOf(request))
+        val sent = mutableListOf<String>()
+        val answers = mutableListOf<Triple<String, Map<String, List<String>>, Map<String, String>>>()
+        compose.setContent { MaterialTheme { Conversation(ClientState(selectedThreadId = "fixture", canWrite = true, connection = ConnectionStatus.Connected, requests = requests.value),
+            { sent += it }, {}, { _, _, _ -> }, answer = { id, chosen, typed -> answers += Triple(id, chosen, typed) }) } }
+        compose.onNodeWithContentDescription("Next").assertIsNotEnabled()
+        compose.onNodeWithText("Type your answer").performTextInput(" Trefoil 1.0 ")
+        compose.onNodeWithContentDescription("Next").assertIsEnabled().performClick()
+        compose.onNodeWithText("Your answer: Trefoil 1.0").assertExists()
+        compose.onNodeWithContentDescription("Answer").assertIsNotEnabled()
+        compose.onNodeWithText("dev").performClick()
+        compose.onNodeWithContentDescription("Answer").assertIsEnabled().performClick()
+        assertEquals(listOf(Triple("ask", mapOf("branch" to listOf("dev")), mapOf("name" to "Trefoil 1.0"))), answers)
+        assertTrue(sent.isEmpty())
+        // Held: a second tap sends nothing more.
+        compose.onNodeWithContentDescription("Answer").assertIsNotEnabled()
+        requests.value = emptyList()
+        compose.onNodeWithText("Reply…").assertExists()
+        compose.onNodeWithContentDescription("Send message").assertExists()
+    }
+
     @Test fun completedResponseDisclosureKeepsFinalAnswerAndRevealsIntermediateWork() {
         val state = ClientState(selectedThreadId = "fixture", messages = listOf(
             ConversationMessage("c", "assistant", "Checking the fixture", runId = "r", ordinal = 0),

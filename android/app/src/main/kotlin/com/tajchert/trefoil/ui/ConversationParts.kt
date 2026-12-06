@@ -353,12 +353,21 @@ private fun TfButton(label: String, onClick: () -> Unit, enabled: Boolean, prima
     }
 }
 
+/**
+ * A pending request. Approvals get Allow and Deny. Questions show their options as chips; typed answers come from the composer
+ * (see [AnswerComposerMode]), so the card shows them under their question. [draft] is hoisted to the conversation, which shares it
+ * with the composer and the quick replies; [answering] marks the request the composer answers, whose active question gets the
+ * amber dot and whose other questions become active when tapped.
+ */
 @Composable
-internal fun RequestCard(request: RuntimeRequest, enabled: Boolean, respond: (String, String, Map<String, List<String>>) -> Unit) {
+internal fun RequestCard(
+    request: RuntimeRequest, enabled: Boolean,
+    draft: PendingAnswerDraft = PendingAnswerDraft(), onDraft: ((PendingAnswerDraft) -> PendingAnswerDraft) -> Unit = {}, onSubmit: () -> Unit = {},
+    answering: Boolean = false, respond: (String, String, Map<String, List<String>>) -> Unit,
+) {
     val c = Tf.colors
-    var answers by rememberSaveable(request.id) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
-    val valid = request.questions.all { !it.required || answers[it.id]?.any(String::isNotBlank) == true }
     val quickReply = request.quickReplyQuestion()
+    val activeIndex = draft.activeIndex(request)
     // Wide pane: a request waiting on the user's decision gets an amber border so it stands apart from the passive cards around it.
     val border = if (LocalConversationLayout.current.wide && request.canApprove) BorderStroke(1.5.dp, c.amber.copy(alpha = .45f)) else BorderStroke(1.dp, c.line)
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = c.s1, contentColor = c.text, border = border) {
@@ -376,23 +385,30 @@ internal fun RequestCard(request: RuntimeRequest, enabled: Boolean, respond: (St
             }
             if (!request.canApprove) Text("This request is not supported here. Open another T3 client to respond.", style = MaterialTheme.typography.bodySmall, color = c.muted)
             else {
-                request.questions.forEach { question ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
-                        StatusDot(c.amber, Modifier.padding(top = 8.dp))
-                        Text(question.title, style = TrefoilType.message, modifier = Modifier.weight(1f))
+                request.questions.forEachIndexed { index, question ->
+                    val active = answering && index == activeIndex
+                    val selectable = answering && request.questions.size > 1 && !active
+                    Row(Modifier.fillMaxWidth()
+                        .then(if (selectable) Modifier.focusRing().handPointer().clickable(enabled = enabled, role = Role.Button, onClickLabel = "Answer this question") { onDraft { it.withActive(index) } } else Modifier)
+                        .semantics(mergeDescendants = true) { if (answering && request.questions.size > 1) stateDescription = if (active) "Answering" else if (draft.isAnswered(question)) "Answered" else "Not answered" },
+                        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
+                        StatusDot(if (!answering || active) c.amber else c.muted.copy(alpha = .5f), Modifier.padding(top = 8.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(question.title, style = TrefoilType.message, color = if (!answering || active) c.text else c.muted)
+                            draft.usableCustom(question)?.let { typed ->
+                                Text("Your answer: $typed", style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
                     }
-                    if (question.id == quickReply?.id) Unit // options are offered as quick replies above the composer
-                    else if (question.options.isEmpty()) OutlinedTextField(value = answers[question.id]?.firstOrNull().orEmpty(), onValueChange = { answers = answers + (question.id to listOf(it)) }, enabled = enabled, modifier = Modifier.fillMaxWidth(), label = { Text("Your answer") })
-                    else FlowRowChips(question.options) { option ->
-                        val checked = option in answers[question.id].orEmpty()
-                        TfChip(option, onClick = {
-                            val current = answers[question.id].orEmpty()
-                            answers = answers + (question.id to if (question.multiple) { if (checked) current - option else current + option } else if (checked) emptyList() else listOf(option))
-                        }, selected = checked, enabled = enabled)
+                    if (question.id != quickReply?.id && question.options.isNotEmpty()) FlowRowChips(question.options) { option ->
+                        // Choosing an option makes its question the active one, so the composer's Next/Answer follows the tap.
+                        TfChip(option, onClick = { onDraft { it.toggled(question, option).let { next -> if (answering) next.withActive(index) else next } } },
+                            selected = draft.isChosen(question, option), enabled = enabled)
                     }
                 }
-                if (quickReply == null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (request.questions.isNotEmpty()) TfButton("Submit answers", { respond(request.id, "accept", answers) }, enabled && valid, primary = true)
+                // The request the composer answers sends from the composer's Next/Answer; the card keeps Submit only for the others.
+                if (quickReply == null && !answering) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (request.questions.isNotEmpty()) TfButton("Submit answers", onSubmit, enabled && draft.canSubmit(request), primary = true)
                     else {
                         TfButton("Allow", { respond(request.id, "accept", emptyMap()) }, enabled, primary = true)
                         TfButton("Deny", { respond(request.id, "decline", emptyMap()) }, enabled, primary = false)

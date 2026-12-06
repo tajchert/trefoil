@@ -229,6 +229,8 @@ fun TrefoilApp(
     onOpenIssue: ((ThreadIssueLink) -> Unit)? = null,
     // The issue list and detail; the defaults leave the Issues destination without data (previews, tests).
     issues: IssuesUi = IssuesUi(),
+    /** Answers a `user_input` request with chosen options and typed answers per question id. */
+    onAnswer: (String, Map<String, List<String>>, Map<String, String>) -> Unit = { id, answers, _ -> onRespond(id, "accept", answers) },
 ) {
     TrefoilTheme {
         val conversationState = rememberSaveableStateHolder()
@@ -754,7 +756,7 @@ fun TrefoilApp(
                                     newThreadEnabled = navModel.entries.newThreadEnabled, onOpenThread = select, onNewThread = { creatingProject = null; creating = true },
                                     leading = if (listHidden) ({ ShowThreadListButton(otherNeedsYou, showList) }) else null,
                                 ) else Conversation(state, onSend, onStop, onRespond, submitMessage = onSubmitMessage, sendOutcomes = sendOutcomes, sendsInFlight = sendsInFlight, onConsumeSendOutcome = onConsumeSendOutcome, stopPendingKeys = stopPendingKeys, queueOperationKeys = queueOperationKeys, onCancelQueued = onCancelQueued, onSteerQueued = onSteerQueued, onResumeQueue = onResumeQueue, onLoadActivity = onLoadActivity, history = history, onLoadEarlierHistory = onLoadEarlierHistory, composerDrafts = composerDrafts, promptSuggestions = promptSuggestions, fileDownloadUi = fileDownloadUi,
-                                    sideChat = sideChat, handoff = handoff, workspace = workspace, threadReferenceInsert = referenceInsert, onThreadReferenceInserted = { referenceInsert = null },
+                                    sideChat = sideChat, handoff = handoff, workspace = workspace, answer = onAnswer, threadReferenceInsert = referenceInsert, onThreadReferenceInserted = { referenceInsert = null },
                                     onOpenIssueLink = openIssueLink(canDock),
                                     draft = draft, onSetRuntimeMode = onSetRuntimeMode, onSetModel = onSetModel, onSetModelOption = onSetModelOption, onSetModelFavorite = onSetModelFavorite, sendFailed = sendFailed,
                                     onBack = if (backParent != null) ({ select(backParent.id) }) else if (twoPane) null else ({ cancelDraft(); showThread = false }),

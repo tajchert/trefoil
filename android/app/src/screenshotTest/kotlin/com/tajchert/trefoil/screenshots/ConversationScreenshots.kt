@@ -14,6 +14,13 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.android.tools.screenshot.PreviewTest
 import com.tajchert.trefoil.ui.AgentsChip
+import com.tajchert.trefoil.ui.AnswerComposerMode
+import com.tajchert.trefoil.ui.PendingAnswerDraft
+import com.tajchert.trefoil.ui.activeQuestion
+import com.tajchert.trefoil.ui.answerButtonLabel
+import com.tajchert.trefoil.ui.answerPlaceholder
+import com.tajchert.trefoil.ui.composerText
+import com.tajchert.trefoil.ui.resolves
 import com.tajchert.trefoil.ui.CompletedWork
 import com.tajchert.trefoil.ui.Conversation
 import com.tajchert.trefoil.ui.ConversationEntry
@@ -41,6 +48,7 @@ import com.tajchert.trefoil.ui.subagentPill
 import com.tajchert.trefoil.core.model.ClientState
 import com.tajchert.trefoil.core.model.ConversationMessage
 import com.tajchert.trefoil.core.model.RuntimeRequest
+import com.tajchert.trefoil.core.model.Question
 import com.tajchert.trefoil.core.model.ToolActivity
 import com.tajchert.trefoil.core.model.HistoryLoadState
 import com.tajchert.trefoil.core.model.ThreadHistoryState
@@ -170,6 +178,35 @@ fun Conversation_PendingApproval_Light() = Screen(fx.approvalState())
 @Preview(showBackground = true, widthDp = 400, heightDp = 800)
 @Composable
 fun Conversation_QuickReplies_Light() = Screen(fx.choiceState())
+
+/** A free-text question: the composer is the answer box ("Type your answer", Answer). */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 800)
+@Composable
+fun Conversation_AnswerMode_FreeText_Light() = Screen(fx.chatState().copy(requests = listOf(freeTextRequest)))
+
+/** Two questions on the second: the first shows its typed answer, the second is active and the button reads Answer. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 520)
+@Composable
+fun Conversation_AnswerMode_SecondQuestion_Light() = Frame {
+    val request = twoQuestionRequest
+    val draft = PendingAnswerDraft(custom = mapOf("name" to "Trefoil 1.0"), selections = mapOf("branch" to listOf("main")), active = 1)
+    val question = draft.activeQuestion(request)!!
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(16.dp)) { RequestCard(request, enabled = true, draft = draft, answering = true) { _, _, _ -> } }
+        ConversationComposer(fx.chatState().copy(requests = listOf(request)), null, draft.composerText(request), {}, false, false, {}, {}, { _, _ -> }, stop = {}, onSend = {},
+            onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = {},
+            answerMode = AnswerComposerMode(answerPlaceholder(question), answerButtonLabel(request, draft), fieldEnabled = true, canAdvance = draft.resolves(question), onAdvance = {}))
+    }
+}
+
+private val freeTextRequest = RuntimeRequest(id = "req-free", title = "Release name",
+    questions = listOf(Question(id = "name", title = "What should the release be called?")))
+
+private val twoQuestionRequest = RuntimeRequest(id = "req-two", title = "Before I tag the release",
+    questions = listOf(Question(id = "name", title = "What should the release be called?"),
+        Question(id = "branch", title = "Which branch should I tag?", options = listOf("main", "release/0.30"))))
 
 @PreviewTest
 @Preview(showBackground = true, widthDp = 400, heightDp = 200)
