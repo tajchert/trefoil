@@ -31,9 +31,12 @@ class UserInputAnswersTest {
     }
 
     @Test fun selectionRequiredMultiSelectIgnoresCustomAndNeedsMinSelections() {
-        val q = questions("""{"id":"q","options":[{"label":"A"},{"label":"B"},{"label":"C"}],"multiSelect":true,"minSelections":2}""")
+        val q = questions("""{"id":"q","options":[{"label":"A"},{"label":"B"},{"label":"C"}],"multiSelect":true,"minSelections":2,"required":true}""")
         assertEquals(listOf("A", "B"), list(userInputAnswers(q, mapOf("q" to listOf("A", "B")), mapOf("q" to "typed")), "q"))
         try { userInputAnswers(q, mapOf("q" to listOf("A")), mapOf("q" to "typed")); fail("One selection is below minSelections") } catch (_: IllegalArgumentException) { }
+        // minSelections without an explicit required=true does not make selections mandatory (T3 `required === true`): custom text is used.
+        val implicit = questions("""{"id":"q","options":[{"label":"A"}],"multiSelect":true,"minSelections":2}""")
+        assertEquals("typed", content(userInputAnswers(implicit, emptyMap(), mapOf("q" to "typed")), "q"))
         // Not required: minSelections does not make selections mandatory, so custom text is used.
         val optional = questions("""{"id":"q","options":[{"label":"A"}],"multiSelect":true,"minSelections":2,"required":false}""")
         assertEquals("typed", content(userInputAnswers(optional, emptyMap(), mapOf("q" to "typed")), "q"))
@@ -43,7 +46,7 @@ class UserInputAnswersTest {
         val q = questions(single, """{"id":"m","options":[{"label":"A","value":"a"},{"label":"B","value":""}],"multiSelect":true}""")
         val sent = userInputAnswers(q, mapOf("q" to listOf("Yes"), "m" to listOf("A", "B", "Unlisted")), emptyMap())
         assertEquals("y", content(sent, "q"))
-        assertEquals(listOf("a", "B", "Unlisted"), list(sent, "m"))
+        assertEquals(listOf("a", ""), list(sent, "m")) // unlisted labels dropped; a present empty value is sent as ""
         assertEquals("No", content(userInputAnswers(questions(single), mapOf("q" to listOf("No")), emptyMap()), "q"))
     }
 
@@ -53,9 +56,35 @@ class UserInputAnswersTest {
     }
 
     @Test fun optionalUnansweredSingleIsOmittedAndMultiSelectIsEmpty() {
-        val q = questions("""{"id":"s","options":[],"required":false}""", """{"id":"m","options":[{"label":"A"}],"multiSelect":true,"required":false}""")
+        val q = questions("""{"id":"s","options":[{"label":"A"}],"required":false}""", """{"id":"m","options":[{"label":"A"}],"multiSelect":true,"required":false}""")
         val sent = userInputAnswers(q, emptyMap(), mapOf("s" to " "))
         assertFalse("s" in sent)
         assertEquals(emptyList<String>(), list(sent, "m"))
+    }
+
+    @Test fun optionalFreeTextWithoutOptionsAnswersEmptyString() {
+        val q = questions("""{"id":"s","options":[],"required":false}""")
+        assertEquals("", content(userInputAnswers(q, emptyMap(), emptyMap()), "s"))
+    }
+
+    @Test fun selectionsAreNormalisedBeforeCounting() {
+        val q = questions("""{"id":"q","options":[{"label":"A"},{"label":"B"}],"multiSelect":true,"minSelections":2,"required":true}""")
+        for (picked in listOf(listOf("A", "A"), listOf("A", "unknown"))) {
+            try { userInputAnswers(q, mapOf("q" to picked), emptyMap()); fail("$picked must not satisfy minSelections=2") } catch (_: IllegalArgumentException) { }
+        }
+        assertEquals(listOf("B", "A"), list(userInputAnswers(q, mapOf("q" to listOf("B", "B", "A", "x")), emptyMap()), "q"))
+    }
+
+    @Test fun belowMinSelectionsIsNoAnswer() {
+        val required = questions("""{"id":"q","options":[{"label":"A"},{"label":"B"}],"multiSelect":true,"minSelections":2,"required":true}""")
+        try { userInputAnswers(required, mapOf("q" to listOf("A")), emptyMap()); fail("One of two") } catch (_: IllegalArgumentException) { }
+        val optional = questions("""{"id":"q","options":[{"label":"A"},{"label":"B"}],"multiSelect":true,"minSelections":2,"required":false}""")
+        assertFalse("q" in userInputAnswers(optional, mapOf("q" to listOf("A")), emptyMap()))
+    }
+
+    @Test fun emptyOptionValueIsSentNotReplacedByLabel() {
+        val q = questions("""{"id":"q","options":[{"label":"None","value":""},{"label":"Some"}]}""")
+        assertEquals("", content(userInputAnswers(q, mapOf("q" to listOf("None")), emptyMap()), "q"))
+        assertEquals("Some", content(userInputAnswers(q, mapOf("q" to listOf("Some")), emptyMap()), "q"))
     }
 }

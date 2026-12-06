@@ -3461,30 +3461,42 @@ internal fun promptSuggestion(item: JsonObject): PromptSuggestion? {
 
 /** Stable per launch command, so an explicit resend of the same draft names the same first message. */
 /**
- * The `answers` object of a `user_input` `runtime-request.respond`, per T3 `resolvePendingUserInputAnswer`: a non-blank
- * [customAnswers] entry is sent trimmed as the question's literal string (also for multi-select, never mapped to an option),
- * unless the question has `allowCustomAnswer == false` or is a required multi-select with `minSelections` (selections required).
- * Otherwise the chosen option labels map to their `value` (default: the label). A required question needs a used custom answer
- * or a selection (at least `minSelections` for a selection-required multi-select). An unanswered optional single-choice
- * question is omitted; an unanswered optional multi-select is `[]`. Throws [IllegalArgumentException] before anything is sent.
+ * The `answers` object of a `user_input` `runtime-request.respond`, mirroring T3 `buildPendingUserInputAnswers` /
+ * `resolvePendingUserInputAnswer`. A non-blank [customAnswers] entry is sent trimmed as the question's literal string (also for
+ * multi-select, never mapped to an option) unless the question has `allowCustomAnswer == false` or is a multi-select with
+ * wire `required == true` and `minSelections` (selections required). Otherwise the chosen option labels are normalised
+ * (offered options only, deduplicated by sent value, in order; an option's `value` is sent exactly, `""` included, and only an
+ * absent `value` falls back to the label). A multi-select needs at least `minSelections ?: 1` of them; none answers `[]`
+ * unless selections are required or `required == true`. An optional (`required == false`) free-text question with no options
+ * answers `""`. A question with no answer is omitted when `required == false`, else [IllegalArgumentException] before anything is sent.
  */
 internal fun userInputAnswers(questions: List<JsonObject>, answers: Map<String, List<String>>, customAnswers: Map<String, String>): JsonObject = buildJsonObject {
     questions.forEach { q ->
         val id = q.string("id")
+        val options = q.objects("options")
         val multiple = q["multiSelect"]?.jsonPrimitive?.booleanOrNull == true
-        val required = q["required"]?.jsonPrimitive?.booleanOrNull != false
+        val required = q["required"]?.jsonPrimitive?.booleanOrNull
         val minSelections = q["minSelections"]?.jsonPrimitive?.intOrNull
-        val selectionsRequired = multiple && required && minSelections != null
+        val selectionsRequired = multiple && required == true && minSelections != null
         val custom = customAnswers[id]?.trim().orEmpty()
-            .takeIf { it.isNotEmpty() && q["allowCustomAnswer"]?.jsonPrimitive?.booleanOrNull != false && !selectionsRequired }
-        if (custom != null) { put(id, JsonPrimitive(custom)); return@forEach }
-        val labels = answers[id].orEmpty()
-        if (required) require(labels.isNotEmpty() && (!selectionsRequired || labels.size >= minSelections!!)) { "Answer each required question" }
-        val values = labels.map { label -> q.objects("options").firstOrNull { it.string("label") == label }?.let { it.string("value").ifBlank { label } } ?: label }
-        when {
-            multiple -> put(id, JsonArray(values.map(::JsonPrimitive)))
-            values.isNotEmpty() -> put(id, JsonPrimitive(values.first()))
+            .takeIf { it.isNotEmpty() && q["allowCustomAnswer"]?.jsonPrimitive?.booleanOrNull != false }
+        val selected = (answers[id].orEmpty()).mapNotNull { label ->
+            options.firstOrNull { it.string("label").trim() == label.trim() }?.let { option ->
+                val value = option["value"]?.jsonPrimitive?.takeIf { it.isString }?.content
+                value ?: label.trim()
+            }
+        }.distinct()
+        val answer: JsonElement? = when {
+            custom != null && !selectionsRequired -> JsonPrimitive(custom)
+            required == false && options.isEmpty() -> JsonPrimitive("")
+            multiple -> when {
+                selected.isEmpty() -> if (selectionsRequired || required == true) null else JsonArray(emptyList())
+                selected.size >= (minSelections ?: 1) -> JsonArray(selected.map(::JsonPrimitive))
+                else -> null
+            }
+            else -> selected.firstOrNull()?.let(::JsonPrimitive)
         }
+        if (answer != null) put(id, answer) else require(required == false) { "Answer each required question" }
     }
 }
 internal fun initialMessageId(commandId: String): String = UUID.nameUUIDFromBytes("$commandId:initial-message".toByteArray()).toString()
