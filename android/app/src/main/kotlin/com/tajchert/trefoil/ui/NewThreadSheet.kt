@@ -56,6 +56,12 @@ import com.tajchert.trefoil.ui.adaptive.focusRing
 internal fun allowedRuntimeModes(model: ModelOption?): List<RuntimeMode> =
     model?.supportedRuntimeModes?.takeIf { it.isNotEmpty() }?.let { supported -> RuntimeMode.entries.filter { it in supported } }?.takeIf { it.isNotEmpty() } ?: RuntimeMode.entries.toList()
 
+/** Glyph for where a new thread runs. */
+internal val ThreadEnvMode.icon: ImageVector get() = when (this) {
+    ThreadEnvMode.Local -> TfIcons.Folder
+    ThreadEnvMode.Worktree -> TfIcons.Branch
+}
+
 /** Filled bars (1..4) for choice [index] of [count] selectable choices. */
 /** Desktop-matching glyph for a runtime mode. */
 internal val RuntimeMode.icon: ImageVector get() = when (this) {
@@ -79,7 +85,7 @@ internal fun resolveRuntimeMode(preferred: RuntimeMode?, allowed: List<RuntimeMo
 class ComposerDraftUi(
     val drafts: Map<ComposerDraftKey, ComposerDraft> = emptyMap(),
     val get: (ComposerDraftKey) -> ComposerDraft? = { drafts[it] },
-    val update: (key: ComposerDraftKey, text: String, modelInstanceId: String?, model: String?, runtimeMode: String?, effort: String?, fastMode: Boolean?) -> Unit = { _, _, _, _, _, _, _ -> },
+    val update: (key: ComposerDraftKey, text: String, modelInstanceId: String?, model: String?, runtimeMode: String?, effort: String?, fastMode: Boolean?, envMode: String?) -> Unit = { _, _, _, _, _, _, _, _ -> },
     val clear: (ComposerDraftKey) -> Unit = {},
     val discard: (ComposerDraftKey) -> ComposerDraftDiscard? = { null },
     val restore: (ComposerDraftDiscard) -> Unit = {},
@@ -185,6 +191,8 @@ internal fun NewThreadSheetContent(
     fun collapsePicker() { pickerCollapsed = true; expanded = false; query = "" }
     var chosenEffort by rememberSaveable { mutableStateOf<String?>(null) }
     var chosenFast by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var chosenEnv by rememberSaveable { mutableStateOf<String?>(null) }
+    var envMenu by rememberSaveable { mutableStateOf(false) }
     var modelMenu by rememberSaveable { mutableStateOf(false) }
     val defaults = state.newThreadSettings(projectId.ifEmpty { null })
     val model = state.models.getOrNull(modelIndex) ?: defaults.model
@@ -210,6 +218,7 @@ internal fun NewThreadSheetContent(
         if (prompt.isBlank() && saved.text.isNotBlank()) prompt = saved.text
         state.models.indexOfFirst { it.instanceId == saved.modelInstanceId && it.model == saved.model }.takeIf { it >= 0 }?.let { modelIndex = it }
         saved.runtimeMode?.let { chosenMode = it }
+        saved.envMode?.let { chosenEnv = it }
         val restored = state.models.getOrNull(modelIndex) ?: state.newThreadSettings(projectId).model
         restored.offeredEffort(saved.effort)?.let { chosenEffort = it }
         restored.offeredFast(saved.fastMode)?.let { chosenFast = it }
@@ -226,14 +235,15 @@ internal fun NewThreadSheetContent(
     }
     val allowedModes = allowedRuntimeModes(model)
     val mode = resolveRuntimeMode(RuntimeMode.fromWire(chosenMode) ?: defaults.runtimeMode, allowedModes)
+    val envMode = ThreadEnvMode.fromWire(chosenEnv) ?: defaults.envMode
     // Write-through: every user change goes to the store (it debounces); initial composition never writes, so it cannot
     // overwrite a draft that has not loaded yet.
-    fun persist(text: String = prompt, index: Int = modelIndex, modeWire: String = chosenMode ?: mode.wire, effort: String? = chosenEffort, fast: Boolean? = chosenFast, id: String = projectId) {
+    fun persist(text: String = prompt, index: Int = modelIndex, modeWire: String = chosenMode ?: mode.wire, effort: String? = chosenEffort, fast: Boolean? = chosenFast, env: String = chosenEnv ?: envMode.wire, id: String = projectId) {
         val env = environmentId ?: return
         if (id.isEmpty() || !loaded) return
         val chosen = state.models.getOrNull(index) ?: state.newThreadSettings(id).model
         if (composerDrafts.get(ComposerDraftKey.NewThread(env, id)) == null && id !in createdHere) createdHere = createdHere + id
-        composerDrafts.update(ComposerDraftKey.NewThread(env, id), text, chosen?.instanceId, chosen?.model, modeWire.takeIf { chosen != null }, chosen.offeredEffort(effort), chosen.offeredFast(fast))
+        composerDrafts.update(ComposerDraftKey.NewThread(env, id), text, chosen?.instanceId, chosen?.model, modeWire.takeIf { chosen != null }, chosen.offeredEffort(effort), chosen.offeredFast(fast), env)
     }
     /**
      * Switching project keeps the typed prompt. A draft already stored for the target is never overwritten: one with
@@ -252,6 +262,7 @@ internal fun NewThreadSheetContent(
             if (target.hasContent()) prompt = target.text
             state.models.indexOfFirst { it.instanceId == target.modelInstanceId && it.model == target.model }.takeIf { it >= 0 }?.let { modelIndex = it }
             target.runtimeMode?.let { chosenMode = it }
+            chosenEnv = target.envMode
             chosenEffort = target.effort
             chosenFast = target.fastMode
             if (!target.hasContent() && prompt.isNotBlank()) {
@@ -379,7 +390,7 @@ internal fun NewThreadSheetContent(
                 DictationMicButton(dictationTarget, enabled = promptEditable,
                     hints = { dictationHintInput(state, dictationKey!!, promptValue.text.substring(0, promptValue.selection.min.coerceIn(0, promptValue.text.length))) })
                 TfTooltip("Start") { FilledIconButton(
-                    onClick = { model?.let { start(ThreadDraft(projectId, it, mode, modelOptions = it.validOptions(explicitOptions)), prompt) } }, enabled = canStart, modifier = Modifier.size(48.dp).focusRing().handPointer(canStart),
+                    onClick = { model?.let { start(ThreadDraft(projectId, it, mode, modelOptions = it.validOptions(explicitOptions), envMode = envMode), prompt) } }, enabled = canStart, modifier = Modifier.size(48.dp).focusRing().handPointer(canStart),
                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = c.accent, contentColor = c.onAccent, disabledContainerColor = c.accent.copy(alpha = .35f), disabledContentColor = c.onAccent.copy(alpha = .7f)),
                 ) { Icon(TfIcons.Send, "Start") } }
             } }
@@ -422,9 +433,20 @@ internal fun NewThreadSheetContent(
                     }
                 }
             }
+            Box {
+                SheetPill(null, envMode.icon, "Workspace: ${envMode.label}") { envMenu = true }
+                DropdownMenu(envMenu, { envMenu = false }, containerColor = c.sheet, shape = RoundedCornerShape(16.dp)) {
+                    ThreadEnvMode.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Column { Text(option.label); Text(option.description, style = TrefoilType.meta, color = c.muted) } },
+                            leadingIcon = { Icon(option.icon, null, Modifier.size(18.dp), tint = c.muted) },
+                            trailingIcon = { if (option == envMode) Icon(TfIcons.Check, null, Modifier.size(18.dp), tint = c.accent) },
+                            onClick = { if (loaded) { chosenEnv = option.wire; touched = true; persist(env = option.wire) }; envMenu = false })
+                    }
+                }
+            }
         }
         if (state.models.isEmpty() && !modelPickerLoading(state.models, state.connection)) Text("No models reported by this environment. Reconnect to refresh configuration.", style = TrefoilType.meta, color = c.muted, modifier = Modifier.padding(start = 4.dp, top = 10.dp))
-        Text("Workspace uses the server default.", style = TrefoilType.meta, color = c.muted, modifier = Modifier.padding(start = 4.dp, top = 10.dp))
     }
 
     // The container's own width picks the layout: the 640dp dialog is two panes, the 520dp dialog and the phone sheet one column.
@@ -434,7 +456,7 @@ internal fun NewThreadSheetContent(
         if (promptValue.composition != null) return@onPreviewKeyEvent false
         if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0 && canStart && !startedByKey) {
             startedByKey = true
-            model?.let { start(ThreadDraft(projectId, it, mode, modelOptions = it.validOptions(explicitOptions)), prompt) }
+            model?.let { start(ThreadDraft(projectId, it, mode, modelOptions = it.validOptions(explicitOptions), envMode = envMode), prompt) }
         }
         true
     }) {

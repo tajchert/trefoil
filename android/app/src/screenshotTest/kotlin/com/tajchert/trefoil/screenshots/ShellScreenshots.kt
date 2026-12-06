@@ -28,6 +28,7 @@ import com.tajchert.trefoil.core.model.ConnectionStatus
 import com.tajchert.trefoil.core.model.ModelDefault
 import com.tajchert.trefoil.core.model.Project
 import com.tajchert.trefoil.core.model.SavedEnvironment
+import com.tajchert.trefoil.core.model.ThreadEnvMode
 import com.tajchert.trefoil.ui.ConnectionBanner
 import com.tajchert.trefoil.ui.MachinesScreen
 import com.tajchert.trefoil.ui.NewThreadSheetContent
@@ -133,6 +134,9 @@ private fun Machines(saved: List<SavedEnvironment>, state: ClientState, dark: Bo
 
 @PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 800)
 @Composable fun NewThreadSheet_Light() = Phone { Column(Modifier.fillMaxWidth()) { NewThreadSheetContent(ScreenshotFixtures.connectedState().copy(models = ScreenshotFixtures.reasoningModels), dismiss = {}, start = { _, _ -> }) } }
+
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 800)
+@Composable fun NewThreadSheet_Worktree_Light() = Phone { Column(Modifier.fillMaxWidth()) { NewThreadSheetContent(ScreenshotFixtures.connectedState().copy(models = ScreenshotFixtures.reasoningModels, defaultThreadEnvMode = ThreadEnvMode.Worktree), dismiss = {}, start = { _, _ -> }) } }
 
 @PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 800)
 @Composable fun NewThreadSheet_Collapsed_Light() = Phone { Column(Modifier.fillMaxWidth()) { NewThreadSheetContent(ScreenshotFixtures.connectedState().copy(models = ScreenshotFixtures.reasoningModels), dismiss = {}, start = { _, _ -> }, initiallyCollapsed = true) } }

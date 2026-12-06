@@ -364,7 +364,7 @@ class NewThreadFlowTest {
     @Test fun pickingFastInThePickerLabelsThePillAndStartEmitsIt() {
         var started: ThreadDraft? = null
         val written = mutableListOf<Boolean?>()
-        val drafts = ComposerDraftUi(update = { _, _, _, _, _, _, fastMode -> written += fastMode })
+        val drafts = ComposerDraftUi(update = { _, _, _, _, _, _, fastMode, _ -> written += fastMode })
         compose.setContent { TrefoilTheme { NewThreadSheetContent(fastState.copy(environment = SavedEnvironment("env", "Env", "https://fixture.invalid", "env")), {}, { draft, _ -> started = draft }, composerDrafts = drafts) } }
         compose.onNodeWithContentDescription("Model: Opus").performClick()
         compose.onNodeWithContentDescription("Fast mode").performClick()
@@ -390,7 +390,7 @@ class NewThreadFlowTest {
 
     @Test fun switchingToModelWithoutFastStoresNoFast() {
         val written = mutableListOf<Boolean?>()
-        val drafts = ComposerDraftUi(update = { _, _, _, _, _, _, fastMode -> written += fastMode })
+        val drafts = ComposerDraftUi(update = { _, _, _, _, _, _, fastMode, _ -> written += fastMode })
         compose.setContent { TrefoilTheme { NewThreadSheetContent(fastState.copy(environment = SavedEnvironment("env", "Env", "https://fixture.invalid", "env")), {}, { _, _ -> }, composerDrafts = drafts) } }
         compose.onNodeWithContentDescription("Model: Opus").performClick()
         compose.onNodeWithContentDescription("Fast mode").performClick()

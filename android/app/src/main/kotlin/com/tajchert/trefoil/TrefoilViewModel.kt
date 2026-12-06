@@ -1021,8 +1021,8 @@ class TrefoilViewModel internal constructor(
     /** The composer draft for [key], including a NewThread draft that holds only sheet settings. */
     fun composerDraft(key: ComposerDraftKey): ComposerDraft? = composerDraftStore.get(key)
     /** Writes through the composer state (debounced); blank text without settings removes it. Allowed while disconnected. */
-    fun updateComposerDraft(key: ComposerDraftKey, text: String, modelInstanceId: String? = null, model: String? = null, runtimeMode: String? = null, effort: String? = null, fastMode: Boolean? = null) =
-        composerDraftStore.update(key, text, modelInstanceId, model, runtimeMode, effort, fastMode)
+    fun updateComposerDraft(key: ComposerDraftKey, text: String, modelInstanceId: String? = null, model: String? = null, runtimeMode: String? = null, effort: String? = null, fastMode: Boolean? = null, envMode: String? = null) =
+        composerDraftStore.update(key, text, modelInstanceId, model, runtimeMode, effort, fastMode, envMode)
     /** Writes text only, keeping a NewThread draft's settings (the conversation composer). */
     fun updateComposerDraftText(key: ComposerDraftKey, text: String) = composerDraftStore.updateText(key, text)
     fun clearComposerDraft(key: ComposerDraftKey) = composerDraftStore.clear(key)
@@ -1036,6 +1036,8 @@ class TrefoilViewModel internal constructor(
     private fun clearDraft() = drafts.clear()
     /** Draft: updates locally. Selected thread: dispatches `thread.runtime-mode.set`. */
     fun setRuntimeMode(mode: RuntimeMode) = drafts.setRuntimeMode(mode)
+    /** Draft only: where the thread will run. */
+    fun setEnvMode(mode: ThreadEnvMode) = drafts.setEnvMode(mode)
     /** Draft: updates locally. Selected thread: dispatches `thread.model-selection.set`. */
     fun setModel(model: ModelOption) = drafts.setModel(model)
     /** Provider option ([value] String or Boolean). Draft: updates locally. Selected thread: dispatches `thread.model-selection.set`. */

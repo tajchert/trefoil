@@ -112,7 +112,7 @@ internal fun Conversation(
     onLoadActivity: (String) -> Unit = {}, fileDownloadUi: FileDownloadUi = FileDownloadUi(),
     /** Server-side paging of older messages above the loaded rows; the row stays hidden unless the server has more. */
     history: ThreadHistoryState = ThreadHistoryState(), onLoadEarlierHistory: () -> Unit = {},
-    draft: ThreadDraft? = null, onSetRuntimeMode: (RuntimeMode) -> Unit = {}, onSetModel: (ModelOption) -> Unit = {}, onSetModelOption: (String, Any) -> Unit = { _, _ -> },
+    draft: ThreadDraft? = null, onSetRuntimeMode: (RuntimeMode) -> Unit = {}, onSetEnvMode: (ThreadEnvMode) -> Unit = {}, onSetModel: (ModelOption) -> Unit = {}, onSetModelOption: (String, Any) -> Unit = { _, _ -> },
     onSetModelFavorite: (ModelKey, Boolean) -> Unit = { _, _ -> }, sendFailed: Flow<Unit> = emptyFlow(),
     /** Back affordance for the conversation header; null on wide layouts where the list stays visible. */
     onBack: (() -> Unit)? = null,
@@ -637,13 +637,13 @@ internal fun Conversation(
                         val question = answerDraftNow.activeQuestion(answerRequest)!!
                         ConversationComposer(state, null, answerDraftNow.composerText(answerRequest),
                             { typed -> updateAnswerDraft(answerRequest.id) { it.withCustom(question, typed) } }, answeringNow(answerRequest.id), stopPending,
-                            onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, stop = interrupt, onSend = {}, canWriteNow = rawState.canWrite,
+                            onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, onSetEnvMode = onSetEnvMode, stop = interrupt, onSend = {}, canWriteNow = rawState.canWrite,
                             onCancelQueued = onCancelQueued, onSteerQueued = onSteerQueued, onResumeQueue = onResumeQueue,
                             answerMode = AnswerComposerMode(answerPlaceholder(question), answerButtonLabel(answerRequest, answerDraftNow),
                                 fieldEnabled = canAnswer(answerRequest.id) && question.acceptsCustom, canAdvance = canAnswer(answerRequest.id) && answerDraftNow.resolves(question),
                                 onAdvance = { advanceAnswer(answerRequest) }))
                     }
-                    else ConversationComposer(state, draft, text, ::editText, submitted != null, stopPending, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite,
+                    else ConversationComposer(state, draft, text, ::editText, submitted != null, stopPending, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, onSetEnvMode = onSetEnvMode,
                         stop = interrupt, onSend = { mode -> submit(text, mode) }, canWriteNow = rawState.canWrite, queueBusy = stopKey(state.environment?.id, state.selectedThreadId) in queueOperationKeys, onCancelQueued = onCancelQueued, onSteerQueued = onSteerQueued, onResumeQueue = onResumeQueue, promptSuggestions = promptSuggestions,
                         sideInFlight = sideChat.inFlight, sideNotice = sideNotice, onStartSideChat = ::startSideChat, sendHeldNotice = WORKSPACE_MISSING_SEND_NOTICE.takeIf { workspaceHold })
                 }
@@ -742,7 +742,7 @@ private fun HeaderLayout(modifier: Modifier, navigation: @Composable () -> Unit,
 @Composable
 internal fun ConversationComposer(
     state: ClientState, draft: ThreadDraft?, fullText: String, onFullText: (String) -> Unit, waiting: Boolean, stopPending: Boolean,
-    onSetRuntimeMode: (RuntimeMode) -> Unit, onSetModel: (ModelOption) -> Unit, onSetModelOption: (String, Any) -> Unit, onSetModelFavorite: (ModelKey, Boolean) -> Unit = { _, _ -> },
+    onSetRuntimeMode: (RuntimeMode) -> Unit, onSetModel: (ModelOption) -> Unit, onSetModelOption: (String, Any) -> Unit, onSetModelFavorite: (ModelKey, Boolean) -> Unit = { _, _ -> }, onSetEnvMode: (ThreadEnvMode) -> Unit = {},
     stop: () -> Unit, onSend: (FollowUpMode?) -> Unit, canWriteNow: Boolean = state.canWrite, queueBusy: Boolean = false,
     onCancelQueued: (String) -> Unit, onSteerQueued: (String) -> Unit, onResumeQueue: () -> Unit,
     promptSuggestions: PromptSuggestionUi = PromptSuggestionUi(),
@@ -912,7 +912,7 @@ internal fun ConversationComposer(
                 // Answer mode never takes a transcript: one started for the message lands in the message draft, not in the answer.
                 DictationActionRow(dictationTarget, ::insertDictation, actionRowPadding, editable = answerMode == null) {
                     Row(Modifier.fillMaxWidth().then(actionRowPadding), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ComposerPickers(state, draft, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, Modifier.weight(1f))
+                        ComposerPickers(state, draft, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, onSetEnvMode, Modifier.weight(1f))
                         // Wide: the two follow-up deliveries are visible next to the button instead of behind its long press.
                         if (answerMode != null) AnswerComposerButton(answerMode)
                         else {
@@ -1065,8 +1065,9 @@ private fun ReadOnlySubagentBarCard(thread: ThreadSummary, now: Long, onOpenPare
 }
 
 @Composable
-private fun ComposerPickers(state: ClientState, draft: ThreadDraft?, onSetRuntimeMode: (RuntimeMode) -> Unit, onSetModel: (ModelOption) -> Unit, onSetModelOption: (String, Any) -> Unit, onSetModelFavorite: (ModelKey, Boolean) -> Unit, modifier: Modifier = Modifier) {
+private fun ComposerPickers(state: ClientState, draft: ThreadDraft?, onSetRuntimeMode: (RuntimeMode) -> Unit, onSetModel: (ModelOption) -> Unit, onSetModelOption: (String, Any) -> Unit, onSetModelFavorite: (ModelKey, Boolean) -> Unit, onSetEnvMode: (ThreadEnvMode) -> Unit, modifier: Modifier = Modifier) {
     val c = Tf.colors
+    var envOpen by remember { mutableStateOf(false) }
     val mode = if (draft != null) draft.runtimeMode else state.selectedRuntimeMode
     val model = if (draft != null) draft.model else state.selectedModel
     val enabled = state.canWrite && !state.busy
@@ -1107,6 +1108,18 @@ private fun ComposerPickers(state: ClientState, draft: ThreadDraft?, onSetRuntim
                         leadingIcon = { Icon(option.icon, null, Modifier.size(18.dp), tint = c.muted) },
                         onClick = { modeOpen = false; onSetRuntimeMode(option) },
                         trailingIcon = { if (option == mode) Icon(TfIcons.Check, "Selected", Modifier.size(18.dp)) })
+                }
+            }
+        }
+        // Only an unlaunched draft chooses where the thread runs; a launched thread keeps its workspace.
+        if (draft != null) Box {
+            TfIconPill(draft.envMode.icon, { envOpen = true }, enabled = enabled, contentDescription = "Workspace: ${draft.envMode.label}")
+            DropdownMenu(envOpen, { envOpen = false }) {
+                ThreadEnvMode.entries.forEach { option ->
+                    DropdownMenuItem(text = { Column { Text(option.label); Text(option.description, style = MaterialTheme.typography.labelSmall, color = c.muted) } },
+                        leadingIcon = { Icon(option.icon, null, Modifier.size(18.dp), tint = c.muted) },
+                        onClick = { envOpen = false; onSetEnvMode(option) },
+                        trailingIcon = { if (option == draft.envMode) Icon(TfIcons.Check, "Selected", Modifier.size(18.dp)) })
                 }
             }
         }

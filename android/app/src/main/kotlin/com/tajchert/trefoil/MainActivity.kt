@@ -379,6 +379,7 @@ class MainActivity : ComponentActivity() {
                 onStartDraft = model::startDraft,
                 onCancelDraft = model::cancelDraft,
                 onSetRuntimeMode = model::setRuntimeMode,
+                onSetEnvMode = model::setEnvMode,
                 onSetModel = model::setModel,
                 onSetModelOption = model::setModelOption,
                 onSetModelFavorite = model::setModelFavorite,
