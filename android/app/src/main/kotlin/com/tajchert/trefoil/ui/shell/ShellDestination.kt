@@ -27,17 +27,18 @@ internal fun ShellStart.destination(): ShellDestination = when {
 }
 
 /** What the shell's own Back handler does; null leaves Back to the screen on top (or the system). */
-internal enum class ShellBack { ToThreads, CloseInspector, ClosePanel, ToParent, ToList, ToIssueList }
+internal enum class ShellBack { ToThreads, CloseInspector, ClosePanel, ToParent, ToList, ShowList, ToIssueList }
 
 /**
  * Shell Back priority below dialogs, menus, the drawer and in-screen steps (spec 2 "Back / Escape Priority Stack"):
  * a secondary destination returns to Threads (the port browser, and Screens and Servers away from the rail, handle their own Back and
  * call back into the shell), then a docked Thread tab leaves the inspector, then a docked side panel closes (after its content's own Back: page back, viewer to catalog), then a subagent child goes to
- * its parent, then a phone conversation returns to the list.
+ * its parent, then a phone conversation returns to the list, and two panes whose thread list is hidden (collapsed) bring it back.
  */
 internal fun shellBack(
     destination: ShellDestination, connected: Boolean, portBrowserOpen: Boolean, twoPane: Boolean, showThread: Boolean, hasBackParent: Boolean,
     panelDocked: Boolean = false, besideRail: Boolean = false, inspectorOpen: Boolean = false, issueDetailOpen: Boolean = false,
+    listHidden: Boolean = false,
 ): ShellBack? = when {
     destination == ShellDestination.Usage -> ShellBack.ToThreads
     destination == ShellDestination.Machines -> if (connected) ShellBack.ToThreads else null
@@ -55,6 +56,8 @@ internal fun shellBack(
     panelDocked -> ShellBack.ClosePanel
     hasBackParent && (twoPane || showThread) -> ShellBack.ToParent
     showThread && !twoPane -> ShellBack.ToList
+    // Two panes with the list collapsed show the conversation alone: Back reveals the list before it may leave the app.
+    twoPane && listHidden -> ShellBack.ShowList
     else -> null
 }
 

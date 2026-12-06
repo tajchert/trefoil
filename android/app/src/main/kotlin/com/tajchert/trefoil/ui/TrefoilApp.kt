@@ -615,8 +615,9 @@ fun TrefoilApp(
                 // The docked Issue tab's issue survives the window narrowing: the tab then maps onto the Issues destination and shows its detail.
                 val issueFromPanel = panelTab == SidePanelTab.Issue && presentation.destination == ShellDestination.Issues
                 val issueOpen = (issueDetailOpen || issuesTwoPane || issueFromPanel) && issues.detail.ref != null && issues.detail.environmentId == environmentId
+                val listHidden = twoPane && panes.list == 0f
                 val back = shellBack(destination, connected, browserHosted, twoPane, showThread, backParent != null, panelDocked = docked, besideRail = besideRail, inspectorOpen = inspectorShown,
-                    issueDetailOpen = showIssues && issueOpen && !issuesTwoPane)
+                    issueDetailOpen = showIssues && issueOpen && !issuesTwoPane, listHidden = listHidden)
                 BackHandler(back != null) {
                     when (back) {
                         ShellBack.ToThreads -> navigate(ShellDestination.Threads)
@@ -624,6 +625,7 @@ fun TrefoilApp(
                         ShellBack.ClosePanel -> closePanelToToggle()
                         ShellBack.ToParent -> backParent?.let { select(it.id) }
                         ShellBack.ToList -> { cancelDraft(); showThread = false }
+                        ShellBack.ShowList -> listState.collapsed = false
                         ShellBack.ToIssueList -> { issueDetailOpen = false; if (issueFromPanel) closePanel() }
                         null -> Unit
                     }
@@ -635,7 +637,6 @@ fun TrefoilApp(
                     onNewThread = { creatingProject = null; creating = true },
                     onShortcuts = { shortcutsOpen = true },
                     onSelectMachine = { navigate(ShellDestination.Threads); showThread = false; onConnect(it) })
-                val listHidden = twoPane && panes.list == 0f
                 // "Show thread list": a list the panel replaced comes back by closing the panel; a collapsed one by expanding it.
                 val showList: () -> Unit = {
                     if (docked && (panelMode == SidePanelMode.ReplacesList || !listState.collapsed)) closePanelToToggle() else listState.collapsed = false

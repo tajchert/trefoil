@@ -17,6 +17,7 @@ import com.tajchert.trefoil.ui.adaptive.Fold
 import com.tajchert.trefoil.ui.adaptive.FoldOrientation
 import com.tajchert.trefoil.ui.adaptive.LocalFold
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -171,6 +172,16 @@ class ShellReviewFixesTest {
         compose.onNodeWithContentDescription("Back to threads").assertExists()
         compose.onNodeWithContentDescription("Back to threads").performClick()
         assertEquals(listOf("parent"), selectedThreads)
+    }
+
+    @Test @Config(sdk = [35], qualifiers = "w1280dp-h800dp") fun backFromACollapsedListBringsTheListBackBeforeLeaving() {
+        setApp(childState.copy(selectedThreadId = "parent"), ShellStart(listCollapsed = true))
+        assertTrue(compose.activity.onBackPressedDispatcher.hasEnabledCallbacks())
+        systemBack()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Show thread list").assertDoesNotExist()
+        // The list is on screen beside the conversation again: Back is left to the system.
+        assertFalse(compose.activity.onBackPressedDispatcher.hasEnabledCallbacks())
     }
 
     @Test @Config(sdk = [35], qualifiers = "w1280dp-h800dp") fun aCollapsedTopLevelThreadShowsOnlyShowThreadList() {

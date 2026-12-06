@@ -996,6 +996,7 @@ class TrefoilViewModel internal constructor(
     fun deleteSideChat(target: ThreadTarget) = mutation("Could not delete the side chat. Check the thread list before trying again.") { client.deleteSideChat(target) }
     fun undoSettlement(undo: SettlementUndo) = mutation("Could not undo settlement. Check the thread status.") { client.undoSettlement(undo) }
     fun respond(id: String, decision: String, answers: Map<String,List<String>>) = mutation("Response outcome is uncertain. Check the request status before responding again.") { client.respond(id, decision, answers) }
+    fun answer(id: String, answers: Map<String, List<String>>, customAnswers: Map<String, String>) = mutation("Response outcome is uncertain. Check the request status before responding again.") { client.answer(id, answers, customAnswers) }
     /** Opens a local draft; no server mutation until the first send. */
     fun startDraft(draft: ThreadDraft) {
         dropPendingOpen()

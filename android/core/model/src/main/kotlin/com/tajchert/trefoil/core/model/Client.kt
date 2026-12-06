@@ -511,6 +511,15 @@ interface TrefoilClient {
     suspend fun stopSubagent(subagentId: String) { error("Stopping subagents is unavailable") }
     suspend fun respond(requestId: String, decision: String, answers: Map<String, List<String>> = emptyMap())
     /**
+     * Answers a `user_input` request (`runtime-request.respond`): [answers] are chosen option labels per question id,
+     * [customAnswers] free text per question id typed in the composer. A non-blank custom answer is sent as that
+     * question's literal string answer and wins over its options (T3 `resolvePendingUserInputAnswer`). Sent once, never replayed.
+     */
+    suspend fun answer(requestId: String, answers: Map<String, List<String>>, customAnswers: Map<String, String> = emptyMap()) {
+        check(customAnswers.values.all(String::isBlank)) { "Typed answers are unavailable" }
+        respond(requestId, "accept", answers)
+    }
+    /**
      * Creates a thread together with its first message (`orchestration.launchThread` with
      * `initialMessage`, `generateTitle`), like T3 web. Returns the new thread ID. Never replayed:
      * a request that may have reached the server fails with [UncertainOutcomeException].

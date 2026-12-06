@@ -55,6 +55,11 @@ class ShellDestinationTest {
         // Two panes have no conversation-to-list step.
         assertNull(back(ShellDestination.Threads, twoPane = true, parent = false))
         assertNull(back(ShellDestination.Threads, thread = false, parent = false))
+        // ...unless the list is collapsed: the conversation fills the window and Back brings the list back first.
+        assertEquals(ShellBack.ShowList, shellBack(ShellDestination.Threads, true, false, twoPane = true, showThread = true, hasBackParent = false, listHidden = true))
+        assertEquals(ShellBack.ShowList, shellBack(ShellDestination.Threads, true, false, twoPane = true, showThread = false, hasBackParent = false, listHidden = true))
+        assertEquals(ShellBack.ToParent, shellBack(ShellDestination.Threads, true, false, twoPane = true, showThread = true, hasBackParent = true, listHidden = true))
+        assertNull(shellBack(ShellDestination.Threads, false, false, twoPane = true, showThread = true, hasBackParent = false, listHidden = true))
     }
 
     @Test fun aDockedInspectorLeavesBeforeThePanelAndTheParentStep() {
