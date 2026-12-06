@@ -1,5 +1,15 @@
 # Android releases
 
+Release `0.30.0` (`versionCode = 50`) answers agent questions from the composer and lets new threads start in a
+new worktree. While the open thread has a pending question, the composer edits the active question's typed answer
+(the message draft is kept and comes back afterwards); **Next** and **Answer** step through the questions and send
+one answer with the chosen options and typed text, following T3's custom-answer and minimum-selection rules. The
+request card, quick replies and composer share one draft per request, and an answer in flight is sent once and
+kept on failure. The new-thread sheet chooses between the current checkout and a new worktree (branched from HEAD
+on a `t3/<8 hex>` branch, like T3), defaults to the server's and project's thread env mode, and remembers the
+choice. Check answering a multi-question request and starting a thread in a new worktree against a real
+environment on a device; neither was exercised on a device against a live T3 server.
+
 Release `0.29.1` (`versionCode = 49`) is a fix release after reviewing T3 Code nightly `v0.1.15-nightly.20261205.5786`,
 which needs no protocol changes. The pull request Files tab no longer joins diff pages from two revisions: the
 server's diff cursor is only a page number, so after a reconnect the next **Load more** or **Try again** first
