@@ -224,6 +224,11 @@ class TrefoilViewModel internal constructor(
     private val stopGuard = StopGuard(android.os.SystemClock::elapsedRealtime)
     /** Threads (see [stopKey]) whose Stop is in flight; each is held until the thread has nothing left to stop, or 10 s. */
     internal val stopPending: StateFlow<Set<String>> = stopGuard.pending
+    private val answerSubmissions = AnswerSubmissions().also { guard ->
+        viewModelScope.launch { client.state.collect { state -> guard.reconcile(state.selectedThreadId, state.requests.mapTo(HashSet()) { it.id }) } }
+    }
+    /** Requests whose answer is in flight, or sent while the request is still listed; the composer and card stay disabled for them. */
+    internal val answersPending: StateFlow<Set<String>> = answerSubmissions.pending
     private val queueGuard = QueueOperationGuard(StopGuard(android.os.SystemClock::elapsedRealtime))
     /** Threads (see [stopKey]) with a queue operation in flight; the queue strip disables its controls for them. */
     internal val queueOperationPending: StateFlow<Set<String>> = queueGuard.pending
@@ -996,7 +1001,14 @@ class TrefoilViewModel internal constructor(
     fun deleteSideChat(target: ThreadTarget) = mutation("Could not delete the side chat. Check the thread list before trying again.") { client.deleteSideChat(target) }
     fun undoSettlement(undo: SettlementUndo) = mutation("Could not undo settlement. Check the thread status.") { client.undoSettlement(undo) }
     fun respond(id: String, decision: String, answers: Map<String,List<String>>) = mutation("Response outcome is uncertain. Check the request status before responding again.") { client.respond(id, decision, answers) }
-    fun answer(id: String, answers: Map<String, List<String>>, customAnswers: Map<String, String>) = mutation("Response outcome is uncertain. Check the request status before responding again.") { client.answer(id, answers, customAnswers) }
+    /** Sends once per request: a second call while the first is in flight, or after it succeeded while the request is still listed, does nothing. */
+    fun answer(id: String, answers: Map<String, List<String>>, customAnswers: Map<String, String>) {
+        if (!answerSubmissions.tryStart(id, state.value.selectedThreadId)) return
+        mutation("Response outcome is uncertain. Check the request status before responding again.") {
+            var success = false
+            try { client.answer(id, answers, customAnswers); success = true } finally { answerSubmissions.settled(id, success) }
+        }
+    }
     /** Opens a local draft; no server mutation until the first send. */
     fun startDraft(draft: ThreadDraft) {
         dropPendingOpen()

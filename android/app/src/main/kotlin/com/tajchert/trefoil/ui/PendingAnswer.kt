@@ -9,19 +9,20 @@ import com.tajchert.trefoil.core.model.RuntimeRequest
 
 /**
  * The user's unsent answer to one `user_input` request: chosen option labels and typed (custom) answers per question id,
- * and the question the composer is answering ([active]). Shared by the request card, the quick replies and the composer.
+ * and the id of the question the composer is answering ([activeId]; an id, so a refresh that reorders the questions keeps
+ * keystrokes on the same question). Shared by the request card, the quick replies and the composer.
  */
 internal data class PendingAnswerDraft(
     val selections: Map<String, List<String>> = emptyMap(),
     val custom: Map<String, String> = emptyMap(),
-    val active: Int = 0,
+    val activeId: String? = null,
 )
 
 /** Saves every request's draft of a conversation as plain lists, so a rotation or process restore keeps typed answers. */
 internal val PendingAnswerDraftsSaver: Saver<Map<String, PendingAnswerDraft>, Any> = Saver(
     save = { drafts ->
         ArrayList(drafts.map { (requestId, draft) ->
-            arrayListOf<Any>(requestId, draft.active,
+            arrayListOf<Any>(requestId, draft.activeId.orEmpty(),
                 ArrayList(draft.selections.map { (question, labels) -> arrayListOf(question, ArrayList(labels)) }),
                 ArrayList(draft.custom.map { (question, text) -> arrayListOf(question, text) }))
         })
@@ -31,7 +32,7 @@ internal val PendingAnswerDraftsSaver: Saver<Map<String, PendingAnswerDraft>, An
         (saved as List<List<Any>>).associate { entry ->
             val selections = (entry[2] as List<List<Any>>).associate { it[0] as String to (it[1] as List<String>).toList() }
             val custom = (entry[3] as List<List<Any>>).associate { it[0] as String to it[1] as String }
-            entry[0] as String to PendingAnswerDraft(selections, custom, entry[1] as Int)
+            entry[0] as String to PendingAnswerDraft(selections, custom, (entry[1] as String).ifEmpty { null })
         }
     },
 )
@@ -42,7 +43,10 @@ internal fun RuntimeRequest.isAnswerable(): Boolean = questions.isNotEmpty() && 
 /** The request the composer answers while it is pending (the first answerable one), or null for normal messages. */
 internal fun answerModeRequest(requests: List<RuntimeRequest>): RuntimeRequest? = requests.firstOrNull { it.isAnswerable() }
 
-/** T3: a required multi-select with a minimum needs checked options; typed text cannot stand in for them. */
+/**
+ * T3: a required multi-select with a minimum needs checked options; typed text cannot stand in for them. The UI's `required`
+ * is true for a missing wire `required` too, so it is stricter than the session here, never looser.
+ */
 internal val Question.selectionsRequired: Boolean get() = multiple && required && minSelections != null
 
 /** Whether typed text can answer this question at all. */
@@ -56,23 +60,28 @@ internal fun PendingAnswerDraft.usableCustom(question: Question): String? =
 internal fun PendingAnswerDraft.validSelections(question: Question): List<String> =
     selections[question.id].orEmpty().filter { it in question.options }.distinct()
 
-/** Whether the question has an answer to send: a usable typed answer, or enough chosen options (T3 `resolvePendingUserInputAnswer`). */
+/**
+ * Whether the question has an answer to send (T3 `resolvePendingUserInputAnswer`, as the session's `userInputAnswers`): a usable
+ * typed answer; an optional free-text question (sends ""); an optional multi-select with nothing checked (sends []); or enough
+ * chosen options (`minSelections ?: 1` for a multi-select).
+ */
 internal fun PendingAnswerDraft.isAnswered(question: Question): Boolean {
     if (usableCustom(question) != null) return true
+    if (!question.required && question.options.isEmpty()) return true
     val chosen = validSelections(question)
-    if (chosen.isEmpty()) return false
-    return !question.multiple || chosen.size >= (question.minSelections ?: 1)
+    return if (question.multiple) (chosen.isEmpty() && !question.required) || (chosen.isNotEmpty() && chosen.size >= (question.minSelections ?: 1))
+        else chosen.isNotEmpty()
 }
 
-/** Whether the question lets the user move on: answered, or optional and left blank (an optional partial multi-select still blocks). */
-internal fun PendingAnswerDraft.resolves(question: Question): Boolean {
-    if (isAnswered(question)) return true
-    if (question.required) return false
-    return validSelections(question).isEmpty()
-}
+/** Whether the question lets the user move on: answered, or optional (an unanswered optional question is left out of the answer). */
+internal fun PendingAnswerDraft.resolves(question: Question): Boolean = isAnswered(question) || !question.required
 
-/** The index of the question the composer is answering, clamped to the request's questions. */
-internal fun PendingAnswerDraft.activeIndex(request: RuntimeRequest): Int = active.coerceIn(0, (request.questions.size - 1).coerceAtLeast(0))
+/** The index of the question the composer is answering: [PendingAnswerDraft.activeId], or the first unanswered question when it is gone. */
+internal fun PendingAnswerDraft.activeIndex(request: RuntimeRequest): Int {
+    val byId = request.questions.indexOfFirst { it.id == activeId }
+    if (byId >= 0) return byId
+    return request.questions.indexOfFirst { !isAnswered(it) }.coerceAtLeast(0)
+}
 
 internal fun PendingAnswerDraft.activeQuestion(request: RuntimeRequest): Question? = request.questions.getOrNull(activeIndex(request))
 
@@ -86,7 +95,8 @@ internal fun PendingAnswerDraft.composerText(request: RuntimeRequest): String = 
 internal fun PendingAnswerDraft.withCustom(question: Question, text: String): PendingAnswerDraft {
     if (!question.allowCustom) return this
     val nextSelections = if (text.isBlank()) selections else selections - question.id
-    return copy(custom = custom + (question.id to text), selections = nextSelections)
+    // Typing pins the question, so answering it never moves the composer to the next unanswered one mid-word.
+    return copy(custom = custom + (question.id to text), selections = nextSelections, activeId = question.id)
 }
 
 /** Toggling an option clears the question's typed answer (T3 `togglePendingUserInputOptionSelection`). Single choice replaces. */
@@ -98,16 +108,23 @@ internal fun PendingAnswerDraft.toggled(question: Question, option: String): Pen
     return copy(selections = selections + (question.id to next), custom = custom - question.id)
 }
 
+/** A quick reply: the single choice [option], replacing any typed answer, ready to send. */
+internal fun PendingAnswerDraft.chosen(question: Question, option: String): PendingAnswerDraft =
+    if (option !in question.options) this else copy(selections = selections + (question.id to listOf(option)), custom = custom - question.id, activeId = question.id)
+
 /** Shows an option as chosen only while no typed answer overrides it. */
 internal fun PendingAnswerDraft.isChosen(question: Question, option: String): Boolean =
     usableCustom(question) == null && option in validSelections(question)
 
-internal fun PendingAnswerDraft.withActive(index: Int): PendingAnswerDraft = copy(active = index)
+internal fun PendingAnswerDraft.withActive(request: RuntimeRequest, index: Int): PendingAnswerDraft = copy(activeId = request.questions.getOrNull(index)?.id ?: activeId)
 
 /** The two maps `answer` takes: chosen labels per question (typed-over questions left out) and trimmed typed answers. */
 internal data class PendingAnswerPayload(val answers: Map<String, List<String>>, val customAnswers: Map<String, String>)
 
-/** The answer to send, or null while a question still needs one. Optional questions left blank get no typed answer and their (empty) selection. */
+/**
+ * The answer to send, or null while a question still needs one. A question with a usable typed answer sends it; every other one
+ * sends its chosen labels and the session resolves them (an optional question below its minimum is left out there).
+ */
 internal fun PendingAnswerDraft.payload(request: RuntimeRequest): PendingAnswerPayload? {
     if (!canSubmit(request)) return null
     val answers = LinkedHashMap<String, List<String>>()

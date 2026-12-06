@@ -191,7 +191,7 @@ fun Conversation_AnswerMode_FreeText_Light() = Screen(fx.chatState().copy(reques
 @Composable
 fun Conversation_AnswerMode_SecondQuestion_Light() = Frame {
     val request = twoQuestionRequest
-    val draft = PendingAnswerDraft(custom = mapOf("name" to "Trefoil 1.0"), selections = mapOf("branch" to listOf("main")), active = 1)
+    val draft = PendingAnswerDraft(custom = mapOf("name" to "Trefoil 1.0"), selections = mapOf("branch" to listOf("main")), activeId = "branch")
     val question = draft.activeQuestion(request)!!
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.padding(16.dp)) { RequestCard(request, enabled = true, draft = draft, answering = true) { _, _, _ -> } }
@@ -235,7 +235,7 @@ fun RequestCard_ApprovalLongText_Dark() {
 @Preview(showBackground = true, widthDp = 400, heightDp = 120)
 @Composable
 fun QuickReplies_Light() {
-    Frame { QuickReplies(listOf(fx.choiceRequest), enabled = true) { _, _, _ -> } }
+    Frame { QuickReplies(listOf(fx.choiceRequest), enabled = { true }) { _, _, _ -> } }
 }
 
 // ---------- Work log ----------

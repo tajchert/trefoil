@@ -169,6 +169,8 @@ internal fun Conversation(
     workspace: ThreadWorkspaceUi = ThreadWorkspaceUi(),
     /** Answers a `user_input` request: chosen option labels and typed answers per question id (see [PendingAnswerDraft]). */
     answer: (String, Map<String, List<String>>, Map<String, String>) -> Unit = { id, answers, _ -> respond(id, "accept", answers) },
+    /** Requests whose answer is in flight, or sent while the request is still listed (from the view model); nothing is sent for them. */
+    answersPending: Set<String> = emptySet(),
 ) {
     val c = Tf.colors
     val readOnly = readOnlyNotice != null
@@ -277,29 +279,39 @@ internal fun Conversation(
     var answerDrafts by rememberSaveable(state.environment?.id, composerKey, stateSaver = PendingAnswerDraftsSaver) { mutableStateOf(emptyMap<String, PendingAnswerDraft>()) }
     fun answerDraft(requestId: String) = answerDrafts[requestId] ?: PendingAnswerDraft()
     fun updateAnswerDraft(requestId: String, change: (PendingAnswerDraft) -> PendingAnswerDraft) { answerDrafts = answerDrafts + (requestId to change(answerDraft(requestId))) }
-    // One answer at a time and never twice: held until the request leaves the thread, or for 10 s (a failure keeps the drafts for a retry).
-    var answeringId by remember(state.environment?.id, composerKey) { mutableStateOf<String?>(null) }
-    val answeringPending = answeringId?.let { id -> state.requests.any { it.id == id } } == true
-    LaunchedEffect(answeringId, answeringPending) {
-        val id = answeringId ?: return@LaunchedEffect
-        if (!answeringPending) { answeringId = null; answerDrafts = answerDrafts - id; return@LaunchedEffect }
-        delay(ANSWER_HOLD_MS)
-        answeringId = null
+    // Never sent twice: [answersPending] (the view model's in-flight and sent-but-still-listed requests) outlives this composition;
+    // [claimedAnswers] covers the moment between a tap and that set arriving, and is checked and set synchronously at call time.
+    var claimedAnswers by remember(state.environment?.id, composerKey) { mutableStateOf(emptySet<String>()) }
+    var submittedAnswers by remember(state.environment?.id, composerKey) { mutableStateOf(emptySet<String>()) }
+    // Once the view model holds a claimed answer it owns the hold (and frees it at once on a failure).
+    LaunchedEffect(answersPending) { if (claimedAnswers.any { it in answersPending }) claimedAnswers = claimedAnswers - answersPending }
+    val listedRequestIds = state.requests.mapTo(HashSet()) { it.id }
+    LaunchedEffect(listedRequestIds) {
+        // A request that left the thread after its answer was sent is done: its draft and claim go.
+        val done = submittedAnswers.filterTo(HashSet()) { it !in listedRequestIds }
+        if (done.isNotEmpty()) { answerDrafts = answerDrafts - done; submittedAnswers = submittedAnswers - done; claimedAnswers = claimedAnswers - done }
     }
-    val canAnswer = canSend && answeringId == null
+    fun answeringNow(requestId: String) = requestId in answersPending || requestId in claimedAnswers
+    fun canAnswer(requestId: String) = canSend && !answeringNow(requestId)
     fun submitAnswer(request: RuntimeRequest) {
+        if (!canAnswer(request.id)) return
         val payload = answerDraft(request.id).payload(request) ?: return
-        if (!canAnswer) return
-        answeringId = request.id
+        claimedAnswers = claimedAnswers + request.id
+        submittedAnswers = submittedAnswers + request.id
         answer(request.id, payload.answers, payload.customAnswers)
     }
     fun advanceAnswer(request: RuntimeRequest) {
-        if (!canAnswer) return
+        if (!canAnswer(request.id)) return
         when (val step = answerDraft(request.id).step(request)) {
             AnswerStep.Blocked -> Unit
-            is AnswerStep.Next -> updateAnswerDraft(request.id) { it.withActive(step.index) }
+            is AnswerStep.Next -> updateAnswerDraft(request.id) { it.withActive(request, step.index) }
             is AnswerStep.Submit -> submitAnswer(request)
         }
+    }
+    fun chooseQuickReply(request: RuntimeRequest, question: Question, option: String) {
+        if (!canAnswer(request.id)) return
+        updateAnswerDraft(request.id) { it.chosen(question, option) }
+        submitAnswer(request)
     }
     val answerRequest = if (readOnly || draft != null) null else answerModeRequest(state.requests)
     // Side chats of this thread: the chips above the composer, and how a reference in the draft or in a sent message finds its chat.
@@ -594,7 +606,7 @@ internal fun Conversation(
                         backgroundWork?.let { work -> item(key = "background-work") { ProseBlock { BackgroundWorkRow(work, onOpenThread, onOpenAgents, live = state.canRead && state.connection == ConnectionStatus.Connected) } } }
                         items(state.requests, key = { "request:${it.id}" }) { ProseBlock {
                             if (readOnly) ReadOnlyRequestNotice(it)
-                            else RequestCard(it, canAnswer, answerDraft(it.id), { change -> updateAnswerDraft(it.id, change) }, { submitAnswer(it) }, answering = it.id == answerRequest?.id, respond = respond)
+                            else RequestCard(it, canAnswer(it.id), answerDraft(it.id), { change -> updateAnswerDraft(it.id, change) }, { submitAnswer(it) }, answering = it.id == answerRequest?.id, respond = respond)
                         } }
                         item(key = "bottom") { Spacer(Modifier.height(1.dp)) }
                     }
@@ -616,7 +628,7 @@ internal fun Conversation(
                         workspace.sheet?.takeIf { it.environmentId == state.environment?.id && it.threadId == state.selectedThreadId }?.let { ThreadWorkspaceSheet(state, it, workspace) }
                         workspace.missing?.takeIf { it.environmentId == state.environment?.id && it.threadId == state.selectedThreadId }?.let { ReadingDock(phoneHorizontal = 12.dp, top = 4.dp) { MissingWorkspaceCard(it, workspace) } }
                     }
-                    QuickReplies(state.requests, canAnswer, respond)
+                    QuickReplies(state.requests, { canAnswer(it.id) }, ::chooseQuickReply)
                     val providerSubagent = thread != null && thread.isProviderNativeSubagentThread()
                     if (!providerSubagent && onOpenThread != null && sideChats.isNotEmpty()) ReadingDock(phoneHorizontal = 12.dp, top = 4.dp) { SideChatsRow(sideChats, onOpenThread, onDelete = deleteSideChat) }
                     if (providerSubagent) ReadOnlySubagentBar(thread!!, clock, onOpenParent)
@@ -624,11 +636,11 @@ internal fun Conversation(
                         val answerDraftNow = answerDraft(answerRequest.id)
                         val question = answerDraftNow.activeQuestion(answerRequest)!!
                         ConversationComposer(state, null, answerDraftNow.composerText(answerRequest),
-                            { typed -> updateAnswerDraft(answerRequest.id) { it.withCustom(question, typed) } }, answeringId != null, stopPending,
+                            { typed -> updateAnswerDraft(answerRequest.id) { it.withCustom(question, typed) } }, answeringNow(answerRequest.id), stopPending,
                             onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, stop = interrupt, onSend = {}, canWriteNow = rawState.canWrite,
                             onCancelQueued = onCancelQueued, onSteerQueued = onSteerQueued, onResumeQueue = onResumeQueue,
                             answerMode = AnswerComposerMode(answerPlaceholder(question), answerButtonLabel(answerRequest, answerDraftNow),
-                                fieldEnabled = canAnswer && question.acceptsCustom, canAdvance = canAnswer && answerDraftNow.resolves(question),
+                                fieldEnabled = canAnswer(answerRequest.id) && question.acceptsCustom, canAdvance = canAnswer(answerRequest.id) && answerDraftNow.resolves(question),
                                 onAdvance = { advanceAnswer(answerRequest) }))
                     }
                     else ConversationComposer(state, draft, text, ::editText, submitted != null, stopPending, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite,
@@ -639,9 +651,6 @@ internal fun Conversation(
         }
     }
 }
-
-/** How long a sent answer holds the composer and the request card while the request is still pending. */
-internal const val ANSWER_HOLD_MS = 10_000L
 
 /** Standalone timeline row for an agent HTML render; the wrapper owns the row's test tag. */
 @Composable
@@ -900,7 +909,8 @@ internal fun ConversationComposer(
                 // Wide pane: the 48dp button and pill targets are paid for out of this row's own top and bottom padding, so the composer keeps its height.
                 val actionRowPadding = Modifier.padding(start = 10.dp, end = 6.dp, top = if (layout.wide) 2.dp else 4.dp, bottom = if (layout.wide) 4.dp else 6.dp)
                 // While this composer dictates, the recording, transcribing or failed bar takes the action row's place at the same height.
-                DictationActionRow(dictationTarget, ::insertDictation, actionRowPadding) {
+                // Answer mode never takes a transcript: one started for the message lands in the message draft, not in the answer.
+                DictationActionRow(dictationTarget, ::insertDictation, actionRowPadding, editable = answerMode == null) {
                     Row(Modifier.fillMaxWidth().then(actionRowPadding), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         ComposerPickers(state, draft, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, Modifier.weight(1f))
                         // Wide: the two follow-up deliveries are visible next to the button instead of behind its long press.

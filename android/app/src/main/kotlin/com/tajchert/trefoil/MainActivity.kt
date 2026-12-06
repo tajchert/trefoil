@@ -240,6 +240,7 @@ class MainActivity : ComponentActivity() {
             val sendOutcomes by model.sendOutcomes.collectAsStateWithLifecycle()
             val sendsInFlight by model.sendsInFlight.collectAsStateWithLifecycle()
             val stopPending by model.stopPending.collectAsStateWithLifecycle()
+            val answersPending by model.answersPending.collectAsStateWithLifecycle()
             val queueOperations by model.queueOperationPending.collectAsStateWithLifecycle()
             val working by model.working.collectAsStateWithLifecycle()
             val sshHostKey by model.sshHostKey.collectAsStateWithLifecycle()
@@ -372,6 +373,7 @@ class MainActivity : ComponentActivity() {
                 onDismissStoppedForwards = model::dismissStoppedForwards,
                 onRespond = model::respond,
                 onAnswer = model::answer,
+                answersPending = answersPending,
                 draft = draft,
                 sendFailed = model.sendFailed,
                 onStartDraft = model::startDraft,

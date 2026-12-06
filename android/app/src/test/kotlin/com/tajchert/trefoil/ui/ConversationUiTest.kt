@@ -220,6 +220,29 @@ class ConversationUiTest {
         compose.onNodeWithContentDescription("Send message").assertExists()
     }
 
+    @Test fun quickRepliesSendOnceThroughTheAnswerPathAndLeaveOtherApprovalsAlone() {
+        val choice = RuntimeRequest("pick", "Which suite?", questions = listOf(Question("q", "Pick one", options = listOf("Unit", "All"))))
+        val approval = RuntimeRequest("approval", "Run fixture command")
+        val pending = mutableStateOf(emptySet<String>())
+        val answers = mutableListOf<Pair<String, Map<String, List<String>>>>()
+        val responds = mutableListOf<String>()
+        compose.setContent { MaterialTheme { Conversation(ClientState(selectedThreadId = "fixture", canWrite = true, connection = ConnectionStatus.Connected, requests = listOf(choice, approval)),
+            {}, {}, { id, _, _ -> responds += id }, answer = { id, chosen, _ -> answers += id to chosen }, answersPending = pending.value) } }
+        compose.onNodeWithText("Unit").performClick()
+        compose.onNodeWithText("All").performClick()
+        assertEquals(listOf("pick" to mapOf("q" to listOf("Unit"))), answers)
+        assertTrue(responds.isEmpty())
+        // The view model takes the hold over; the unrelated approval stays usable.
+        pending.value = setOf("pick")
+        compose.onNodeWithText("All").assertIsNotEnabled()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Allow"))
+        compose.onNodeWithText("Allow").assertIsEnabled()
+        // A failure frees it at once.
+        pending.value = emptySet()
+        compose.onNodeWithText("All").assertIsEnabled().performClick()
+        assertEquals("All", answers.last().second["q"]?.single())
+    }
+
     @Test fun completedResponseDisclosureKeepsFinalAnswerAndRevealsIntermediateWork() {
         val state = ClientState(selectedThreadId = "fixture", messages = listOf(
             ConversationMessage("c", "assistant", "Checking the fixture", runId = "r", ordinal = 0),

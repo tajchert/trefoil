@@ -24,13 +24,13 @@ class PendingAnswerTest {
         assertEquals("  Trefoil 1.0 ", typed.composerText(two))
         assertEquals(AnswerStep.Next(1), typed.step(two))
         assertEquals("Next", answerButtonLabel(two, typed))
-        val second = typed.withActive(1)
+        val second = typed.withActive(two, 1)
         assertEquals("", second.composerText(two))
         assertEquals("Answer", answerButtonLabel(two, second))
     }
 
     @Test fun blankActiveQuestionBlocksUntilAnOptionIsChosen() {
-        val onSecond = PendingAnswerDraft().withCustom(free, "Name").withActive(1)
+        val onSecond = PendingAnswerDraft().withCustom(free, "Name").withActive(two, 1)
         assertEquals(AnswerStep.Blocked, onSecond.step(two))
         val chosen = onSecond.toggled(pick, "dev")
         assertEquals(AnswerStep.Submit(PendingAnswerPayload(mapOf("q2" to listOf("dev")), mapOf("q1" to "Name"))), chosen.step(two))
@@ -78,31 +78,53 @@ class PendingAnswerTest {
         assertEquals("Type your own answer, or leave this blank to use the selected option", answerPlaceholder(pick))
     }
 
-    @Test fun optionalQuestionsCanBeSkippedAndSendTheirEmptySelection() {
+    @Test fun optionalQuestionsResolveLikeTheSession() {
         val optionalPick = pick.copy(required = false)
-        val optionalMulti = multi.copy(id = "q4", required = false)
-        val request = RuntimeRequest("r", "Q", questions = listOf(optionalPick, optionalMulti))
+        val optionalMulti = multi.copy(id = "q4", required = false, minSelections = 2)
+        val optionalFree = free.copy(id = "q5", required = false)
+        val request = RuntimeRequest("r", "Q", questions = listOf(optionalPick, optionalMulti, optionalFree))
         val draft = PendingAnswerDraft()
+        assertFalse(draft.isAnswered(optionalPick))
+        assertTrue(draft.isAnswered(optionalMulti)) // nothing checked answers []
+        assertTrue(draft.isAnswered(optionalFree)) // optional free text answers ""
         assertEquals(AnswerStep.Next(1), draft.step(request))
-        assertEquals(PendingAnswerPayload(mapOf("q2" to emptyList(), "q4" to emptyList()), emptyMap()), draft.withActive(1).payload(request))
-        // An optional multi-select below its minimum does not resolve.
-        val partial = draft.toggled(optionalMulti.copy(minSelections = 2), "lint")
-        assertFalse(partial.resolves(optionalMulti.copy(minSelections = 2)))
+        // One of two required checks: unanswered, but optional, so it is left out by the session and does not block.
+        val partial = draft.toggled(optionalMulti, "lint")
+        assertFalse(partial.isAnswered(optionalMulti))
+        assertTrue(partial.canSubmit(request))
+        assertEquals(PendingAnswerPayload(mapOf("q2" to emptyList(), "q4" to listOf("lint"), "q5" to emptyList()), emptyMap()), partial.payload(request))
+    }
+
+    @Test fun requiredMultiSelectNeedsAChoice() {
+        assertFalse(PendingAnswerDraft().resolves(multi))
+        assertTrue(PendingAnswerDraft().toggled(multi, "lint").resolves(multi))
     }
 
     @Test fun lastQuestionJumpsBackToAMissingAnswer() {
-        val draft = PendingAnswerDraft().toggled(pick, "main").withActive(1)
+        val draft = PendingAnswerDraft().toggled(pick, "main").withActive(two, 1)
         assertEquals(AnswerStep.Next(0), draft.step(two))
         assertNull(draft.payload(two))
     }
 
-    @Test fun activeIndexIsClamped() {
-        assertEquals(1, PendingAnswerDraft(active = 7).activeIndex(two))
-        assertEquals(pick, PendingAnswerDraft(active = -2).withActive(1).activeQuestion(two))
+    @Test fun activeQuestionFollowsItsIdAcrossReorders() {
+        val draft = PendingAnswerDraft().withCustom(pick, "dev")
+        assertEquals(1, draft.activeIndex(two))
+        val reordered = two.copy(questions = listOf(pick, free))
+        assertEquals(pick, draft.activeQuestion(reordered))
+        // Gone: the first unanswered question.
+        assertEquals(free, PendingAnswerDraft(custom = mapOf("q2" to "dev"), activeId = "missing").activeQuestion(reordered))
+        assertEquals(free, PendingAnswerDraft().activeQuestion(two))
+    }
+
+    @Test fun quickReplyChoiceReplacesTypedTextAndIsReadyToSend() {
+        val single = RuntimeRequest("r", "Q", questions = listOf(pick))
+        val draft = PendingAnswerDraft().withCustom(pick, "other").chosen(pick, "dev")
+        assertEquals(PendingAnswerPayload(mapOf("q2" to listOf("dev")), emptyMap()), draft.payload(single))
+        assertEquals(draft, draft.chosen(pick, "unknown"))
     }
 
     @Test fun draftsSurviveSaveAndRestore() {
-        val drafts = mapOf("r" to PendingAnswerDraft(mapOf("q2" to listOf("dev")), mapOf("q1" to "Name"), 1), "s" to PendingAnswerDraft())
+        val drafts = mapOf("r" to PendingAnswerDraft(mapOf("q2" to listOf("dev")), mapOf("q1" to "Name"), "q2"), "s" to PendingAnswerDraft())
         val saved = with(PendingAnswerDraftsSaver) { SaverScope { true }.save(drafts) }!!
         assertEquals(drafts, PendingAnswerDraftsSaver.restore(saved))
     }

@@ -389,7 +389,7 @@ internal fun RequestCard(
                     val active = answering && index == activeIndex
                     val selectable = answering && request.questions.size > 1 && !active
                     Row(Modifier.fillMaxWidth()
-                        .then(if (selectable) Modifier.focusRing().handPointer().clickable(enabled = enabled, role = Role.Button, onClickLabel = "Answer this question") { onDraft { it.withActive(index) } } else Modifier)
+                        .then(if (selectable) Modifier.focusRing().handPointer().clickable(enabled = enabled, role = Role.Button, onClickLabel = "Answer this question") { onDraft { it.withActive(request, index) } } else Modifier)
                         .semantics(mergeDescendants = true) { if (answering && request.questions.size > 1) stateDescription = if (active) "Answering" else if (draft.isAnswered(question)) "Answered" else "Not answered" },
                         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
                         StatusDot(if (!answering || active) c.amber else c.muted.copy(alpha = .5f), Modifier.padding(top = 8.dp))
@@ -402,7 +402,7 @@ internal fun RequestCard(
                     }
                     if (question.id != quickReply?.id && question.options.isNotEmpty()) FlowRowChips(question.options) { option ->
                         // Choosing an option makes its question the active one, so the composer's Next/Answer follows the tap.
-                        TfChip(option, onClick = { onDraft { it.toggled(question, option).let { next -> if (answering) next.withActive(index) else next } } },
+                        TfChip(option, onClick = { onDraft { it.toggled(question, option).let { next -> if (answering) next.withActive(request, index) else next } } },
                             selected = draft.isChosen(question, option), enabled = enabled)
                     }
                 }
@@ -425,16 +425,16 @@ private fun FlowRowChips(options: List<String>, chip: @Composable (String) -> Un
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { options.forEach { chip(it) } }
 }
 
-/** Quick replies for the first pending single-choice question, shown above the composer. */
+/** Quick replies for the first pending single-choice question, shown above the composer; [onChoose] sends the choice through the shared answer path. */
 @Composable
-internal fun QuickReplies(requests: List<RuntimeRequest>, enabled: Boolean, respond: (String, String, Map<String, List<String>>) -> Unit) {
+internal fun QuickReplies(requests: List<RuntimeRequest>, enabled: (RuntimeRequest) -> Boolean, onChoose: (RuntimeRequest, Question, String) -> Unit) {
     val request = requests.firstOrNull { it.quickReplyQuestion() != null } ?: return
     val question = request.quickReplyQuestion() ?: return
     val scroll = rememberScrollState()
     // Wide: the dock lines the chips up with the reading column (its own side padding replaces the phone's 16dp).
     ReadingDock {
         Row(Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = if (LocalConversationLayout.current.wide) 0.dp else 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            question.options.forEach { option -> TfChip(option, onClick = { respond(request.id, "accept", mapOf(question.id to listOf(option))) }, enabled = enabled) }
+            question.options.forEach { option -> TfChip(option, onClick = { onChoose(request, question, option) }, enabled = enabled(request)) }
         }
     }
 }
