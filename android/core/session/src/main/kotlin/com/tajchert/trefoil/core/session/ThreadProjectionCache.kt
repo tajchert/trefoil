@@ -40,7 +40,7 @@ internal fun threadPresentation(value: JsonObject): ThreadPresentation {
     val promotion = steerPromotion(value)
     val requests = value.objects("runtimeRequests").filter { it.string("status") == "pending" }.map { request ->
         val item = items.firstOrNull { it.string("requestId") == request.string("id") } ?: JsonObject(emptyMap())
-        val questions = item.objects("questions").map { q -> Question(q.string("id"), q.string("question"), q.objects("options").map { it.string("label") }, q["multiSelect"]?.jsonPrimitive?.booleanOrNull == true, q["required"]?.jsonPrimitive?.booleanOrNull != false) }
+        val questions = item.objects("questions").map { q -> Question(q.string("id"), q.string("question"), q.objects("options").map { it.string("label") }, q["multiSelect"]?.jsonPrimitive?.booleanOrNull == true, q["required"]?.jsonPrimitive?.booleanOrNull != false, q["allowCustomAnswer"]?.jsonPrimitive?.booleanOrNull != false, q["minSelections"]?.jsonPrimitive?.intOrNull) }
         val kind = request.string("kind")
         val offered = item.objects("options").map { it.string("decision") }
         val basicApproval = item.string("type") == "approval_request" && (offered.isEmpty() || ("accept" in offered && "decline" in offered))

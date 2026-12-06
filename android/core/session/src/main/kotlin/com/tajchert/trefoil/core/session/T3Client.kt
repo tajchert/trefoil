@@ -3143,23 +3143,21 @@ class T3Client(
         }
         failure?.let { throw it }
     }
-    override suspend fun respond(requestId: String, decision: String, answers: Map<String, List<String>>): Unit = mutating {
+    override suspend fun respond(requestId: String, decision: String, answers: Map<String, List<String>>): Unit = respondToRequest(requestId, decision, answers, emptyMap())
+    /** Typed answers to a `user_input` request; shares [respondToRequest] and per-question [userInputAnswers] with [respond]. */
+    override suspend fun answer(requestId: String, answers: Map<String, List<String>>, customAnswers: Map<String, String>): Unit = respondToRequest(requestId, "accept", answers, customAnswers, requireUserInput = true)
+    private suspend fun respondToRequest(requestId: String, decision: String, answers: Map<String, List<String>>, customAnswers: Map<String, String>, requireUserInput: Boolean = false): Unit = mutating {
         awaitFreshThread()
         requireWrite()
         val request = state.value.requests.firstOrNull { it.id == requestId } ?: error("Request is no longer pending")
         check(request.canApprove) { "Use another T3 client to respond to this request" }
         val item = presentationItems(projection).firstOrNull { it.string("requestId") == requestId } ?: error("Missing request detail")
+        val isUserInput = item.string("type") == "user_input_request"
+        check(isUserInput || !requireUserInput) { "This request does not take typed answers" }
         dispatch("runtime-request.respond", "response") { buildJsonObject {
             put("requestId", requestId)
-            if (item.string("type") == "user_input_request") {
-                val questions = item.objects("questions")
-                questions.forEach { q -> if (q["required"]?.jsonPrimitive?.booleanOrNull != false) require(!answers[q.string("id")].isNullOrEmpty()) { "Answer each required question" } }
-                put("answers", buildJsonObject { questions.forEach { q ->
-                    val labels = answers[q.string("id")].orEmpty()
-                    val values = labels.map { label -> q.objects("options").firstOrNull { it.string("label") == label }?.let { it.string("value").ifBlank { label } } ?: label }
-                    put(q.string("id"), if (q["multiSelect"]?.jsonPrimitive?.booleanOrNull == true) JsonArray(values.map(::JsonPrimitive)) else JsonPrimitive(values.firstOrNull().orEmpty()))
-                } })
-            } else { val offered = item.objects("options").map { it.string("decision") }; require(offered.isEmpty() || decision in offered) { "This response is not offered by the provider" }; require(decision in setOf("accept", "acceptForSession", "acceptAlways", "decline", "cancel")) { "Invalid approval decision" }; put("decision", decision) }
+            if (isUserInput) put("answers", userInputAnswers(item.objects("questions"), answers, customAnswers))
+            else { val offered = item.objects("options").map { it.string("decision") }; require(offered.isEmpty() || decision in offered) { "This response is not offered by the provider" }; require(decision in setOf("accept", "acceptForSession", "acceptAlways", "decline", "cancel")) { "Invalid approval decision" }; put("decision", decision) }
         } }
     }
     override suspend fun reconnect() {
@@ -3462,6 +3460,33 @@ internal fun promptSuggestion(item: JsonObject): PromptSuggestion? {
 }
 
 /** Stable per launch command, so an explicit resend of the same draft names the same first message. */
+/**
+ * The `answers` object of a `user_input` `runtime-request.respond`, per T3 `resolvePendingUserInputAnswer`: a non-blank
+ * [customAnswers] entry is sent trimmed as the question's literal string (also for multi-select, never mapped to an option),
+ * unless the question has `allowCustomAnswer == false` or is a required multi-select with `minSelections` (selections required).
+ * Otherwise the chosen option labels map to their `value` (default: the label). A required question needs a used custom answer
+ * or a selection (at least `minSelections` for a selection-required multi-select). An unanswered optional single-choice
+ * question is omitted; an unanswered optional multi-select is `[]`. Throws [IllegalArgumentException] before anything is sent.
+ */
+internal fun userInputAnswers(questions: List<JsonObject>, answers: Map<String, List<String>>, customAnswers: Map<String, String>): JsonObject = buildJsonObject {
+    questions.forEach { q ->
+        val id = q.string("id")
+        val multiple = q["multiSelect"]?.jsonPrimitive?.booleanOrNull == true
+        val required = q["required"]?.jsonPrimitive?.booleanOrNull != false
+        val minSelections = q["minSelections"]?.jsonPrimitive?.intOrNull
+        val selectionsRequired = multiple && required && minSelections != null
+        val custom = customAnswers[id]?.trim().orEmpty()
+            .takeIf { it.isNotEmpty() && q["allowCustomAnswer"]?.jsonPrimitive?.booleanOrNull != false && !selectionsRequired }
+        if (custom != null) { put(id, JsonPrimitive(custom)); return@forEach }
+        val labels = answers[id].orEmpty()
+        if (required) require(labels.isNotEmpty() && (!selectionsRequired || labels.size >= minSelections!!)) { "Answer each required question" }
+        val values = labels.map { label -> q.objects("options").firstOrNull { it.string("label") == label }?.let { it.string("value").ifBlank { label } } ?: label }
+        when {
+            multiple -> put(id, JsonArray(values.map(::JsonPrimitive)))
+            values.isNotEmpty() -> put(id, JsonPrimitive(values.first()))
+        }
+    }
+}
 internal fun initialMessageId(commandId: String): String = UUID.nameUUIDFromBytes("$commandId:initial-message".toByteArray()).toString()
 
 /** T3 client-runtime `deriveThreadTitleSeed`: whitespace-normalized, at most 50 code points plus "...". */
