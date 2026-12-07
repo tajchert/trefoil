@@ -1,5 +1,14 @@
 # Android releases
 
+Release `0.31.0` (`versionCode = 51`) renders markdown images inside assistant messages, as T3 Code does. An
+image written as `![alt](/absolute/host/path.jpg)` (also `<...>` destinations, percent-encoding, `file://`, unescaped
+spaces and one level of parentheses in the path) loads in place through the authenticated asset loader, capped at
+480dp with the alt text as a caption, and keeps the download button and full-screen zoom. Images drawn inline are
+no longer repeated in the trailing file list; that set comes from the same parse the screen draws. Images in links,
+lists, quotes, headings and tables, and web, data or relative sources show as a short label; no network image is
+ever fetched. Check a thread with inline host images against a real environment on a device; this was not exercised
+on a device against a live T3 server.
+
 Release `0.30.0` (`versionCode = 50`) answers agent questions from the composer and lets new threads start in a
 new worktree. While the open thread has a pending question, the composer edits the active question's typed answer
 (the message draft is kept and comes back afterwards); **Next** and **Answer** step through the questions and send
