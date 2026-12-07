@@ -20,44 +20,31 @@ class MarkdownImagesTest {
             "/Users/me/folder/", "/Users/me/folder", "/Users/me/../x.png").forEach { assertNull(it, markdownImageHostPath(it)) }
     }
 
-    @Test fun inlineReferencesKeepOrderDeduplicateAndSkipCode() {
+    @Test fun remoteFilesReadImageDestinationsLikeTheHostPathParser() {
         val message = ConversationMessage("m", "assistant", """
-            Here is the clipping:
+            Look:
 
-            ![](/Users/me/research/zrodla/H4/h4b spisok_1910.jpg)
-
-            Then ![second](</tmp/b c.png> "title") and again ![](/Users/me/research/zrodla/H4/h4b%20spisok_1910.jpg).
-
-            ```
-            ![](/tmp/in-fence.png)
-            ```
-
-                ![](/tmp/indented.png)
-
-            Inline `![](/tmp/code.png)` and ![web](https://example.test/x.png) and ![rel](x.png).
+            ![a](</tmp/my shot.png>) ![](/tmp/file(1).png) ![](/Users/me/Screenshot at 14.00 (2).png)
+            ![](/a/h4b spisok.jpg 'Clip') ![](/tmp/x%20y.png "t")
         """.trimIndent())
-        val refs = message.inlineImageReferences()
-        assertEquals(listOf("/Users/me/research/zrodla/H4/h4b spisok_1910.jpg", "/tmp/b c.png"), refs.map { it.path })
-        assertEquals("h4b spisok_1910.jpg", refs.first().fileName)
+        assertEquals(listOf("/tmp/my shot.png", "/tmp/file(1).png", "/Users/me/Screenshot at 14.00 (2).png", "/a/h4b spisok.jpg", "/tmp/x y.png"),
+            message.remoteFiles().map { it.path })
+        assertEquals(RemoteFileReference(path = "/tmp/my shot.png", fileName = "my shot.png"), message.remoteFiles().first())
     }
 
-    @Test fun inlineReferenceIdentityMatchesRemoteFiles() {
-        val message = ConversationMessage("m", "assistant", "Look:\n\n![a](</tmp/my shot.png>)\n\nAnd [notes](/tmp/notes.txt).")
-        val inline = message.inlineImageReferences().single()
-        val remote = message.remoteFiles()
-        assertEquals(listOf("/tmp/my shot.png", "/tmp/notes.txt"), remote.map { it.path })
-        assertEquals(remote.first(), inline)
-        assertEquals(remote.first().identity, inline.identity)
+    @Test fun destinationsNeverSpanLines() {
+        assertEquals(listOf("/tmp/b.png"), ConversationMessage("m", "assistant", "![](/tmp/a b\n\n/tmp/b.png)").remoteFiles().map { it.path })
     }
 
-    @Test fun listQuoteAndTableImagesStayInTheTrailingList() {
-        val message = ConversationMessage("m", "assistant", "- ![](/tmp/list.png)\n\n> ![](/tmp/quote.png)\n\n| a |\n|---|\n| ![](/tmp/cell.png) |")
-        assertTrue(message.inlineImageReferences().isEmpty())
-        // A `>` line reads as a shell prompt to remoteFiles, so a quoted path was never a card.
-        assertEquals(listOf("/tmp/list.png", "/tmp/cell.png"), message.remoteFiles().map { it.path })
+    @Test fun fenceCloserWithTrailingTextKeepsTheFenceOpen() {
+        val message = ConversationMessage("m", "assistant", "```\n![](/tmp/a.png)\n``` not a closer\n![](/tmp/b.png)\n```\n![](/tmp/c.png)")
+        assertEquals(listOf("/tmp/c.png"), message.remoteFiles().map { it.path })
     }
 
-    @Test fun userMessagesHaveNoInlineImages() {
-        assertTrue(ConversationMessage("m", "user", "![](/tmp/x.png)").inlineImageReferences().isEmpty())
+    @Test fun longUnclosedLinesStayFast() {
+        val lines = listOf("![](/" + "a ".repeat(12_000), "![x](" + "b".repeat(24_000), "[" + "![](".repeat(6_000), "![](/x " + "'".repeat(24_000))
+        val started = System.nanoTime()
+        lines.forEach { ConversationMessage("m", "assistant", it).remoteFiles() }
+        assertTrue("took ${(System.nanoTime() - started) / 1_000_000} ms", System.nanoTime() - started < 400_000_000)
     }
 }

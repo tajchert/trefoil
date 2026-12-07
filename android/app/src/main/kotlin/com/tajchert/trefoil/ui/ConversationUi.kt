@@ -551,7 +551,7 @@ internal fun Conversation(
         CompositionLocalProvider(LocalFileDownloadUi provides fileDownloadUi, LocalContentColor provides c.text, LocalConversationLayout provides layout, LocalAssistantCiting provides assistantCiting, LocalThreadReferenceLinks provides referenceLinks, LocalMcpSignIn provides mcpSignIn) {
             val citedMessage = citingMessageId?.let { id -> state.messages.find { it.id == id && it.role == "assistant" && !it.streaming } }
             if (citedMessage != null && citeEnvironment != null && citeThread != null) {
-                CiteSheet(remember(citedMessage.text) { renderedAssistantText(citedMessage.text) }, { citingMessageId = null }) { selector, comment ->
+                CiteSheet(remember(citedMessage.text, fileDownloadUi.imageLoader != null) { renderedAssistantText(citedMessage.text, fileDownloadUi.imageLoader != null) }, { citingMessageId = null }) { selector, comment ->
                     val citation = AssistantCitation(citeEnvironment, citeThread, citedMessage.id, selector.text, selector.start.toLong(), selector.end.toLong(), selector.prefix, selector.suffix, comment)
                     when (val added = addCitation(text, citation, ComposerDraftStore.MAX_TEXT)) {
                         is CitationAdded.Text -> { if (!added.duplicate) editText(added.text); citingMessageId = null; null }

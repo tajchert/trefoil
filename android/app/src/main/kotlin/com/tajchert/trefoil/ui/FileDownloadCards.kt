@@ -40,8 +40,9 @@ internal fun MessageFileCards(message: ConversationMessage, modifier: Modifier =
     val drawsInline = LocalFileDownloadUi.current.imageLoader != null
     val files = remember(message, drawsInline) {
         if (message.streaming) emptyList()
-        else if (!drawsInline) message.remoteFiles()
-        else message.inlineImageReferences().map { it.identity }.toSet().let { inline -> message.remoteFiles().filter { it.identity !in inline } }
+        else if (!drawsInline || message.role != "assistant") message.remoteFiles()
+        // The same parse the screen draws from, so a dropped card is always an image shown above.
+        else inlineImageReferences(message.text).map { it.identity }.toSet().let { inline -> message.remoteFiles().filter { it.identity !in inline } }
     }
     if (files.isEmpty()) return
     Column(modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

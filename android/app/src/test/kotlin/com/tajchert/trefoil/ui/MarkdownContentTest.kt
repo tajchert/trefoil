@@ -122,4 +122,36 @@ class MarkdownContentTest {
         val table = parseMarkdown("| a |\n|---|\n| ![](https://example.test/x/pic.png?s=1) |").single() as MdNode.Table
         assertEquals("pic.png", inlinePlainText(table.rows.single().single()))
     }
+
+    @Test fun imagesInsideLinksAndEmphasisStayInline() {
+        assertEquals(listOf(MdNode.Paragraph("[![](/a.png)](https://x)")), parseMarkdown("[![](/a.png)](https://x)"))
+        assertEquals(listOf(MdNode.Paragraph("**Figure: ![](/a.png)**")), parseMarkdown("**Figure: ![](/a.png)**"))
+        assertEquals("badge.png", inlinePlainText("[![](/tmp/badge.png)](https://x)"))
+        assertEquals("Figure: a.png", inlinePlainText("**Figure: ![](/tmp/a.png)**"))
+    }
+
+    @Test fun destinationsAllowBalancedParensAndQuotedTitles() {
+        assertEquals(listOf(MdNode.Image("", "/tmp/file(1).png")), parseMarkdown("![](/tmp/file(1).png)"))
+        assertEquals(listOf(MdNode.Image("", "/Users/me/Screenshot at 14.00 (2).png")), parseMarkdown("![](/Users/me/Screenshot at 14.00 (2).png)"))
+        assertEquals(listOf(MdNode.Image("", "/a/h4b spisok.jpg")), parseMarkdown("![](/a/h4b spisok.jpg 'Clip')"))
+    }
+
+    @Test fun dedupFollowsWhatTheScreenDraws() {
+        fun refs(md: String) = inlineImageReferences(md).map { it.path }
+        assertEquals(listOf("/tmp/a.png"), refs("Text\n  ![](/tmp/a.png)"))                 // indented paragraph line is still a paragraph
+        assertEquals(listOf("/tmp/b.png"), refs("\\\\![](/tmp/b.png)"))                   // escaped backslash, then a real image
+        assertEquals(emptyList<String>(), refs("\\![](/tmp/c.png)"))                      // escaped image is text
+        assertEquals(emptyList<String>(), refs("`![](/tmp/d.png)`"))                       // inline code
+        assertEquals(listOf("/tmp/e.png"), refs("a | b ![](/tmp/e.png)"))                  // a pipe outside a table
+        assertEquals(emptyList<String>(), refs("![](\n\n/tmp/f.png)"))                      // no destination across a blank line
+        assertEquals(emptyList<String>(), refs("```\n![](/tmp/g.png)\n``` x\n```"))         // fence closer with trailing text
+        assertEquals(emptyList<String>(), refs("- ![](/tmp/h.png)\n\n> ![](/tmp/i.png)"))    // labels, not drawn
+        assertEquals(listOf("/tmp/j.png", "/tmp/k.png"), refs("![](/tmp/j.png)\n![](https://x/y.png)\n![](/tmp/k.png) ![](/tmp/j.png)"))
+    }
+
+    @Test fun longUnclosedImageLinesStayFast() {
+        val started = System.nanoTime()
+        listOf("![](/" + "a ".repeat(12_000), "![x](" + "b".repeat(24_000), "![](".repeat(6_000)).forEach { parseMarkdown(it); inlinePlainText(it) }
+        assertTrue("took ${(System.nanoTime() - started) / 1_000_000} ms", System.nanoTime() - started < 1_000_000_000)
+    }
 }

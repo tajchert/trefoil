@@ -46,9 +46,9 @@ fun ConversationMessage.remoteFiles(): List<RemoteFileReference> {
     if (role != "assistant") return attachments.distinctBy { it.identity }
     val candidates = mutableListOf<Pair<Int, String>>()
     // Keep offsets while masking code fences, inline code and destinations from the plain-text pass.
-    val visible = maskedProse(text, maskCommands = true)
+    val visible = maskedProse(text)
     fun mask(start: Int, end: Int) { for (i in start until end) if (visible[i] != '\n') visible[i] = ' ' }
-    Regex("!?\\[[^\\]\\n]*]$MARKDOWN_DESTINATION").findAll(String(visible)).forEach { match ->
+    Regex("!?\\[[^\\]\\n]{0,1024}]$MARKDOWN_DESTINATION").findAll(String(visible)).forEach { match ->
         markdownImageHostPath(markdownDestination(match))?.let { candidates += match.range.first to it }
         mask(match.range.first, match.range.last + 1)
     }
@@ -62,8 +62,8 @@ fun ConversationMessage.remoteFiles(): List<RemoteFileReference> {
     return (attachments + candidates.sortedBy { it.first }.map { (_, path) -> RemoteFileReference(path = path, fileName = path.substringAfterLast('/')) }).distinctBy { it.identity }
 }
 
-/** Prose with fenced code, indented code and (optionally) command lines blanked out; offsets match [text]. */
-internal fun maskedProse(text: String, maskCommands: Boolean): CharArray {
+/** Prose with fenced code, indented code and command lines blanked out; offsets match [text]. */
+private fun maskedProse(text: String): CharArray {
     val source = text.take(256_000)
     val visible = source.toCharArray()
     fun mask(start: Int, end: Int) { for (i in start until end) if (visible[i] != '\n') visible[i] = ' ' }
@@ -74,8 +74,10 @@ internal fun maskedProse(text: String, maskCommands: Boolean): CharArray {
         val marker = Regex("^(`{3,}|~{3,})").find(trimmed)?.value
         if (fence != null || marker != null) {
             mask(offset, offset + line.length)
-            if (fence == null) fence = marker else if (marker != null && marker.first() == fence.first() && marker.length >= fence.length) fence = null
-        } else if (line.startsWith("    ") || line.startsWith('\t') || (maskCommands && commandLine.containsMatchIn(trimmed))) mask(offset, offset + line.length)
+            // A closer is the fence run alone on its line, as markdownBlocks reads it.
+            if (fence == null) fence = marker
+            else if (marker != null && marker.first() == fence.first() && marker.length >= fence.length && trimmed.substring(marker.length).isBlank()) fence = null
+        } else if (line.startsWith("    ") || line.startsWith('\t') || commandLine.containsMatchIn(trimmed)) mask(offset, offset + line.length)
         offset += line.length + 1
     }
     return visible

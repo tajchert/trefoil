@@ -4,24 +4,25 @@
 package com.tajchert.trefoil.core.model
 
 /**
- * A markdown link or image destination with its optional title: `(<path with spaces>)`, `(/plain/path "title")`, or an
- * unbracketed absolute path with spaces, which agents often write (`(/Users/me/h4b spisok.jpg)`). Groups 1–3 hold the
- * destination in those three forms.
+ * A markdown link or image destination with its optional `"title"` or `'title'`, on one line: `(<path with spaces>)`,
+ * `(/plain/path(1).png "title")`, or an unbracketed absolute path with spaces, which agents often write
+ * (`(/Users/me/h4b spisok.jpg)`). Groups 1–3 hold the destination in those three forms. Bare forms allow one level of balanced
+ * parentheses. Every run is bounded so a long unclosed line stays linear.
  */
 const val MARKDOWN_DESTINATION =
-    "\\(\\s*(?:<([^>\\n]+)>|([^\\s)]+)|(/[^)\\n\"]*[^\\s)\"]))(?:\\s+[\"'][^\\n]*?[\"'])?\\s*\\)"
+    "\\([ \\t]*(?:<([^>\\n]{1,1024})>|((?:[^\\s()]|\\([^\\s()]{0,256}\\)){1,1024})|(/(?:[^()\\n\"']|\\([^()\\n\"']{0,256}\\)){0,1024}))" +
+        "(?:[ \\t]+(?:\"[^\"\\n]{0,256}\"|'[^'\\n]{0,256}'))?[ \\t]*\\)"
 
 /** `![alt](destination)`: group 1 is the alt text, groups 2–4 the destination forms of [MARKDOWN_DESTINATION]. */
-const val MARKDOWN_IMAGE = "!\\[([^\\]\\n]*)]$MARKDOWN_DESTINATION"
+const val MARKDOWN_IMAGE = "!\\[([^\\]\\n]{0,1024})]$MARKDOWN_DESTINATION"
 
-private val markdownImageRegex = Regex(MARKDOWN_IMAGE)
 private val directSource = Regex("^(?:https?:|data:|blob:|//)", RegexOption.IGNORE_CASE)
 
 /** The destination a [MARKDOWN_DESTINATION]-terminated match captured, whichever form it used. */
 fun markdownDestination(match: MatchResult): String {
     val groups = match.groups
     val first = groups.size - 3
-    return (first until groups.size).firstNotNullOfOrNull { groups[it]?.value }.orEmpty()
+    return (first until groups.size).firstNotNullOfOrNull { groups[it]?.value }.orEmpty().trim()
 }
 
 /**
@@ -46,27 +47,6 @@ fun markdownImageHostPath(destination: String): String? {
     if (!path.startsWith('/')) return null
     return absoluteFile(path)
 }
-
-/** Markdown images in assistant prose that render as their own block, as host references shaped exactly like [remoteFiles]. */
-fun ConversationMessage.inlineImageReferences(): List<RemoteFileReference> {
-    if (role != "assistant") return emptyList()
-    val visible = maskedProse(text, maskCommands = false)
-    // Inline code shows its text, never an image.
-    Regex("`+[^`\\n]*`+").findAll(String(visible)).forEach { m -> for (i in m.range) if (visible[i] != '\n') visible[i] = ' ' }
-    val prose = String(visible)
-    return markdownImageRegex.findAll(prose).filter { match ->
-        val lineStart = prose.lastIndexOf('\n', match.range.first) + 1
-        val line = prose.substring(lineStart, prose.indexOf('\n', match.range.first).let { if (it < 0) prose.length else it })
-        // Lists, quotes, headings and tables show an image as its label, so the trailing file list keeps it.
-        !blockLabelLine.containsMatchIn(line) && '|' !in line && !(match.range.first > 0 && prose[match.range.first - 1] == '\\')
-    }.mapNotNull { match -> markdownImageHostPath(markdownDestination(match)) }
-        .map { RemoteFileReference(path = it, fileName = it.substringAfterLast('/')) }
-        .distinctBy { it.identity }
-        .toList()
-}
-
-// A leading space reads as a list continuation in the renderer, so it also stays a label.
-private val blockLabelLine = Regex("^(?:\\s|#{1,6}\\s|>|[-*+]\\s|\\d{1,9}[.)]\\s)")
 
 private fun splitSearchAndHash(value: String): String = value.substringBefore('#').substringBefore('?')
 

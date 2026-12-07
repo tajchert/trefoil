@@ -2,9 +2,10 @@ package com.tajchert.trefoil.ui
 
 /**
  * The text an assistant message shows once rendered: block by block, markup gone, links and code as their text. Citation offsets
- * count over this text (whitespace-normalized), as T3 Code counts over its rendered message. Content: never log it.
+ * count over this text (whitespace-normalized), as T3 Code counts over its rendered message. [drawsImages] is whether an image
+ * loader is present, as on screen. Content: never log it.
  */
-internal fun renderedAssistantText(markdown: String): String = parseMarkdown(markdown).map { node ->
+internal fun renderedAssistantText(markdown: String, drawsImages: Boolean = true): String = parseMarkdown(markdown).map { node ->
     when (node) {
         is MdNode.Code -> node.text
         is MdNode.Heading -> inlinePlainText(node.text)
@@ -12,8 +13,8 @@ internal fun renderedAssistantText(markdown: String): String = parseMarkdown(mar
         is MdNode.ListBlock -> node.items.joinToString("\n") { inlinePlainText(it.text) }
         is MdNode.Quote -> inlinePlainText(node.text)
         MdNode.Rule -> ""
-        // A drawn image shows only its alt caption.
-        is MdNode.Image -> node.alt.trim()
+        // A drawn image shows only its alt caption; otherwise the "Image: …" label line.
+        is MdNode.Image -> if (drawsImageInline(node, drawsImages)) node.alt.trim() else imageLabelLine(node)
         is MdNode.Table -> (listOf(node.header) + node.rows).joinToString("\n") { row -> row.joinToString("\t") { inlinePlainText(it) } }
     }
 }.filter { it.isNotBlank() }.joinToString("\n\n")

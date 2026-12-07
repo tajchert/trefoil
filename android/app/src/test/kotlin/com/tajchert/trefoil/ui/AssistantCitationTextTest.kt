@@ -20,6 +20,12 @@ class AssistantCitationTextTest {
         assertEquals("Before\n\nClipping\n\nAfter", renderedAssistantText("Before\n\n![Clipping](/tmp/a.png)\n\n![](/tmp/b.png) After"))
     }
 
+    @Test fun renderedTextOfAnUndrawnImageIsItsLabelLine() {
+        val markdown = "Before\n\n![Clipping](/tmp/a.png)\n\n![](https://example.test/b.png)"
+        assertEquals("Before\n\nClipping\n\nImage: b.png", renderedAssistantText(markdown))
+        assertEquals("Before\n\nImage: Clipping\n\nImage: b.png", renderedAssistantText(markdown, drawsImages = false))
+    }
+
     @Test fun renderedTextOfATableIsItsCells() {
         val rendered = renderedAssistantText("| a | **b** |\n| - | - |\n| 1 | 2 |")
         assertEquals("a b 1 2", collapseWhitespace(rendered.replace('\t', ' ').replace('\n', ' ')))

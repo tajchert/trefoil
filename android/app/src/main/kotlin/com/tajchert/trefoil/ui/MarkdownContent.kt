@@ -191,18 +191,18 @@ internal fun parseProse(lines: List<String>): List<MdNode> {
     return out
 }
 
-// Inline code and escapes are matched first so an image inside them stays text.
-private val paragraphImageRegex = Regex("`+[^`\\n]*`+|\\\\.|$MARKDOWN_IMAGE")
-
-/** Every image in a paragraph becomes its own block, as T3 draws them on their own line; blank leftovers are dropped. */
+/**
+ * Every top-level image in a paragraph becomes its own block, as T3 draws them on their own line; blank leftovers are dropped.
+ * The scan uses the inline grammar, so an image inside code, an escape, a link or an emphasis span stays inline (as its label).
+ */
 internal fun splitParagraphImages(text: String): List<MdNode> {
     if (!text.contains("![")) return listOf(MdNode.Paragraph(text))
     val out = mutableListOf<MdNode>()
     var cursor = 0
     fun prose(end: Int) { text.substring(cursor, end).trim().takeIf { it.isNotEmpty() }?.let { out += MdNode.Paragraph(it) } }
-    paragraphImageRegex.findAll(text).filter { it.value.startsWith("![") }.forEach { m ->
+    inlineRegex.findAll(text).filter { it.groups[INLINE_IMAGE_ALT] != null }.forEach { m ->
         prose(m.range.first)
-        out += MdNode.Image(m.groupValues[1], markdownDestination(m))
+        out += MdNode.Image(m.groups[INLINE_IMAGE_ALT]!!.value, markdownDestination(m))
         cursor = m.range.last + 1
     }
     prose(text.length)
@@ -215,10 +215,25 @@ internal fun imageLabel(alt: String, destination: String): String = alt.trim().i
     path.trimEnd('/').substringAfterLast('/').ifEmpty { destination.trim() }
 }
 
+/** Whether [MdImage] draws this image: a host file and a loader to fetch it. Dedup and rendered text follow the same rule. */
+internal fun drawsImageInline(node: MdNode.Image, hasLoader: Boolean): Boolean = hasLoader && markdownImageHostPath(node.destination) != null
+
+/** The single line an image shows when it is not drawn. */
+internal fun imageLabelLine(node: MdNode.Image): String = IMAGE_LABEL_PREFIX + imageLabel(node.alt, node.destination)
+private const val IMAGE_LABEL_PREFIX = "Image: "
+
+/** Host images the markdown draws in place, shaped exactly like [remoteFiles] references so identities match. */
+internal fun inlineImageReferences(markdown: String): List<RemoteFileReference> = parseMarkdown(markdown)
+    .filterIsInstance<MdNode.Image>()
+    .mapNotNull { markdownImageHostPath(it.destination) }
+    .map { RemoteFileReference(path = it, fileName = it.substringAfterLast('/')) }
+    .distinctBy { it.identity }
+
 internal fun parseMarkdown(text: String): List<MdNode> = markdownBlocks(text).flatMap { block ->
     if (block.code) listOf(MdNode.Code(block.text, block.language)) else parseProse(block.text.lines())
 }
 
+private const val INLINE_IMAGE_ALT = 13
 private val inlineRegex = Regex(
     "\\\\([\\\\`*_{}\\[\\]()#+\\-.!|~>])" +                      // 1 escape
         "|`([^`]+)`" +                                            // 2 code
@@ -387,7 +402,7 @@ private fun MdImage(node: MdNode.Image, modifier: Modifier) {
     val c = Tf.colors
     val ui = LocalFileDownloadUi.current
     val path = remember(node.destination) { markdownImageHostPath(node.destination) }
-    if (path != null && ui.imageLoader != null) {
+    if (path != null && drawsImageInline(node, ui.imageLoader != null)) {
         Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val reference = remember(path) { RemoteFileReference(path = path, fileName = path.substringAfterLast('/')) }
             InlineOrCard(reference, Modifier.widthIn(max = MaxInlineImage))
@@ -398,7 +413,7 @@ private fun MdImage(node: MdNode.Image, modifier: Modifier) {
         val label = remember(node, c) {
             val url = node.destination.trim().removeSurrounding("<", ">")
             buildAnnotatedString {
-                append("Image: ")
+                append(IMAGE_LABEL_PREFIX)
                 val text = imageLabel(node.alt, node.destination)
                 if (isSafeLink(url)) appendLink(url, c, { runCatching { uri.openUri(it) } }) { append(text) } else append(text)
             }
