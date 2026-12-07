@@ -94,4 +94,32 @@ class MarkdownContentTest {
     @Test fun tableScrollsOnlyWhenEvenTightestColumnsOverflow() {
         assertArrayEquals(intArrayOf(200, 250), tableColumnWidths(intArrayOf(280, 280), intArrayOf(200, 250), 370))
     }
+
+    @Test fun standaloneImageBecomesItsOwnBlock() {
+        val nodes = parseMarkdown("Here is the clipping:\n\n![](/Users/me/h4b spisok_1910.jpg)\n\nNext.")
+        assertEquals(listOf(MdNode.Paragraph("Here is the clipping:"), MdNode.Image("", "/Users/me/h4b spisok_1910.jpg"), MdNode.Paragraph("Next.")), nodes)
+    }
+
+    @Test fun trailingAndMidSentenceImagesSplitTheParagraph() {
+        assertEquals(listOf(MdNode.Paragraph("Screenshot:"), MdNode.Image("shot", "/tmp/a.png")), parseMarkdown("Screenshot:\n![shot](/tmp/a.png)"))
+        assertEquals(listOf(MdNode.Paragraph("See"), MdNode.Image("a", "/tmp/a b.png"), MdNode.Paragraph("for details.")),
+            parseMarkdown("See ![a](</tmp/a b.png> \"title\") for details."))
+    }
+
+    @Test fun consecutiveImagesStack() {
+        assertEquals(listOf(MdNode.Image("", "/tmp/a.png"), MdNode.Image("", "/tmp/b.png")), parseMarkdown("![](/tmp/a.png)\n![](/tmp/b.png)"))
+    }
+
+    @Test fun codeEscapesAndPartialImagesStayText() {
+        assertEquals(listOf(MdNode.Paragraph("`![](/tmp/a.png)` and \\![x](/tmp/b.png)")), parseMarkdown("`![](/tmp/a.png)` and \\![x](/tmp/b.png)"))
+        assertEquals(listOf(MdNode.Paragraph("Loading ![x](/tmp/a")), parseMarkdown("Loading ![x](/tmp/a"))
+    }
+
+    @Test fun listAndTableImagesRenderAsTheirLabel() {
+        val list = parseMarkdown("- first ![](/tmp/dir/shot.png)\n- ![Chart](/tmp/c.png)").single() as MdNode.ListBlock
+        assertEquals("first shot.png", inlinePlainText(list.items[0].text))
+        assertEquals("Chart", inlinePlainText(list.items[1].text))
+        val table = parseMarkdown("| a |\n|---|\n| ![](https://example.test/x/pic.png?s=1) |").single() as MdNode.Table
+        assertEquals("pic.png", inlinePlainText(table.rows.single().single()))
+    }
 }

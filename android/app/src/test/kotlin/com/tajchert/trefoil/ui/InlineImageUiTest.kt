@@ -50,6 +50,30 @@ class InlineImageUiTest {
         assertTrue(output.length() > 0)
     }
 
+    @Test fun markdownImageDrawsInPlaceAndLeavesTheTrailingListToOtherFiles() {
+        val client = ImageClient(fixturePng(200, 120))
+        val inline = ConversationMessage("a", "assistant", "Here is the result:\n\n![Fixture caption](/fixture/screenshot.png)\n\nAlso [notes](/fixture/notes.txt)")
+        compose.setContent { TrefoilTheme { CompositionLocalProvider(LocalFileDownloadUi provides ui(client)) {
+            Column { MarkdownContent(inline.text); MessageFileCards(inline) }
+        } } }
+        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("screenshot.png").fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodesWithContentDescription("screenshot.png").assertCountEquals(1)
+        compose.onNodeWithText("Fixture caption").assertExists()
+        compose.onNodeWithText("![", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("notes.txt").assertExists()
+        compose.onNodeWithText("screenshot.png").assertDoesNotExist()
+        assertEquals(1, client.requests)
+    }
+
+    @Test fun markdownImageWithoutALoaderIsALabelAndKeepsItsCard() {
+        val inline = ConversationMessage("a", "assistant", "![](/fixture/screenshot.png)")
+        compose.setContent { TrefoilTheme { CompositionLocalProvider(LocalFileDownloadUi provides FileDownloadUi("fixture", "thread", true)) {
+            Column { MarkdownContent(inline.text); MessageFileCards(inline) }
+        } } }
+        compose.onNodeWithText("Image: screenshot.png").assertExists()
+        compose.onNodeWithText("screenshot.png").assertExists()
+    }
+
     @Test fun tappingOpensFullScreen() {
         val client = ImageClient(fixturePng(100, 100))
         compose.setContent { TrefoilTheme { CompositionLocalProvider(LocalFileDownloadUi provides ui(client)) { InlineOrCard(shot) } } }

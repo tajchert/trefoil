@@ -449,6 +449,11 @@ fun InlineImage_Loaded_Dark() = FileCard(dark = true, ui = fx.downloadUi()) { Lo
 @Composable
 fun InlineImage_Loading_Light() = FileCard(ui = fx.downloadUi()) { InlineImageLoading(canDownload = true) }
 
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 560)
+@Composable
+fun InlineImage_Markdown_Light() = FileCard(ui = fx.inlineImageUi()) { MessageRow(fx.inlineImageMessage, stacked = false, showMetadata = false) }
+
 // ---------- System notices (T3 `system_notice`: warnings amber, `info` muted) ----------
 
 @Composable

@@ -25,7 +25,11 @@ import com.tajchert.trefoil.core.model.ThreadSummary
 import com.tajchert.trefoil.core.model.ToolActivity
 import com.tajchert.trefoil.core.session.ComposerDraft
 import com.tajchert.trefoil.core.session.ComposerDraftKey
+import com.tajchert.trefoil.core.model.SavedEnvironment
+import com.tajchert.trefoil.core.model.TrefoilClient
 import com.tajchert.trefoil.downloads.CompletedDownload
+import com.tajchert.trefoil.downloads.InlineImageLoader
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.tajchert.trefoil.downloads.DownloadKey
 import com.tajchert.trefoil.downloads.DownloadStatus
 import com.tajchert.trefoil.downloads.FileDownloadState
@@ -261,8 +265,33 @@ object ConversationFixtures {
     fun done(r: RemoteFileReference) = r to FileDownloadState(r, DownloadStatus.Complete,
         completed = CompletedDownload(Uri.parse("content://example.test/${r.fileName}"), r.fileName, r.mimeType ?: "application/octet-stream", r.sizeBytes ?: 0))
 
+    /** An assistant answer with an inline markdown image between paragraphs and a trailing non-image file. */
+    val inlineImageMessage = msg("mi", "assistant",
+        "Here is the login screen after the fix:\n\n![Login screen on the emulator](${screenshot.path})\n\nThe debug build is ready as well: [app-debug.apk](${apk.path})", 1)
+
+    /** Download UI whose loader already holds the inline image, so the preview renders without a transfer. */
+    fun inlineImageUi(): FileDownloadUi {
+        val loader = InlineImageLoader(PreviewImageClient)
+        loader.prime(RemoteFileReference(path = screenshot.path, fileName = screenshot.fileName), ENV, THREAD, sampleBitmap())
+        return downloadUi().copy(imageLoader = loader)
+    }
+
+    private object PreviewImageClient : TrefoilClient {
+        override val state = MutableStateFlow(ClientState())
+        override suspend fun pair(pairingUrl: String, name: String, allowInsecureHttp: Boolean): SavedEnvironment = error("unused")
+        override suspend fun connect(environment: SavedEnvironment) {}
+        override suspend fun disconnect() {}
+        override suspend fun selectThread(threadId: String) {}
+        override suspend fun sendMessage(text: String) = error("unused")
+        override suspend fun respond(requestId: String, decision: String, answers: Map<String, List<String>>) = error("unused")
+        override suspend fun reconnect() {}
+        override fun close() {}
+    }
+
     /** A synthetic gradient "photo" so the loaded inline image is visibly non-blank. */
-    fun sampleImage(): ImageBitmap {
+    fun sampleImage(): ImageBitmap = sampleBitmap().asImageBitmap()
+
+    private fun sampleBitmap(): Bitmap {
         val bitmap = Bitmap.createBitmap(640, 400, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -272,6 +301,6 @@ object ConversationFixtures {
         paint.color = Color.argb(180, 255, 255, 255)
         canvas.drawCircle(200f, 160f, 70f, paint)
         canvas.drawRect(300f, 220f, 560f, 340f, paint)
-        return bitmap.asImageBitmap()
+        return bitmap
     }
 }

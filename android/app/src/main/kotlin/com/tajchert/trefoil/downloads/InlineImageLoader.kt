@@ -49,6 +49,12 @@ class InlineImageLoader(
     fun cached(reference: RemoteFileReference, environmentId: String, threadId: String): Bitmap? =
         synchronized(cache) { cache.get(Key(environmentId, threadId, reference.identity)) }
 
+    /** Seeds the cache with an already decoded bitmap; previews use it to render without a transfer. */
+    @androidx.annotation.VisibleForTesting
+    internal fun prime(reference: RemoteFileReference, environmentId: String, threadId: String, bitmap: Bitmap) {
+        synchronized(cache) { cache.put(Key(environmentId, threadId, reference.identity), bitmap) }
+    }
+
     suspend fun load(reference: RemoteFileReference, environmentId: String, threadId: String): Bitmap? {
         cached(reference, environmentId, threadId)?.let { return it }
         if (!reference.isInlineImage() || (reference.sizeBytes ?: 0) > maxSourceBytes) return null

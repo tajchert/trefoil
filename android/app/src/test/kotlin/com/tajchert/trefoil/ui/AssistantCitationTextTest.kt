@@ -16,6 +16,10 @@ class AssistantCitationTextTest {
         assertEquals("Title\n\nSome bold and code with a link and *escaped*.\n\none\ntwo\n\nquoted text\n\nval x = 1", renderedAssistantText(markdown))
     }
 
+    @Test fun renderedTextOfAnImageIsItsAltCaption() {
+        assertEquals("Before\n\nClipping\n\nAfter", renderedAssistantText("Before\n\n![Clipping](/tmp/a.png)\n\n![](/tmp/b.png) After"))
+    }
+
     @Test fun renderedTextOfATableIsItsCells() {
         val rendered = renderedAssistantText("| a | **b** |\n| - | - |\n| 1 | 2 |")
         assertEquals("a b 1 2", collapseWhitespace(rendered.replace('\t', ' ').replace('\n', ' ')))

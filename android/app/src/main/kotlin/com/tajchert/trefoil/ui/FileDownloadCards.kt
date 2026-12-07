@@ -36,7 +36,13 @@ internal val LocalFileDownloadUi = staticCompositionLocalOf { FileDownloadUi() }
 
 @Composable
 internal fun MessageFileCards(message: ConversationMessage, modifier: Modifier = Modifier) {
-    val files = remember(message) { if (message.streaming) emptyList() else message.remoteFiles() }
+    // Images the markdown already draws in place (only with a loader, see MdImage) are not repeated in the trailing list.
+    val drawsInline = LocalFileDownloadUi.current.imageLoader != null
+    val files = remember(message, drawsInline) {
+        if (message.streaming) emptyList()
+        else if (!drawsInline) message.remoteFiles()
+        else message.inlineImageReferences().map { it.identity }.toSet().let { inline -> message.remoteFiles().filter { it.identity !in inline } }
+    }
     if (files.isEmpty()) return
     Column(modifier.padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         files.forEach { reference -> key(reference.identity) { InlineOrCard(reference) } }

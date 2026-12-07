@@ -12,6 +12,8 @@ internal fun renderedAssistantText(markdown: String): String = parseMarkdown(mar
         is MdNode.ListBlock -> node.items.joinToString("\n") { inlinePlainText(it.text) }
         is MdNode.Quote -> inlinePlainText(node.text)
         MdNode.Rule -> ""
+        // A drawn image shows only its alt caption.
+        is MdNode.Image -> node.alt.trim()
         is MdNode.Table -> (listOf(node.header) + node.rows).joinToString("\n") { row -> row.joinToString("\t") { inlinePlainText(it) } }
     }
 }.filter { it.isNotBlank() }.joinToString("\n\n")

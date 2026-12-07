@@ -29,7 +29,7 @@ data class FileDownloadProgress(val bytesDownloaded: Long, val totalBytes: Long?
 data class DownloadedFile(val fileName: String, val mimeType: String, val sizeBytes: Long)
 
 /** Conservative file-shaped absolute paths: directories and shortened or executable expressions fail. */
-private fun absoluteFile(value: String): String? {
+internal fun absoluteFile(value: String): String? {
     val path = value.trim().replace(Regex(":\\d+(?::\\d+)?$"), "")
     if (path.length !in 2..1024 || !path.startsWith('/') || path.startsWith("//") || path.endsWith('/')) return null
     if (path.any { it.isISOControl() || it in "`$*?<>|;{}\\\"" }) return null
@@ -46,24 +46,10 @@ fun ConversationMessage.remoteFiles(): List<RemoteFileReference> {
     if (role != "assistant") return attachments.distinctBy { it.identity }
     val candidates = mutableListOf<Pair<Int, String>>()
     // Keep offsets while masking code fences, inline code and destinations from the plain-text pass.
-    val visible = text.take(256_000).toCharArray()
+    val visible = maskedProse(text, maskCommands = true)
     fun mask(start: Int, end: Int) { for (i in start until end) if (visible[i] != '\n') visible[i] = ' ' }
-    var fence: String? = null
-    var offset = 0
-    text.take(256_000).split('\n').forEach { line ->
-        val trimmed = line.trimStart()
-        val marker = Regex("^(`{3,}|~{3,})").find(trimmed)?.value
-        if (fence != null || marker != null) {
-            mask(offset, offset + line.length)
-            if (fence == null) fence = marker else if (marker != null && marker.first() == fence.first() && marker.length >= fence.length) fence = null
-        } else if (line.startsWith("    ") || line.startsWith('\t') || commandLine.containsMatchIn(trimmed)) mask(offset, offset + line.length)
-        offset += line.length + 1
-    }
-    val outsideFences = String(visible)
-    Regex("\\[[^\\]\\n]*]\\(\\s*(?:<([^>\\n]+)>|([^\\s)]+))(?:\\s+[\"'][^\\n]*?[\"'])?\\s*\\)").findAll(outsideFences).forEach { match ->
-        val raw = match.groups[1]?.value ?: match.groups[2]?.value.orEmpty()
-        val decoded = try { java.net.URLDecoder.decode(raw.replace("+", "%2B"), Charsets.UTF_8) } catch (_: Exception) { "" }
-        absoluteFile(decoded.substringBefore('#'))?.let { candidates += match.range.first to it }
+    Regex("!?\\[[^\\]\\n]*]$MARKDOWN_DESTINATION").findAll(String(visible)).forEach { match ->
+        markdownImageHostPath(markdownDestination(match))?.let { candidates += match.range.first to it }
         mask(match.range.first, match.range.last + 1)
     }
     Regex("`+[^`\\n]*`+").findAll(String(visible)).forEach { match ->
@@ -74,4 +60,23 @@ fun ConversationMessage.remoteFiles(): List<RemoteFileReference> {
         absoluteFile(match.value.trimEnd('.', ',', '!', ')', ']'))?.let { candidates += match.range.first to it }
     }
     return (attachments + candidates.sortedBy { it.first }.map { (_, path) -> RemoteFileReference(path = path, fileName = path.substringAfterLast('/')) }).distinctBy { it.identity }
+}
+
+/** Prose with fenced code, indented code and (optionally) command lines blanked out; offsets match [text]. */
+internal fun maskedProse(text: String, maskCommands: Boolean): CharArray {
+    val source = text.take(256_000)
+    val visible = source.toCharArray()
+    fun mask(start: Int, end: Int) { for (i in start until end) if (visible[i] != '\n') visible[i] = ' ' }
+    var fence: String? = null
+    var offset = 0
+    source.split('\n').forEach { line ->
+        val trimmed = line.trimStart()
+        val marker = Regex("^(`{3,}|~{3,})").find(trimmed)?.value
+        if (fence != null || marker != null) {
+            mask(offset, offset + line.length)
+            if (fence == null) fence = marker else if (marker != null && marker.first() == fence.first() && marker.length >= fence.length) fence = null
+        } else if (line.startsWith("    ") || line.startsWith('\t') || (maskCommands && commandLine.containsMatchIn(trimmed))) mask(offset, offset + line.length)
+        offset += line.length + 1
+    }
+    return visible
 }

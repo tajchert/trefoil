@@ -42,6 +42,10 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tajchert.trefoil.core.model.MARKDOWN_IMAGE
+import com.tajchert.trefoil.core.model.RemoteFileReference
+import com.tajchert.trefoil.core.model.markdownDestination
+import com.tajchert.trefoil.core.model.markdownImageHostPath
 import com.tajchert.trefoil.ui.adaptive.TfIconButton
 import kotlin.math.roundToInt
 
@@ -85,6 +89,8 @@ internal sealed interface MdNode {
     data class Quote(val text: String) : MdNode
     data object Rule : MdNode
     data class Table(val header: List<String>, val align: List<MdAlign>, val rows: List<List<String>>) : MdNode
+    /** A paragraph image, drawn as its own block; [destination] is raw (host path, URL or relative). */
+    data class Image(val alt: String, val destination: String) : MdNode
 }
 
 private val ruleRegex = Regex("^\\s{0,3}([-*_])(\\s*\\1){2,}\\s*$")
@@ -178,11 +184,35 @@ internal fun parseProse(lines: List<String>): List<MdNode> {
                 val para = mutableListOf(line.trimEnd())
                 i++
                 while (i < lines.size && lines[i].isNotBlank() && !startsBlock(lines, i)) { para += lines[i].trimEnd(); i++ }
-                out += MdNode.Paragraph(para.joinToString("\n"))
+                out += splitParagraphImages(para.joinToString("\n"))
             }
         }
     }
     return out
+}
+
+// Inline code and escapes are matched first so an image inside them stays text.
+private val paragraphImageRegex = Regex("`+[^`\\n]*`+|\\\\.|$MARKDOWN_IMAGE")
+
+/** Every image in a paragraph becomes its own block, as T3 draws them on their own line; blank leftovers are dropped. */
+internal fun splitParagraphImages(text: String): List<MdNode> {
+    if (!text.contains("![")) return listOf(MdNode.Paragraph(text))
+    val out = mutableListOf<MdNode>()
+    var cursor = 0
+    fun prose(end: Int) { text.substring(cursor, end).trim().takeIf { it.isNotEmpty() }?.let { out += MdNode.Paragraph(it) } }
+    paragraphImageRegex.findAll(text).filter { it.value.startsWith("![") }.forEach { m ->
+        prose(m.range.first)
+        out += MdNode.Image(m.groupValues[1], markdownDestination(m))
+        cursor = m.range.last + 1
+    }
+    prose(text.length)
+    return out
+}
+
+/** What an image shows when it is not drawn: its alt text, else the file name, else the destination. */
+internal fun imageLabel(alt: String, destination: String): String = alt.trim().ifEmpty {
+    val path = markdownImageHostPath(destination) ?: destination.trim().removeSurrounding("<", ">").substringBefore('?').substringBefore('#')
+    path.trimEnd('/').substringAfterLast('/').ifEmpty { destination.trim() }
 }
 
 internal fun parseMarkdown(text: String): List<MdNode> = markdownBlocks(text).flatMap { block ->
@@ -197,7 +227,8 @@ private val inlineRegex = Regex(
         "|\\*\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*\\*" +                // 7 bold italic
         "|\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*|(?<!\\w)__(?=\\S)(.+?)(?<=\\S)__(?!\\w)" + // 8,9 bold
         "|~~(?=\\S)(.+?)(?<=\\S)~~" +                              // 10 strike
-        "|\\*(?=\\S)([^*]+?)(?<=\\S)\\*|(?<!\\w)_(?=\\S)([^_]+?)(?<=\\S)_(?!\\w)") // 11,12 italic
+        "|\\*(?=\\S)([^*]+?)(?<=\\S)\\*|(?<!\\w)_(?=\\S)([^_]+?)(?<=\\S)_(?!\\w)" + // 11,12 italic
+        "|$MARKDOWN_IMAGE")                                        // 13 alt, 14-16 destination
 
 private const val BARE_URL = "(?<![\\w/])https?://[^\\s<>`]+"
 private val bareUrlRegex = Regex(BARE_URL, RegexOption.IGNORE_CASE)
@@ -271,6 +302,8 @@ private fun AnnotatedString.Builder.appendInline(text: String, c: TrefoilColors,
             g[7] != null -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic)) { inner(g[7]!!.value) }
             g[8] != null || g[9] != null -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { inner((g[8] ?: g[9])!!.value) }
             g[10] != null -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { inner(g[10]!!.value) }
+            // Lists, quotes, headings and cells name an image instead of drawing it.
+            g[11] == null && g[12] == null -> withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = c.muted)) { append(imageLabel(g[13]!!.value, markdownDestination(m))) }
             else -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { inner((g[11] ?: g[12])!!.value) }
         }
         cursor = m.range.last + 1
@@ -342,6 +375,35 @@ private fun MdNodeView(node: MdNode) {
             }
         }
         is MdNode.Table -> MdTable(node)
+        is MdNode.Image -> MdImage(node, prose)
+    }
+}
+
+private val MaxInlineImage = 480.dp
+
+/** A host image loads inline through the authenticated loader; anything else (a URL, a relative path, no loader) is a label line. */
+@Composable
+private fun MdImage(node: MdNode.Image, modifier: Modifier) {
+    val c = Tf.colors
+    val ui = LocalFileDownloadUi.current
+    val path = remember(node.destination) { markdownImageHostPath(node.destination) }
+    if (path != null && ui.imageLoader != null) {
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val reference = remember(path) { RemoteFileReference(path = path, fileName = path.substringAfterLast('/')) }
+            InlineOrCard(reference, Modifier.widthIn(max = MaxInlineImage))
+            if (node.alt.isNotBlank()) Text(node.alt, Modifier.widthIn(max = MaxInlineImage), style = TrefoilType.meta.copy(fontSize = 12.sp), color = c.muted)
+        }
+    } else {
+        val uri = LocalUriHandler.current
+        val label = remember(node, c) {
+            val url = node.destination.trim().removeSurrounding("<", ">")
+            buildAnnotatedString {
+                append("Image: ")
+                val text = imageLabel(node.alt, node.destination)
+                if (isSafeLink(url)) appendLink(url, c, { runCatching { uri.openUri(it) } }) { append(text) } else append(text)
+            }
+        }
+        Text(label, modifier, style = TrefoilType.message.copy(fontStyle = FontStyle.Italic), color = c.muted)
     }
 }
 
