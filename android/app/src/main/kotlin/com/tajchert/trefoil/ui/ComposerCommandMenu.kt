@@ -24,7 +24,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -49,6 +55,7 @@ import com.tajchert.trefoil.core.model.ComposerTriggerKind
 import com.tajchert.trefoil.core.model.ProviderCommandCatalog
 import com.tajchert.trefoil.core.model.SkillSourceKind
 import com.tajchert.trefoil.core.model.ThreadDraft
+import com.tajchert.trefoil.core.model.composerMenuItems
 import com.tajchert.trefoil.core.model.detectComposerTrigger
 import com.tajchert.trefoil.core.model.sourceKind
 import com.tajchert.trefoil.ui.adaptive.focusRing
@@ -176,6 +183,50 @@ internal fun rememberComposerCatalog(ui: ComposerCommandsUi, environmentId: Stri
             onLoading = { loading = it }, onCatalog = { fetched = it }, debounceMs = current.debounceMs)
     }
     return ComposerCatalogState(composerCatalogShown(peeked, fetched), loading && live)
+}
+
+/**
+ * What a field shows for `/` and `$` completion right now: the [trigger] at its caret, whether the list is [shown] (the trigger
+ * exists and was not dismissed), its [items] and whether the catalog is still [loading]. [keys] is the Escape handler for the
+ * field; Back is handled by [rememberComposerMenu] itself.
+ */
+internal class ComposerMenuState(
+    val trigger: ComposerTrigger?, val shown: Boolean, val items: List<ComposerMenuItem>, val loading: Boolean, private val onDismiss: () -> Unit,
+) {
+    /** Hides the list for the current trigger until the trigger changes. */
+    fun dismiss() = onDismiss()
+
+    /** Escape hides the list while it shows; every other key (and Escape with no list) is left alone. */
+    val keys: Modifier get() = Modifier.onPreviewKeyEvent { event ->
+        if (shown && event.type == KeyEventType.KeyDown && event.key == Key.Escape) { dismiss(); true } else false
+    }
+}
+
+/**
+ * The completion state of one text field, shared by the conversation composer and the New thread prompt. The trigger is read from
+ * [value] (caret only, no selection) while [enabled]; Escape or Back hides the list for that trigger until it changes, and it goes
+ * away with the trigger. [context] describes where the field is (see [composerMenuContext]); the catalog comes for [target].
+ */
+@Composable
+internal fun rememberComposerMenu(
+    value: TextFieldValue, enabled: Boolean, commands: ComposerCommandsUi, environmentId: String?, target: ComposerCatalogTarget?,
+    context: (ComposerTrigger) -> ComposerMenuContext,
+): ComposerMenuState {
+    val trigger = if (enabled) composerMenuTrigger(value) else null
+    var dismissed by remember { mutableStateOf<ComposerMenuDismissal?>(null) }
+    LaunchedEffect(trigger == null) { if (trigger == null) dismissed = null }
+    val shown = trigger != null && trigger.dismissal() != dismissed
+    val catalog = rememberComposerCatalog(commands, environmentId, target, shown)
+    val items = if (shown) composerMenuItems(trigger!!, catalog.catalog, context(trigger)) else emptyList()
+    fun dismiss() { trigger?.let { dismissed = it.dismissal() } }
+    BackHandler(enabled = shown) { dismiss() }
+    return ComposerMenuState(trigger, shown, items, catalog.loading, ::dismiss)
+}
+
+/** The list for [menu] when it is shown: rows come from [ComposerMenuState.items], a pick goes to [onSelect]. */
+@Composable
+internal fun ComposerMenuPopover(menu: ComposerMenuState, onSelect: (ComposerMenuItem) -> Unit, modifier: Modifier = Modifier) {
+    if (menu.shown) ComposerCommandMenu(menu.trigger!!.kind, menu.items, menu.loading, onSelect, modifier)
 }
 
 internal enum class ComposerMenuIcon { Command, App, Project, Personal, System, Other }

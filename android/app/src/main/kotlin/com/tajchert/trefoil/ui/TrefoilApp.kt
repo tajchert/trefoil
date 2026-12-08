@@ -986,7 +986,7 @@ fun TrefoilApp(
             onStartDraft(newDraft); creating = false; showThread = true
             // Started from an issue: leave the Issues destination for the new conversation.
             if (issueStart != null) navigate(ShellDestination.Threads)
-        }, composerDrafts, creatingProject, onSetModelFavorite)
+        }, composerDrafts, creatingProject, onSetModelFavorite, composerCommands)
     }
 }
 

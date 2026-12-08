@@ -26,9 +26,16 @@ import com.tajchert.trefoil.core.model.ConnectionKind
 import com.tajchert.trefoil.core.model.ConnectionPhase
 import com.tajchert.trefoil.core.model.ConnectionStatus
 import com.tajchert.trefoil.core.model.ModelDefault
+import com.tajchert.trefoil.core.model.ProviderCommandCatalog
+import com.tajchert.trefoil.core.model.ProviderSkill
+import com.tajchert.trefoil.core.model.ProviderSlashCommand
+import com.tajchert.trefoil.core.session.ComposerDraft
+import com.tajchert.trefoil.core.session.ComposerDraftKey
 import com.tajchert.trefoil.core.model.Project
 import com.tajchert.trefoil.core.model.SavedEnvironment
 import com.tajchert.trefoil.core.model.ThreadEnvMode
+import com.tajchert.trefoil.ui.ComposerCommandsUi
+import com.tajchert.trefoil.ui.ComposerDraftUi
 import com.tajchert.trefoil.ui.ConnectionBanner
 import com.tajchert.trefoil.ui.MachinesScreen
 import com.tajchert.trefoil.ui.NewThreadSheetContent
@@ -140,6 +147,30 @@ private fun Machines(saved: List<SavedEnvironment>, state: ClientState, dark: Bo
 
 @PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 800)
 @Composable fun NewThreadSheet_Collapsed_Light() = Phone { Column(Modifier.fillMaxWidth()) { NewThreadSheetContent(ScreenshotFixtures.connectedState().copy(models = ScreenshotFixtures.reasoningModels), dismiss = {}, start = { _, _ -> }, initiallyCollapsed = true) } }
+
+// "/" typed in the prompt: the same completion list as the conversation composer, above the field, with no side-chat rows.
+@Composable
+private fun NewThreadCommandMenu(dark: Boolean) = Phone(dark) {
+    val state = ScreenshotFixtures.connectedState().copy(models = ScreenshotFixtures.reasoningModels)
+    val project = ScreenshotFixtures.trefoil
+    val key = ComposerDraftKey.NewThread(ScreenshotFixtures.workstation.id, project.id)
+    val draft = ComposerDraft(key, "/", updatedAtMillis = 1L)
+    val catalog = ProviderCommandCatalog(
+        "claudeAgent", project.path,
+        listOf(ProviderSlashCommand("compact", description = "Summarize the conversation to free up context"), ProviderSlashCommand("review", inputHint = "<what to review>")),
+        listOf(ProviderSkill("pdf", "/skills/pdf/SKILL.md", displayName = "PDF tools", shortDescription = "Read, fill and merge PDF files")),
+    )
+    Column(Modifier.fillMaxWidth()) {
+        NewThreadSheetContent(state, dismiss = {}, start = { _, _ -> }, composerDrafts = ComposerDraftUi(drafts = mapOf(key to draft)),
+            openProjectId = project.id, commands = ComposerCommandsUi(peek = { _, _ -> catalog }, revision = { _, _ -> "r" }))
+    }
+}
+
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 800)
+@Composable fun NewThreadSheet_CommandMenu_Light() = NewThreadCommandMenu(dark = false)
+
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 800, uiMode = NIGHT)
+@Composable fun NewThreadSheet_CommandMenu_Dark() = NewThreadCommandMenu(dark = true)
 
 private val manyProjects = listOf("api-gateway", "trefoil", "website", "infra", "docs", "mobile-ios", "billing", "design-system", "analytics")
     .map { Project(id = "p-$it", title = it, path = "/home/dev/work/$it") }

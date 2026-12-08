@@ -21,7 +21,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -138,13 +141,13 @@ internal const val RECENT_PROJECT_LIMIT = 5
  * hands the prompt to the conversation, which sends it through its normal composer path.
  */
 @Composable
-internal fun NewThreadSheet(state: ClientState, dismiss: () -> Unit, start: (ThreadDraft, String) -> Unit, composerDrafts: ComposerDraftUi = ComposerDraftUi(), openProjectId: String? = null, onSetModelFavorite: (ModelKey, Boolean) -> Unit = { _, _ -> }) {
+internal fun NewThreadSheet(state: ClientState, dismiss: () -> Unit, start: (ThreadDraft, String) -> Unit, composerDrafts: ComposerDraftUi = ComposerDraftUi(), openProjectId: String? = null, onSetModelFavorite: (ModelKey, Boolean) -> Unit = { _, _ -> }, commands: ComposerCommandsUi = ComposerCommandsUi()) {
     // Today's bottom sheet below 600dp; a centred dialog above: 520dp in one column up to 839dp, 640x468dp in two panes from 840dp.
     val twoPane = windowSizeDp().width >= AdaptiveSpec.ExpandedMinWidth.dp
     TfAdaptiveSheet(
         onDismiss = dismiss, dialogMaxWidth = if (twoPane) AdaptiveSpec.DialogNewThreadWidth.dp else NEW_THREAD_MEDIUM_DIALOG_WIDTH,
         dialogMaxHeight = if (twoPane) NEW_THREAD_TWO_PANE_HEIGHT else Dp.Unspecified,
-    ) { NewThreadSheetContent(state, dismiss, start, composerDrafts = composerDrafts, openProjectId = openProjectId, onSetModelFavorite = onSetModelFavorite) }
+    ) { NewThreadSheetContent(state, dismiss, start, composerDrafts = composerDrafts, openProjectId = openProjectId, onSetModelFavorite = onSetModelFavorite, commands = commands) }
 }
 
 /** Dialog width from 600dp to 839dp windows (one column). From 840dp it is [AdaptiveSpec.DialogNewThreadWidth] in two panes. */
@@ -158,6 +161,8 @@ private val NEW_THREAD_PROJECT_COLUMN_WIDTH = 216.dp
 internal fun NewThreadSheetContent(
     state: ClientState, dismiss: () -> Unit, start: (ThreadDraft, String) -> Unit, modifier: Modifier = Modifier, initiallyCollapsed: Boolean? = null,
     composerDrafts: ComposerDraftUi = ComposerDraftUi(), openProjectId: String? = null, onSetModelFavorite: (ModelKey, Boolean) -> Unit = { _, _ -> },
+    /** The provider commands and skills offered by `/` and `$` completion in the prompt; see [ComposerCommandMenu]. */
+    commands: ComposerCommandsUi = ComposerCommandsUi(),
 ) {
     val c = Tf.colors
     val environmentId = state.environment?.id
@@ -293,6 +298,26 @@ internal fun NewThreadSheetContent(
         if (next != prompt) { prompt = next; touched = true; persist(text = next) }
         return true
     }
+    // Every edit of the field (typing, a menu pick) writes through to the draft.
+    fun editPrompt(next: TextFieldValue) { promptEdit = next; if (next.text != prompt) { prompt = next.text; touched = true; persist(text = next.text) } }
+    // "/" commands and "$" skills complete exactly as in the conversation composer. The catalog is the selected model's provider in the
+    // selected project's folder, so it loads again when either changes. No thread exists yet: no side chat, and `/model` opens this sheet's
+    // own model picker, offered while its pill can open.
+    val promptFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val menuTarget = model?.let { composerCatalogTarget(state, ThreadDraft(projectId, it)) }
+    val modelPillEnabled = state.models.isNotEmpty() || modelPickerLoading(state.models, state.connection)
+    val menu = rememberComposerMenu(promptValue, promptEditable, commands, environmentId, menuTarget) { trigger ->
+        // Only "is a draft" matters to the context, and a missing model leaves the target empty, so a blank placeholder stands in for it.
+        composerMenuContext(trigger, ComposerParts(promptValue.text, emptyList(), emptyList()), state, ThreadDraft(projectId, model ?: ModelOption("", "")), menuTarget?.instanceId, modelPillEnabled)
+    }
+    fun selectMenuItem(item: ComposerMenuItem) {
+        val trigger = menu.trigger ?: return
+        val selection = applyComposerMenuSelection(promptValue.text, trigger, item)
+        if (selection.openModelPicker && !modelPillEnabled) return
+        editPrompt(composerSelectionValue(selection))
+        if (selection.openModelPicker) { keyboard?.hide(); modelMenu = true } else promptFocus.requestFocus()
+    }
 
     val activity = remember(state.threads) { projectActivity(state.threads) }
     val ordered = remember(state.projects, activity) { projectsByRecentActivity(state.projects, activity) }
@@ -373,9 +398,11 @@ internal fun NewThreadSheetContent(
     }
 
     val editor: @Composable (Dp, Boolean) -> Unit = { top, collapsesPicker ->
-        Column(Modifier.padding(top = top).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(c.s1).border(1.dp, c.line, RoundedCornerShape(24.dp))) {
+        // The list sits above the field (inside the scrolling sheet, which already lifts above the keyboard), as in the conversation.
+        ComposerMenuPopover(menu, ::selectMenuItem, Modifier.padding(top = top, bottom = 6.dp))
+        Column(Modifier.padding(top = if (menu.shown) 0.dp else top).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(c.s1).border(1.dp, c.line, RoundedCornerShape(24.dp))) {
             TextField(
-                promptValue, { promptEdit = it; if (it.text != prompt) { prompt = it.text; touched = true; persist(text = it.text) } }, Modifier.fillMaxWidth().heightIn(min = 140.dp).onFocusChanged { if (it.isFocused && collapsesPicker && selectedProject != null) collapsePicker() }, minLines = 5, maxLines = 10, enabled = promptEditable,
+                promptValue, ::editPrompt, Modifier.fillMaxWidth().heightIn(min = 140.dp).then(menu.keys).focusRequester(promptFocus).onFocusChanged { if (it.isFocused && collapsesPicker && selectedProject != null) collapsePicker() }, minLines = 5, maxLines = 10, enabled = promptEditable,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, lineHeight = 24.sp),
                 placeholder = { Text("What should the agent do?", fontSize = 17.sp, lineHeight = 24.sp) },
                 colors = TextFieldDefaults.colors(

@@ -825,26 +825,18 @@ internal fun ConversationComposer(
     val haptics = LocalHapticFeedback.current
     // "/" commands and "$" skills complete from a list above the field. The trigger is read from the field's value (caret only, no
     // selection); Escape or Back hides the list for that trigger until it changes, and it goes away with the trigger. An answer takes none.
-    val menuTrigger = if (answerMode != null) null else composerMenuTrigger(value)
-    var menuDismissed by remember { mutableStateOf<ComposerMenuDismissal?>(null) }
-    LaunchedEffect(menuTrigger == null) { if (menuTrigger == null) menuDismissed = null }
-    val menuShown = menuTrigger != null && menuTrigger.dismissal() != menuDismissed
     val menuTarget = composerCatalogTarget(state, draft)
-    val menuCatalog = rememberComposerCatalog(commands, state.environment?.id, menuTarget, menuShown)
-    val menuItems = if (menuShown) composerMenuItems(menuTrigger!!, menuCatalog.catalog, composerMenuContext(menuTrigger, split, state, draft, menuTarget?.instanceId)) else emptyList()
+    val menu = rememberComposerMenu(value, answerMode == null, commands, state.environment?.id, menuTarget) { trigger ->
+        composerMenuContext(trigger, split, state, draft, menuTarget?.instanceId)
+    }
     var modelPickerRequests by remember { mutableIntStateOf(0) }
-    fun dismissMenu() { menuTrigger?.let { menuDismissed = it.dismissal() } }
     fun selectMenuItem(item: ComposerMenuItem) {
-        val trigger = menuTrigger ?: return
+        val trigger = menu.trigger ?: return
         val selection = applyComposerMenuSelection(value.text, trigger, item)
         // The row is only offered while the picker can open; recheck so a state change since cannot eat the trigger for nothing.
         if (selection.openModelPicker && !composerModelPickerAvailable(state)) return
         edited(composerSelectionValue(selection))
         if (selection.openModelPicker) { keyboard?.hide(); modelPickerRequests++ } else focus.requestFocus()
-    }
-    BackHandler(enabled = menuShown) { dismissMenu() }
-    val menuKeys = Modifier.onPreviewKeyEvent { event ->
-        if (menuShown && event.type == KeyEventType.KeyDown && event.key == Key.Escape) { dismissMenu(); true } else false
     }
     var dragX by remember { mutableFloatStateOf(0f) }
     // 0 -> 1 while an accepted suggestion turns from ghost colour into the draft's colour.
@@ -911,7 +903,7 @@ internal fun ConversationComposer(
         if (sideNotice != null) Text(sideNotice, Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("side-chat-notice"), style = noticeStyle.copy(color = c.red))
         else if (sideQuestion != null) Text(stringResource(if (sideInFlight) R.string.side_chat_starting else R.string.side_chat_hint), Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("side-chat-hint"), style = noticeStyle)
         if (draft == null && answerMode == null && (state.queuedMessages.isNotEmpty() || state.queueHeld)) QueuedMessagesStrip(state, canWriteNow && !queueBusy, onCancelQueued, onSteerQueued, onResumeQueue, canSendNow = canWriteNow && !queueBusy && sendHeldNotice == null)
-        if (menuShown) ComposerCommandMenu(menuTrigger!!.kind, menuItems, menuCatalog.loading, ::selectMenuItem, Modifier.padding(bottom = 6.dp))
+        ComposerMenuPopover(menu, ::selectMenuItem, Modifier.padding(bottom = 6.dp))
         Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = c.s1, contentColor = c.text, border = BorderStroke(1.dp, c.line)) {
             Column {
                 if (split.citations.isNotEmpty()) CitationChips(split.citations, { openCitation = it }, { onFullText(removeCitation(fullText, it)) })
@@ -919,7 +911,7 @@ internal fun ConversationComposer(
                 BasicTextField(
                     value = value, onValueChange = ::edited, maxLines = if (compactHeight) 2 else 6, enabled = answerMode?.fieldEnabled ?: true,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = fieldColor), cursorBrush = SolidColor(c.accent),
-                    modifier = menuKeys.then(suggestionKeys).then(enterKeys).then(suggestionSwipe).focusRequester(focus)
+                    modifier = menu.keys.then(suggestionKeys).then(enterKeys).then(suggestionSwipe).focusRequester(focus)
                         // The size animation is only for the hint wrapping onto a second line; typed text must grow the field as before.
                         // It clips, so it wraps the field's padding, which has the room the 28dp accept pill overflows a line into.
                         .then(if (text.isEmpty() && !reducedMotion) Modifier.animateContentSize(tween(180)) else Modifier)
