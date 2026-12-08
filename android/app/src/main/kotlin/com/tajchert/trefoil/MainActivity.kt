@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import com.tajchert.trefoil.ui.diff.ChangesUi
 import com.tajchert.trefoil.ui.pr.PullRequestUi
 import com.tajchert.trefoil.ui.ComposerDraftUi
+import com.tajchert.trefoil.ui.ComposerCommandsUi
 import com.tajchert.trefoil.ui.PromptSuggestionUi
 import com.tajchert.trefoil.ui.SideChatUi
 import com.tajchert.trefoil.ui.ThreadWorkspaceUi
@@ -302,6 +303,7 @@ class MainActivity : ComponentActivity() {
                     model.workspaceMoves::openSheet, model.workspaceMoves::move, model.workspaceMoves::closeSheet)
             }
             val promptSuggestionUi = remember(dismissedSuggestions) { PromptSuggestionUi(dismissedSuggestions, model::dismissPromptSuggestion) }
+            val composerCommandsUi = remember(model) { ComposerCommandsUi(model::peekProviderCommandCatalog, model::providerCommandCatalog) }
             val mcpSignInState by model.mcpSignIn.state.collectAsStateWithLifecycle()
             val mcpSignInUi = remember(mcpSignInState, state.environment?.id, state.connection, state.canManageProviders) {
                 mcpSignInUi(mcpSignInState, state, model.mcpSignIn)
@@ -346,6 +348,7 @@ class MainActivity : ComponentActivity() {
                 onRefresh = model::refresh,
                 composerDrafts = composerDraftUi,
                 promptSuggestions = promptSuggestionUi,
+                composerCommands = composerCommandsUi,
                 sideChat = sideChatUi,
                 handoff = handoffUi,
                 workspace = workspaceUi,

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="composer_menu_commands">Commands</string>
+    <string name="composer_menu_skills">Skills</string>
+    <string name="composer_menu_empty_commands">No matching commands.</string>
+    <string name="composer_menu_empty_skills">No skills found.</string>
+    <string name="composer_menu_loading">Loading…</string>
+    <string name="composer_menu_model_description">Switch model</string>
+    <string name="composer_menu_side_description">Ask a side question</string>
+    <string name="composer_menu_skill_prefix">skill:</string>
+    <string name="composer_menu_item_description">%1$s, %2$s</string>
+</resources>

@@ -221,6 +221,9 @@ class TrefoilViewModel internal constructor(
      */
     internal val dismissedPromptSuggestions: StateFlow<Set<String>> = _dismissedPromptSuggestions.asStateFlow()
     internal fun dismissPromptSuggestion(key: String) = _dismissedPromptSuggestions.update { (it + key).toList().takeLast(MAX_DISMISSED_SUGGESTIONS).toSet() }
+    /** The provider commands and skills cached for [instanceId] in [cwd] (never waits on the network), and the fetch that fills them; see [com.tajchert.trefoil.ui.ComposerCommandsUi]. */
+    internal fun peekProviderCommandCatalog(instanceId: String, cwd: String) = client.peekProviderCommandCatalog(instanceId, cwd)
+    internal suspend fun providerCommandCatalog(instanceId: String, cwd: String) = client.providerCommandCatalog(instanceId, cwd)
     private val stopGuard = StopGuard(android.os.SystemClock::elapsedRealtime)
     /** Threads (see [stopKey]) whose Stop is in flight; each is held until the thread has nothing left to stop, or 10 s. */
     internal val stopPending: StateFlow<Set<String>> = stopGuard.pending

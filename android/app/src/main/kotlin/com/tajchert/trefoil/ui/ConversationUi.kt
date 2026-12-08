@@ -81,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tajchert.trefoil.R
 import com.tajchert.trefoil.core.model.*
+import androidx.activity.compose.BackHandler
 import com.tajchert.trefoil.core.session.ComposerDraftKey
 import com.tajchert.trefoil.core.session.ComposerDraftStore
 import kotlinx.coroutines.delay
@@ -151,6 +152,8 @@ internal fun Conversation(
     onCancelQueued: (String) -> Unit = {}, onSteerQueued: (String) -> Unit = {}, onResumeQueue: () -> Unit = {},
     /** Dismissed prompt suggestions and how to dismiss one; the composer decides when the hint shows. */
     promptSuggestions: PromptSuggestionUi = PromptSuggestionUi(),
+    /** Provider commands and skills for `/` and `$` completion in the composer. */
+    commands: ComposerCommandsUi = ComposerCommandsUi(),
     /**
      * Non-null makes the conversation read-only (the side-panel inspector): the text is the bar that replaces the composer. Nothing in it
      * can write: no composer, no Stop or steer, no quick replies and no approval buttons (a pending request shows as a notice).
@@ -644,7 +647,7 @@ internal fun Conversation(
                                 onAdvance = { advanceAnswer(answerRequest) }))
                     }
                     else ConversationComposer(state, draft, text, ::editText, submitted != null, stopPending, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, onSetEnvMode = onSetEnvMode,
-                        stop = interrupt, onSend = { mode -> submit(text, mode) }, canWriteNow = rawState.canWrite, queueBusy = stopKey(state.environment?.id, state.selectedThreadId) in queueOperationKeys, onCancelQueued = onCancelQueued, onSteerQueued = onSteerQueued, onResumeQueue = onResumeQueue, promptSuggestions = promptSuggestions,
+                        stop = interrupt, onSend = { mode -> submit(text, mode) }, canWriteNow = rawState.canWrite, queueBusy = stopKey(state.environment?.id, state.selectedThreadId) in queueOperationKeys, onCancelQueued = onCancelQueued, onSteerQueued = onSteerQueued, onResumeQueue = onResumeQueue, promptSuggestions = promptSuggestions, commands = commands,
                         sideInFlight = sideChat.inFlight, sideNotice = sideNotice, onStartSideChat = ::startSideChat, sendHeldNotice = WORKSPACE_MISSING_SEND_NOTICE.takeIf { workspaceHold })
                 }
             }
@@ -752,6 +755,8 @@ internal fun ConversationComposer(
     sendHeldNotice: String? = null,
     /** Non-null while a pending request's question is answered here: the field edits that answer and the button steps through the questions. */
     answerMode: AnswerComposerMode? = null,
+    /** The provider commands and skills offered by `/` and `$` completion; see [ComposerCommandMenu]. */
+    commands: ComposerCommandsUi = ComposerCommandsUi(),
 ) {
     val c = Tf.colors
     val compactHeight = LocalCompactHeight.current
@@ -818,6 +823,27 @@ internal fun ConversationComposer(
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val haptics = LocalHapticFeedback.current
+    // "/" commands and "$" skills complete from a list above the field. The trigger is read from the field's value (caret only, no
+    // selection); Escape or Back hides the list for that trigger until it changes, and it goes away with the trigger. An answer takes none.
+    val menuTrigger = if (answerMode != null) null else composerMenuTrigger(value)
+    var menuDismissedAt by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(menuTrigger == null) { if (menuTrigger == null) menuDismissedAt = null }
+    val menuShown = menuTrigger != null && menuTrigger.rangeStart != menuDismissedAt
+    val menuTarget = composerCatalogTarget(state, draft)
+    val menuCatalog = rememberComposerCatalog(commands, state.environment?.id, menuTarget, menuShown)
+    val menuItems = if (menuShown) composerMenuItems(menuTrigger!!, menuCatalog.catalog, composerMenuContext(menuTrigger, split, state, draft, menuTarget?.instanceId)) else emptyList()
+    var modelPickerRequests by remember { mutableIntStateOf(0) }
+    fun dismissMenu() { menuTrigger?.let { menuDismissedAt = it.rangeStart } }
+    fun selectMenuItem(item: ComposerMenuItem) {
+        val trigger = menuTrigger ?: return
+        val selection = applyComposerMenuSelection(value.text, trigger, item)
+        edited(composerSelectionValue(selection))
+        if (selection.openModelPicker) { keyboard?.hide(); modelPickerRequests++ } else focus.requestFocus()
+    }
+    BackHandler(enabled = menuShown) { dismissMenu() }
+    val menuKeys = Modifier.onPreviewKeyEvent { event ->
+        if (menuShown && event.type == KeyEventType.KeyDown && event.key == Key.Escape) { dismissMenu(); true } else false
+    }
     var dragX by remember { mutableFloatStateOf(0f) }
     // 0 -> 1 while an accepted suggestion turns from ghost colour into the draft's colour.
     val solidify = remember { Animatable(1f) }
@@ -883,6 +909,7 @@ internal fun ConversationComposer(
         if (sideNotice != null) Text(sideNotice, Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("side-chat-notice"), style = noticeStyle.copy(color = c.red))
         else if (sideQuestion != null) Text(stringResource(if (sideInFlight) R.string.side_chat_starting else R.string.side_chat_hint), Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("side-chat-hint"), style = noticeStyle)
         if (draft == null && answerMode == null && (state.queuedMessages.isNotEmpty() || state.queueHeld)) QueuedMessagesStrip(state, canWriteNow && !queueBusy, onCancelQueued, onSteerQueued, onResumeQueue, canSendNow = canWriteNow && !queueBusy && sendHeldNotice == null)
+        if (menuShown) ComposerCommandMenu(menuTrigger!!.kind, menuItems, menuCatalog.loading, ::selectMenuItem, Modifier.padding(bottom = 6.dp))
         Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = c.s1, contentColor = c.text, border = BorderStroke(1.dp, c.line)) {
             Column {
                 if (split.citations.isNotEmpty()) CitationChips(split.citations, { openCitation = it }, { onFullText(removeCitation(fullText, it)) })
@@ -890,7 +917,7 @@ internal fun ConversationComposer(
                 BasicTextField(
                     value = value, onValueChange = ::edited, maxLines = if (compactHeight) 2 else 6, enabled = answerMode?.fieldEnabled ?: true,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = fieldColor), cursorBrush = SolidColor(c.accent),
-                    modifier = suggestionKeys.then(enterKeys).then(suggestionSwipe).focusRequester(focus)
+                    modifier = menuKeys.then(suggestionKeys).then(enterKeys).then(suggestionSwipe).focusRequester(focus)
                         // The size animation is only for the hint wrapping onto a second line; typed text must grow the field as before.
                         // It clips, so it wraps the field's padding, which has the room the 28dp accept pill overflows a line into.
                         .then(if (text.isEmpty() && !reducedMotion) Modifier.animateContentSize(tween(180)) else Modifier)
@@ -912,7 +939,7 @@ internal fun ConversationComposer(
                 // Answer mode never takes a transcript: one started for the message lands in the message draft, not in the answer.
                 DictationActionRow(dictationTarget, ::insertDictation, actionRowPadding, editable = answerMode == null) {
                     Row(Modifier.fillMaxWidth().then(actionRowPadding), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ComposerPickers(state, draft, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, onSetEnvMode, Modifier.weight(1f))
+                        ComposerPickers(state, draft, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, onSetEnvMode, Modifier.weight(1f), openModelRequest = modelPickerRequests)
                         // Wide: the two follow-up deliveries are visible next to the button instead of behind its long press.
                         if (answerMode != null) AnswerComposerButton(answerMode)
                         else {
@@ -1065,7 +1092,10 @@ private fun ReadOnlySubagentBarCard(thread: ThreadSummary, now: Long, onOpenPare
 }
 
 @Composable
-private fun ComposerPickers(state: ClientState, draft: ThreadDraft?, onSetRuntimeMode: (RuntimeMode) -> Unit, onSetModel: (ModelOption) -> Unit, onSetModelOption: (String, Any) -> Unit, onSetModelFavorite: (ModelKey, Boolean) -> Unit, onSetEnvMode: (ThreadEnvMode) -> Unit, modifier: Modifier = Modifier) {
+private fun ComposerPickers(state: ClientState, draft: ThreadDraft?, onSetRuntimeMode: (RuntimeMode) -> Unit, onSetModel: (ModelOption) -> Unit, onSetModelOption: (String, Any) -> Unit, onSetModelFavorite: (ModelKey, Boolean) -> Unit, onSetEnvMode: (ThreadEnvMode) -> Unit, modifier: Modifier = Modifier,
+    /** Each increase opens the model picker, as `/model` does, when the model pill itself could be opened. */
+    openModelRequest: Int = 0,
+) {
     val c = Tf.colors
     var envOpen by remember { mutableStateOf(false) }
     val mode = if (draft != null) draft.runtimeMode else state.selectedRuntimeMode
@@ -1075,7 +1105,9 @@ private fun ComposerPickers(state: ClientState, draft: ThreadDraft?, onSetRuntim
     // An explicit key: the picker's saved state must not depend on where the composer sits in the (wide or narrow) layout tree.
     var modelOpen by rememberSaveable(key = "composer-model-open") { mutableStateOf(false) }
     // Ctrl+Shift+L opens the picker of the conversation on screen, under the model pill's own enabled rule (and not again while it is open).
-    RegisterShortcut(ShortcutId.ModelPicker, enabled = !modelOpen && (modelPickerLoading(state.models, state.connection) || (enabled && state.models.isNotEmpty()))) { modelOpen = true }
+    val modelPillEnabled = modelPickerLoading(state.models, state.connection) || (enabled && state.models.isNotEmpty())
+    RegisterShortcut(ShortcutId.ModelPicker, enabled = !modelOpen && modelPillEnabled) { modelOpen = true }
+    LaunchedEffect(openModelRequest) { if (openModelRequest > 0 && modelPillEnabled) modelOpen = true }
     // The pills are Material Surfaces with onClick: each already has a 48dp touch area around its 32dp look (see ConversationTargetsTest).
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(Modifier.weight(1f, fill = false)) {

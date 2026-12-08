@@ -9,7 +9,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import com.android.tools.screenshot.PreviewTest
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import com.tajchert.trefoil.core.model.ClientState
+import com.tajchert.trefoil.core.model.ComposerMenuItem
+import com.tajchert.trefoil.core.model.ComposerTriggerKind
+import com.tajchert.trefoil.core.model.ProviderSkill
+import com.tajchert.trefoil.core.model.ProviderSlashCommand
+import com.tajchert.trefoil.ui.ComposerCommandMenu
 import com.tajchert.trefoil.core.model.ConversationRun
 import com.tajchert.trefoil.core.model.PromptSuggestion
 import com.tajchert.trefoil.ui.PromptSuggestionUi
@@ -275,3 +282,69 @@ fun VoiceSettings_Saved_Light() = VoiceSettings(dark = false)
 @Preview(showBackground = true, widthDp = 400, heightDp = 760, uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 fun VoiceSettings_Saved_Dark() = VoiceSettings(dark = true)
+
+// "/" and "$" completion. Skills carry no scope, so every one shows the same icon whatever the core resolves.
+private val slashItems = listOf(
+    ComposerMenuItem.Model, ComposerMenuItem.SideChat("side"), ComposerMenuItem.SideChat("btw"),
+    ComposerMenuItem.Command(ProviderSlashCommand("compact", description = "Summarize the conversation to free up context")),
+    ComposerMenuItem.Command(ProviderSlashCommand("review", inputHint = "<what to review>")),
+    ComposerMenuItem.Skill(ProviderSkill("pdf", "/skills/pdf/SKILL.md", displayName = "PDF tools", shortDescription = "Read, fill and merge PDF files")),
+    ComposerMenuItem.Skill(ProviderSkill("frontend-design", "/skills/frontend-design/SKILL.md", description = "Build distinctive, production-grade interfaces")),
+)
+private val skillItems = listOf(
+    ComposerMenuItem.Skill(ProviderSkill("pdf", "/skills/pdf/SKILL.md", displayName = "PDF tools", shortDescription = "Read, fill and merge PDF files")),
+    ComposerMenuItem.Skill(ProviderSkill("frontend-design", "/skills/frontend-design/SKILL.md", description = "Build distinctive, production-grade interfaces")),
+    ComposerMenuItem.Skill(ProviderSkill("a-skill-with-a-very-long-name-that-has-to-truncate", "/skills/long/SKILL.md", shortDescription = "Its description is muted and cut to one line as well")),
+)
+
+@Composable
+private fun CommandMenu(kind: ComposerTriggerKind, items: List<ComposerMenuItem>, loading: Boolean = false, dark: Boolean = false) {
+    PinnedTheme(darkTheme = dark) {
+        Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.background) {
+            ComposerCommandMenu(kind, items, loading, {}, Modifier.padding(12.dp))
+        }
+    }
+}
+
+/** Slash menu: built-ins, provider commands, then skills; capped at 180dp so it scrolls. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400)
+@Composable
+fun Composer_CommandMenu_Slash_Light() = CommandMenu(ComposerTriggerKind.Slash, slashItems)
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun Composer_CommandMenu_Slash_Dark() = CommandMenu(ComposerTriggerKind.Slash, slashItems, dark = true)
+
+/** `$` menu: skills only, with no "skill:" prefix. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400)
+@Composable
+fun Composer_CommandMenu_Skills_Light() = CommandMenu(ComposerTriggerKind.Skill, skillItems)
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun Composer_CommandMenu_Skills_Dark() = CommandMenu(ComposerTriggerKind.Skill, skillItems, dark = true)
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400)
+@Composable
+fun Composer_CommandMenu_Empty_Light() = CommandMenu(ComposerTriggerKind.Slash, emptyList())
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun Composer_CommandMenu_Empty_Dark() = CommandMenu(ComposerTriggerKind.Skill, emptyList(), dark = true)
+
+/** The catalog is still being fetched and nothing matches yet. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400)
+@Composable
+fun Composer_CommandMenu_Loading_Light() = CommandMenu(ComposerTriggerKind.Slash, emptyList(), loading = true)
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun Composer_CommandMenu_Loading_Dark() = CommandMenu(ComposerTriggerKind.Slash, emptyList(), loading = true, dark = true)
