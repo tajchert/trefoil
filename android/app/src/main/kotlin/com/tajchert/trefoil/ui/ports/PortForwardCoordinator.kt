@@ -295,6 +295,7 @@ class PortForwardCoordinator(
 
     private fun describe(error: PortForwardError?): String = when (error) {
         PortForwardError.TunnelDisabled -> "Browser tunnels are turned off on this T3 server."
+        PortForwardError.PortRefused -> "Nothing is listening on that port, or T3 reserves it."
         PortForwardError.ServerOutdated -> "This T3 server is too old for port forwarding."
         PortForwardError.Unauthorized -> "Not authorized to open tunnels. Reconnect this machine."
         PortForwardError.LocalBindFailed -> "No free port on this device to forward to."

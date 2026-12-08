@@ -21,6 +21,7 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URI
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -39,10 +40,42 @@ internal const val MEDIA_TICKET_REFRESH_MARGIN_MS = 30_000L
 internal const val MEDIA_TICKET_UNKNOWN_EXPIRY_MS = 240_000L
 
 /**
+ * Whether [host] is a loopback or wildcard bind address on the T3 host (`localhost`, `*.localhost`, `127.*`, `0.0.0.0`,
+ * `::1`, `::`, or IPv4-mapped loopback). Matches T3 Code `isLoopbackHost` / `isWildcardHost`.
+ */
+internal fun isLoopbackDiscoveryHost(host: String): Boolean {
+    val bare = host.trim().lowercase().removePrefix("[").removeSuffix("]").trimEnd('.')
+    if (bare.isEmpty()) return false
+    if (bare == "localhost" || bare.endsWith(".localhost")) return true
+    if (bare == "0.0.0.0" || bare == "::" || bare == "::1" || bare == "0:0:0:0:0:0:0:1") return true
+    if (bare.startsWith("::ffff:127.") || bare == "::ffff:0.0.0.0") {
+        val octets = bare.removePrefix("::ffff:").split('.')
+        return octets.size == 4 && octets.all { o -> o.toIntOrNull()?.let { it in 0..255 } == true }
+    }
+    val octets = bare.split('.')
+    return octets.size == 4 && octets.all { o -> o.toIntOrNull()?.let { it in 0..255 } == true } && octets[0] == "127"
+}
+
+/**
+ * Trefoil's tunnel URL (`http://localhost:N/`) and in-app WebView speak plaintext HTTP only, so a discovered entry
+ * must carry an `http://` URL on a loopback/wildcard host without credentials whose port matches [port].
+ */
+private fun isValidDiscoveryHttpUrl(rawUrl: String, port: Int): Boolean {
+    val uri = runCatching { URI(rawUrl) }.getOrNull() ?: return false
+    if (!uri.scheme.equals("http", ignoreCase = true)) return false
+    if (uri.rawUserInfo != null) return false
+    val urlHost = uri.host?.takeIf { it.isNotBlank() } ?: return false
+    if (!isLoopbackDiscoveryHost(urlHost)) return false
+    val urlPort = if (uri.port != -1) uri.port else 80
+    return urlPort == port
+}
+
+/**
  * One `DiscoveredLocalServerList` snapshot (T3 v0.1.11 `packages/contracts/src/preview.ts`). Entries without a
- * host, URL or a port in 1..65535 are skipped; optional fields of the wrong type read as absent; additive
- * fields are ignored. One row per port (the tunnel dials by port only), preferring a row that names its
- * thread. Null when the value has no `servers` array, so a malformed snapshot keeps the previous list.
+ * loopback/wildcard host, a valid `http://` loopback URL or a port in 1..65535 are skipped; optional fields of the
+ * wrong type read as absent; additive fields are ignored. One row per port (the tunnel dials by port only),
+ * preferring a row that names its thread. Null when the value has no `servers` array, so a malformed snapshot
+ * keeps the previous list.
  */
 internal fun discoveredLocalServers(value: JsonObject): LocalServerCatalog? {
     val entries = value["servers"] as? JsonArray ?: return null
@@ -50,9 +83,9 @@ internal fun discoveredLocalServers(value: JsonObject): LocalServerCatalog? {
     fun JsonObject.int(key: String) = (get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull?.takeIf { it in Int.MIN_VALUE..Int.MAX_VALUE }?.toInt()
     val servers = entries.mapNotNull { entry ->
         val server = entry as? JsonObject ?: return@mapNotNull null
-        val host = server.text("host") ?: return@mapNotNull null
-        val url = server.text("url") ?: return@mapNotNull null
+        val host = server.text("host")?.takeIf(::isLoopbackDiscoveryHost) ?: return@mapNotNull null
         val port = server.int("port")?.takeIf { it in 1..65535 } ?: return@mapNotNull null
+        val url = server.text("url")?.takeIf { isValidDiscoveryHttpUrl(it, port) } ?: return@mapNotNull null
         val terminal = server["terminal"] as? JsonObject
         val terminalThreadId = terminal?.text("threadId")
         val terminalId = terminal?.text("terminalId")
@@ -238,6 +271,7 @@ internal class LoopbackPortForwarder(
     private val admission: TunnelAdmission = TunnelAdmission(maxConnections),
     private val openTimeoutMillis: Long = TUNNEL_OPEN_TIMEOUT_MS,
     private val binder: (Int) -> LoopbackListeners = { bindLoopback(it) },
+    private val onPortRefused: () -> Unit = {},
 ) {
     /** [PortForward.instance] of this listener. */
     val instance: Long = forwardInstances.incrementAndGet()
@@ -316,6 +350,7 @@ internal class LoopbackPortForwarder(
             close()
             onChange()
         } else changed()
+        if (failure == PortForwardError.PortRefused && !synchronized(lock) { closed }) onPortRefused()
     }
 
     internal fun recordSuccess() {

@@ -58,6 +58,26 @@ class PortForwardingTest {
         assertEquals(emptyList<DiscoveredLocalServer>(), discoveredLocalServers(Json.parseToJsonElement("""{"servers":[],"scannedAt":"x"}""").jsonObject)!!.servers)
     }
 
+    @Test fun discoveryDropsNonHttpUrlsNonLoopbackHostsAndPortMismatches() {
+        val snapshot = Json.parseToJsonElement("""{
+            "servers":[
+              {"host":"localhost","port":5173,"url":"http://localhost:5173/","terminal":{"threadId":"t1","terminalId":"term1"}},
+              {"host":"[::1]","port":3000,"url":"http://[::1]:3000/app","agent":{"threadId":"t2"}},
+              {"host":"::","port":80,"url":"http://localhost/","agent":{"threadId":"t2"}},
+              {"host":"127.0.0.1","port":5174,"url":"https://127.0.0.1:5174/","agent":{"threadId":"t2"}},
+              {"host":"127.0.0.1","port":5175,"url":"ws://127.0.0.1:5175/","agent":{"threadId":"t2"}},
+              {"host":"192.168.1.20","port":5176,"url":"http://192.168.1.20:5176/","agent":{"threadId":"t2"}},
+              {"host":"127.0.0.1","port":5177,"url":"http://example.com:5177/","agent":{"threadId":"t2"}},
+              {"host":"127.0.0.1","port":5178,"url":"http://user@127.0.0.1:5178/","agent":{"threadId":"t2"}},
+              {"host":"127.0.0.1","port":5179,"url":"http://127.0.0.1:9999/","agent":{"threadId":"t2"}},
+              {"host":"127.0.0.1","port":5180,"url":"not a url","agent":{"threadId":"t2"}}
+            ],
+            "scannedAt":"2026-11-20T10:00:00.000Z"
+        }""").jsonObject
+        val catalog = discoveredLocalServers(snapshot)!!
+        assertEquals(listOf(5173, 3000, 80), catalog.servers.map { it.port })
+    }
+
     @Test fun handshakeClassificationKeysOnTheTunnelHeaders() {
         fun classify(status: Int?, vararg headers: Pair<String, String>) = classifyTunnelHandshake(status) { name -> headers.firstOrNull { it.first.equals(name, true) }?.second }
         assertEquals(PortForwardError.TunnelDisabled, classify(403, "x-t3-tunnel-disabled" to "1"))
@@ -152,23 +172,27 @@ class PortForwardingTest {
         }
     }
 
-    @Test fun portRefusalMarksTheForwardButKeepsListening() = runBlocking {
+    @Test fun portRefusalMarksTheForwardButKeepsListeningAndNotifiesCallback() = runBlocking {
         TunnelFixture().use { f ->
+            val refusedCallbacks = AtomicInteger()
             val refusals = AtomicInteger(2)
             f.respond = {
-                if (refusals.getAndDecrement() == 2) MockResponse().setResponseCode(502).setHeader(TUNNEL_PORT_REFUSED_HEADER, "1").setBody("Nothing accepted")
+                if (refusals.getAndDecrement() == 2) MockResponse().setResponseCode(404).setHeader(TUNNEL_PORT_REFUSED_HEADER, "1").setBody("Nothing accepted")
                 else if (refusals.get() == 0) MockResponse().setResponseCode(502).setBody("proxy")
                 else MockResponse().withWebSocketUpgrade(f.echo)
             }
-            val forwarder = f.forwarder(3000).also { it.bind() }
+            val forwarder = LoopbackPortForwarder("env", 3000, f.http,
+                { ticket -> f.server.url("/api/preview/tunnel").newBuilder().addQueryParameter("port", "3000").addQueryParameter("wsTicket", ticket).build() },
+                f.tickets, {}, onPortRefused = { refusedCallbacks.incrementAndGet() }).also { it.bind() }
             val refused = f.open(forwarder)
             assertEquals(-1, refused.getInputStream().read())
-            waitFor { forwarder.snapshot().error == PortForwardError.PortRefused }
+            waitFor { forwarder.snapshot().error == PortForwardError.PortRefused && refusedCallbacks.get() == 1 }
             assertEquals(PortForwardStatus.Active, forwarder.snapshot().status)
             val unreachable = f.open(forwarder)
             assertEquals(-1, unreachable.getInputStream().read())
             waitFor { forwarder.snapshot().error == PortForwardError.Unreachable }
             assertEquals(PortForwardStatus.Active, forwarder.snapshot().status)
+            assertEquals(1, refusedCallbacks.get())
             val ok = f.open(forwarder)
             assertEquals("hello", ok.readText(5))
             waitFor { forwarder.snapshot().error == null }

@@ -1,5 +1,6 @@
 package com.tajchert.trefoil.core.session
 
+import java.net.URI
 import java.time.Instant
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -2430,15 +2431,33 @@ class T3Client(
         discoveryEpoch = epoch
         discoverySubscription = runCatching {
             subscribe("subscribeDiscoveredLocalServers", buildJsonObject {}) { snapshot ->
-                if (epoch == generation) discoveredLocalServers(snapshot)?.let { catalog -> update { it.copy(localServers = catalog) } }
+                if (epoch == generation) discoveredLocalServers(snapshot)?.let { catalog ->
+                    val ownPort = currentT3OwnPort()
+                    val filtered = if (ownPort == null) catalog else catalog.copy(servers = catalog.servers.filterNot { it.port == ownPort })
+                    update { it.copy(localServers = filtered) }
+                }
             }
         }.getOrNull()
     }
-    /** A failed Exit is a rejection; an interrupted or successful one only ends the live stream. Caller holds [lifecycleLock]. */
+    /** Port of the connected T3 server on the host, when known (explicit port on a direct non-SSH, non-tunnel route). */
+    private fun currentT3OwnPort(): Int? {
+        val env = state.value.environment ?: return null
+        val route = state.value.activeRoute
+        if (route?.kind == RouteKind.Tunnel || route?.kind == RouteKind.Ssh || (route == null && env.ssh != null)) return null
+        val base = activeBase ?: return null
+        return runCatching { URI(base.toString()).port }.getOrDefault(-1).takeIf { it in 1..65535 }
+    }
+    /** Drops [port] after a `PortRefused` handshake until the next discovery snapshot lists it again. Caller holds [lifecycleLock]. */
+    private fun dropRefusedServer(port: Int) {
+        val current = state.value.localServers
+        if (current.servers.none { it.port == port }) return
+        update { it.copy(localServers = current.copy(servers = current.servers.filterNot { server -> server.port == port })) }
+    }
+    /** A failed Exit is a rejection; an interrupted or successful one ends the live stream and clears stale rows. Caller holds [lifecycleLock]. */
     private fun discoveryEnded(exit: JsonObject) {
         discoverySubscription = null
         val rejected = exit.string("_tag") != "Success" && !exitInterruptedOnly(exit)
-        update { it.copy(localServers = if (rejected) LocalServerCatalog(supported = false) else it.localServers.copy(live = false)) }
+        update { it.copy(localServers = LocalServerCatalog(supported = !rejected)) }
     }
     /** Drops the stream with its connection; the next connection asks again. Caller holds [lifecycleLock]. */
     private fun endDiscovery() {
@@ -2480,7 +2499,8 @@ class T3Client(
             val tunnel = base.resolve("/api/preview/tunnel")!!
             val forwarder = LoopbackPortForwarder(environment.id, remotePort, tunnelHttp,
                 { ticket -> tunnel.newBuilder().query(null).addQueryParameter("port", remotePort.toString()).addQueryParameter("wsTicket", ticket).build() },
-                tickets, onChange = { synchronized(lifecycleLock) { if (epoch == generation) publishPortForwards() } }, admission = tunnelAdmission)
+                tickets, onChange = { synchronized(lifecycleLock) { if (epoch == generation) publishPortForwards() } }, admission = tunnelAdmission,
+                onPortRefused = { synchronized(lifecycleLock) { if (epoch == generation) dropRefusedServer(remotePort) } })
             portForwarders.remove(remotePort); portForwarders[remotePort] = forwarder
             publishPortForwards()
             forwarder to true

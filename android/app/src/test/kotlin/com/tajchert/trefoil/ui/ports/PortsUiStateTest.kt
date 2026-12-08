@@ -1,6 +1,7 @@
 package com.tajchert.trefoil.ui.ports
 
 import com.tajchert.trefoil.core.model.DiscoveredLocalServer
+import com.tajchert.trefoil.core.model.LocalServerCatalog
 import com.tajchert.trefoil.core.model.PortForward
 import com.tajchert.trefoil.core.model.PortForwardStatus
 import org.junit.Assert.assertEquals
@@ -71,5 +72,20 @@ class PortsUiStateTest {
     @Test fun chipPortsAreDistinctAndSorted() {
         assertEquals(listOf(3000, 5173), chipPorts(listOf(server(5173), server(3000), server(5173, host = "::1"))))
         assertEquals(emptyList<Int>(), chipPorts(emptyList()))
+    }
+
+    @Test fun threadServersMatchEitherAgentOrTerminalAndRequireLiveCatalog() {
+        val agentMine = server(5173, agent = "mine")
+        val terminalMine = server(3000, terminal = "mine")
+        val bothDiffer = server(4000, agent = "other", terminal = "mine")
+        val otherThread = server(8080, agent = "other")
+        val unowned = server(9000)
+        val live = LocalServerCatalog(listOf(agentMine, terminalMine, bothDiffer, otherThread, unowned), live = true)
+        assertEquals(listOf(5173, 3000, 4000), threadServers(live, "mine").map { it.port })
+        assertEquals(listOf(4000, 8080), threadServers(live, "other").map { it.port })
+        assertEquals(emptyList<DiscoveredLocalServer>(), threadServers(live, null))
+        assertEquals(emptyList<DiscoveredLocalServer>(), threadServers(live.copy(live = false), "mine"))
+        val rows = portRows(PortsUiState(servers = listOf(bothDiffer), selectedThreadId = "mine"))
+        assertTrue(rows.single().inSelectedThread)
     }
 }

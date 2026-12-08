@@ -2,6 +2,7 @@ package com.tajchert.trefoil.ui.ports
 
 import androidx.compose.runtime.Immutable
 import com.tajchert.trefoil.core.model.DiscoveredLocalServer
+import com.tajchert.trefoil.core.model.LocalServerCatalog
 import com.tajchert.trefoil.core.model.PortForward
 
 /** Everything [PortsScreen] renders. Built by the view model from `ClientState`; the screen holds no other state. */
@@ -66,7 +67,7 @@ fun portRows(state: PortsUiState): List<PortRow> {
             server.terminalThreadId != null -> PortOwnerKind.Terminal
             else -> PortOwnerKind.None
         }
-        PortRow(server.port, server, forwardsByPort[server.port], kind, server.threadId, selected != null && server.threadId == selected)
+        PortRow(server.port, server, forwardsByPort[server.port], kind, server.threadId, selected != null && server.belongsToThread(selected))
     }
     val known = discovered.mapTo(HashSet()) { it.port }
     val manual = state.forwards.filter { it.remotePort !in known }.distinctBy { it.remotePort }
@@ -79,6 +80,12 @@ fun parsePortInput(text: String): Int? {
     val trimmed = text.trim()
     if (trimmed.isEmpty() || trimmed.length > 5 || !trimmed.all { it in '0'..'9' }) return null
     return trimmed.toInt().takeIf { it in 1..65535 }
+}
+
+/** Servers owned by [selectedThreadId] in a live catalog (agent or terminal), matching T3 Code's `useThreadDiscoveredPorts`. */
+internal fun threadServers(catalog: LocalServerCatalog, selectedThreadId: String?): List<DiscoveredLocalServer> {
+    if (!catalog.live || selectedThreadId == null) return emptyList()
+    return catalog.servers.filter { it.belongsToThread(selectedThreadId) }
 }
 
 /** Ports shown by the thread chip: distinct and ascending. */

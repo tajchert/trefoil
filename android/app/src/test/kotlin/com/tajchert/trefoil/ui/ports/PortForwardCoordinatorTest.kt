@@ -340,8 +340,10 @@ class PortForwardCoordinatorTest {
     @Test fun failedForwardReportsItsErrorAndDoesNotOpenTheBrowser() = run { client, coordinator, errors ->
         client.next = { PortForward("fixture", it, status = PortForwardStatus.Failed, error = PortForwardError.TunnelDisabled) }
         coordinator.openInApp(5173)
+        client.next = { PortForward("fixture", it, status = PortForwardStatus.Failed, error = PortForwardError.PortRefused) }
+        coordinator.openInApp(3000)
         assertNull(coordinator.browser.value)
-        assertEquals(listOf("Browser tunnels are turned off on this T3 server."), errors)
+        assertEquals(listOf("Browser tunnels are turned off on this T3 server.", "Nothing is listening on that port, or T3 reserves it."), errors)
     }
 
     @Test fun startFailuresBecomeUserFacingNoticesWithoutLeakingDetails() = run { client, coordinator, errors ->

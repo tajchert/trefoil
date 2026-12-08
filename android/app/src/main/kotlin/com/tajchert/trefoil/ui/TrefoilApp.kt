@@ -56,6 +56,7 @@ import androidx.compose.ui.focus.FocusRequester
 import com.tajchert.trefoil.ui.adaptive.HingeAt
 import com.tajchert.trefoil.ui.adaptive.SidePanelMode
 import com.tajchert.trefoil.ui.ports.chipPorts
+import com.tajchert.trefoil.ui.ports.threadServers
 import com.tajchert.trefoil.ui.shell.SidePanel
 import com.tajchert.trefoil.ui.shell.PanelAction
 import com.tajchert.trefoil.ui.shell.PanelActionsEffect
@@ -348,7 +349,7 @@ fun TrefoilApp(
         // Leaving for the machine list drops the browser page; the forward itself stays open until stopped or disconnected.
         LaunchedEffect(choosingEnvironment) { if (choosingEnvironment) onClosePortBrowser() }
         val portsUi = PortsUiState(
-            servers = state.localServers.servers, forwards = state.portForwards,
+            servers = if (state.localServers.live) state.localServers.servers else emptyList(), forwards = state.portForwards,
             threadTitles = remember(state.threads) { state.threads.associate { it.id to it.title } },
             live = state.localServers.live, supported = state.localServers.supported, tunnelsDisabled = state.previewTunnelDisabled,
             canWrite = state.canWrite && state.connection == ConnectionStatus.Connected, selectedThreadId = state.selectedThreadId,
@@ -427,8 +428,8 @@ fun TrefoilApp(
         // Thread events briefly clear canWrite; the steady value keeps Stop and its dialog from flickering.
         val steadyWrite = rememberSteadyCanWrite(state)
         val connected = state.environment != null
-        val threadServers = remember(state.localServers.servers, state.selectedThreadId) {
-            state.selectedThreadId?.let { id -> state.localServers.servers.filter { it.threadId == id } }.orEmpty()
+        val threadServers = remember(state.localServers, state.selectedThreadId) {
+            threadServers(state.localServers, state.selectedThreadId)
         }
         val shell = ShellActions(
             onMachines = { navigate(ShellDestination.Machines); showThread = false },

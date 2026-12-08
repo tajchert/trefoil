@@ -32,6 +32,7 @@ class PortForwardSessionTest {
         val shells = Channel<Pair<WebSocket, String>>(Channel.UNLIMITED)
         val acks = Channel<String>(Channel.UNLIMITED)
         @Volatile var rejectDiscovery = false
+        @Volatile var tunnelResponse: ((RecordedRequest) -> MockResponse)? = null
         @Volatile var capabilities = """{"previewTunnelSetting":true}"""
         /** Extra top-level first-config members, each with a leading comma: `,"settings":{...}`. */
         @Volatile var configExtra = ""
@@ -44,7 +45,7 @@ class PortForwardSessionTest {
                     request.path == "/api/auth/session" -> json("""{"authenticated":true,"permissions":["orchestration:read","orchestration:operate","terminal:operate"]}""")
                     request.path == "/api/auth/websocket-ticket/media" -> json("""{"ticket":"media-${mediaCount.incrementAndGet()}","expiresAt":"2999-01-01T00:00:00.000Z"}""")
                     request.path == "/api/auth/websocket-ticket/rpc" -> json("""{"ticket":"rpc"}""")
-                    request.path.orEmpty().startsWith("/api/preview/tunnel?") -> { tunnels.trySend(request); MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    request.path.orEmpty().startsWith("/api/preview/tunnel?") -> { tunnels.trySend(request); tunnelResponse?.invoke(request) ?: MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                         override fun onOpen(webSocket: WebSocket, response: Response) { tunnelSockets.trySend(webSocket) }
                         override fun onMessage(webSocket: WebSocket, bytes: ByteString) { webSocket.send("echo:".encodeUtf8()); webSocket.send(bytes) }
                         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
@@ -114,6 +115,34 @@ class PortForwardSessionTest {
             f.connect()
             withTimeout(5000) { f.discovery.receive() }
             assertEquals(2, f.discoveryCalls.get())
+        }
+    }
+
+    @Test fun portRefusedDropsDeadServerUntilNextSnapshotAndStreamExitClearsStaleRows() = runBlocking {
+        Fixture().use { f ->
+            f.connect()
+            val ownPort = f.server.port
+            val (ws, id) = withTimeout(5000) { f.discovery.receive() }
+            // T3's own server port is excluded from the catalog even if reported.
+            Fixture.chunk(ws, id, """{"servers":[{"host":"127.0.0.1","port":$ownPort,"url":"http://127.0.0.1:$ownPort/","agent":{"threadId":"t"}},{"host":"127.0.0.1","port":5173,"url":"http://127.0.0.1:5173/","agent":{"threadId":"t"}},{"host":"127.0.0.1","port":3000,"url":"http://127.0.0.1:3000/","agent":{"threadId":"t"}}],"scannedAt":"2026-11-20T10:00:00Z"}""")
+            withTimeout(5000) { f.client.state.first { it.localServers.live } }
+            assertEquals(listOf(5173, 3000), f.client.state.value.localServers.servers.map { it.port })
+
+            // Opening 5173 hits PortRefused: 5173 is dropped immediately while 3000 stays.
+            f.tunnelResponse = { MockResponse().setResponseCode(404).setHeader(TUNNEL_PORT_REFUSED_HEADER, "1") }
+            val forward = f.client.startPortForward(5173)
+            assertEquals(-1, Socket(loopback, forward.localPort!!).apply { soTimeout = 5_000 }.getInputStream().read())
+            withTimeout(5000) { f.client.state.first { it.localServers.servers.map { s -> s.port } == listOf(3000) } }
+
+            // When a later snapshot lists 5173 again, it returns to the catalog.
+            Fixture.chunk(ws, id, """{"servers":[{"host":"127.0.0.1","port":5173,"url":"http://127.0.0.1:5173/","agent":{"threadId":"t"}}],"scannedAt":"2026-11-20T10:00:03Z"}""")
+            withTimeout(5000) { f.client.state.first { it.localServers.servers.map { s -> s.port } == listOf(5173) } }
+
+            // When the discovery stream ends, stale servers are cleared.
+            Fixture.complete(ws, id, "null")
+            withTimeout(5000) { f.client.state.first { !it.localServers.live } }
+            assertTrue(f.client.state.value.localServers.servers.isEmpty())
+            assertTrue(f.client.state.value.localServers.supported)
         }
     }
 

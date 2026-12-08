@@ -15,6 +15,8 @@ data class DiscoveredLocalServer(
 ) {
     /** The thread that owns this server, preferring the agent over the terminal. */
     val threadId: String? get() = agentThreadId ?: terminalThreadId
+    /** Whether [id] owns this server via its agent or one of its terminals. */
+    fun belongsToThread(id: String): Boolean = agentThreadId == id || terminalThreadId == id
 }
 
 /** Latest `DiscoveredLocalServerList` snapshot for the connected environment. */
