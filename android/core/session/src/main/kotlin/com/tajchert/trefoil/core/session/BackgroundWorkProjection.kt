@@ -23,7 +23,7 @@ private val LIVE_RUN_STATUSES = setOf("preparing", "starting", "running")
 private val SETTLED_FOR_BACKGROUND_WAIT_RUN_STATUSES = setOf("cancelled", "completed", "failed", "interrupted", "waiting")
 internal const val PULL_REQUEST_WATCH_TASK_ID = "pull-request-watch:"
 
-private fun JsonObject.trimmed(key: String): String? = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
+private fun JsonObject.trimmed(key: String): String? = trimmedString(key)
 internal fun JsonObject.flag(key: String): Boolean? = (get(key) as? JsonPrimitive)?.booleanOrNull
 internal fun JsonObject.runOrdinal(): Int = (get("ordinal") as? JsonPrimitive)?.intOrNull ?: 0
 private fun instant(value: String): Long? = runCatching { Instant.parse(value).toEpochMilli() }.getOrNull()
@@ -52,10 +52,13 @@ internal fun pendingBackgroundWork(projection: JsonObject): List<PendingBackgrou
             val taskId = task.trimmed("taskId") ?: continue
             if (taskId in byTaskId) continue
             val kind = backgroundWorkKind(task.trimmed("kind"))
+            val needsUserAction = task.jsonLiteralTrue("needsUserAction")
             byTaskId[taskId] = PendingBackgroundTask(
                 taskId = taskId, kind = kind, description = task.trimmed("description"),
                 childThreadId = if (kind == "subagent") task.trimmed("childThreadId") else null,
                 awaited = task.flag("awaited") == true,
+                needsUserAction = needsUserAction,
+                needsUserActionAt = if (needsUserAction) task.trimmed("needsUserActionAt") else null,
             )
         }
     }

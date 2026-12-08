@@ -511,7 +511,7 @@ private fun machineSubtitle(environment: SavedEnvironment): String =
 /** Threads with a turn actively running now; unknown/idle/archived/awaiting-user statuses never count. */
 internal fun machineWorkingCount(threads: List<ThreadSummary>): Int = threads.count { thread ->
     if (thread.archived || thread.archivedAt != null) return@count false
-    if (thread.pendingRequestKind != null && thread.pendingRequestKind != "auth_refresh" || thread.pendingChildRequestKind != null) return@count false
+    if (thread.pendingRequestKind != null && thread.pendingRequestKind != "auth_refresh" || thread.backgroundWorkNeedsUserAction || thread.pendingChildRequestKind != null) return@count false
     if (thread.completionHeldBackgroundWork && thread.status != "failed") return@count false
     (thread.activityRunStatus ?: thread.status) in setOf("preparing", "queued", "starting", "running", "waiting", "working", "streaming")
 }

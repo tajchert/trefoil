@@ -269,7 +269,7 @@ private fun adopt(track: AgentAlertTrack, threads: List<ThreadSummary>): Pair<Ag
 /** Starting or running, or waiting on the user while a run is active (T3 alerts terminal moves from any live phase). */
 private fun countsAsWork(row: ThreadSummary, phase: AwarenessPhase?, waiting: AgentAttention?) =
     phase == AwarenessPhase.Starting || phase == AwarenessPhase.Running ||
-        (waiting != null && (row.activityRunStatus != null || row.activeRunId != null || row.hasOwnRequest()))
+        (waiting != null && (row.activityRunStatus != null || row.activeRunId != null || row.hasOwnRequest() || row.backgroundWorkNeedsUserAction || row.completionHeldBackgroundWork))
 
 private fun ThreadSummary.hasOwnRequest() = pendingRequestKind != null && pendingRequestKind != "auth_refresh"
 
@@ -279,7 +279,12 @@ private fun attentionOf(row: ThreadSummary, child: WaitingChild?, phase: Awarene
         AwarenessPhase.WaitingForInput -> AgentAlertKind.Input
         else -> return null
     }
-    return AgentAttention(kind, if (row.hasOwnRequest()) row.pendingRequestId else child?.requestId)
+    val requestId = when {
+        row.hasOwnRequest() -> row.pendingRequestId
+        row.backgroundWorkNeedsUserAction -> row.backgroundWorkUserWaitId
+        else -> child?.requestId
+    }
+    return AgentAttention(kind, requestId)
 }
 
 /** A finished or failed alert applies only to the run in [alertedRun] (unknown: any run); [row] is the thread now, if listed. */
@@ -313,12 +318,32 @@ private fun terminalIsFresh(row: ThreadSummary, now: Long): Boolean {
 
 private fun ThreadSummary.isListedLineage() = relationshipToParent != "subagent" && !sideChat && !workflowStep
 
-/** T3 `subagentAwaitsUser`, plus the relay's archive check. */
-private fun ThreadSummary.subagentAwaitsUser(): Boolean {
-    val kind = pendingRequestKind ?: return false
-    return kind != "auth_refresh" && (kind != "user_input" || pendingRequestUserOnly) &&
-        relationshipToParent == "subagent" && !isProviderNativeSubagentThread() && activityRunStatus != null &&
-        archivedAt == null && !archived && deletedAt == null
+/** What a T3 subagent or side chat waits on the user for, keyed so each wait alerts once. */
+private data class SubagentUserWait(val id: String?, val waitsForInput: Boolean)
+
+/**
+ * T3 `subagentUserWait`, plus the relay's archive/delete check. A wait only the user can end (`needsUserAction`)
+ * has no card and outlives the run, so it skips the live-run gate; it is all a side chat sends.
+ */
+private fun ThreadSummary.subagentUserWait(): SubagentUserWait? {
+    if (archivedAt != null || archived || deletedAt != null) return null
+    val subagent = relationshipToParent == "subagent" && !isProviderNativeSubagentThread()
+    if (!subagent && !sideChat) return null
+    val request = pendingRequestKind
+    if (
+        subagent &&
+        request != null &&
+        request != "auth_refresh" &&
+        (request != "user_input" || pendingRequestUserOnly) &&
+        // The activity run stays set when a follow-up is queued behind a blocked run.
+        activityRunStatus != null
+    ) {
+        return SubagentUserWait(pendingRequestId, waitsForInput = request == "user_input")
+    }
+    if (backgroundWorkNeedsUserAction) {
+        return SubagentUserWait(backgroundWorkUserWaitId, waitsForInput = true)
+    }
+    return null
 }
 
 private class WaitingChild(val kind: String, val requestId: String?, val updatedAt: Long)
@@ -333,11 +358,12 @@ private fun waitingChildren(threads: List<ThreadSummary>): Map<String, WaitingCh
     threads.forEach { byId.putIfAbsent(it.id, it) }
     val newest = HashMap<String, WaitingChild>()
     for (child in threads) {
-        if (!child.subagentAwaitsUser()) continue
+        val wait = child.subagentUserWait() ?: continue
         val top = topLevelOf(child, byId) ?: continue
         val updated = epochMillis(child.updatedAt) ?: Long.MIN_VALUE
         val current = newest[top]
-        if (current == null || updated > current.updatedAt) newest[top] = WaitingChild(child.pendingRequestKind!!, child.pendingRequestId, updated)
+        val kind = if (wait.waitsForInput) "user_input" else "approval"
+        if (current == null || updated > current.updatedAt) newest[top] = WaitingChild(kind, wait.id, updated)
     }
     return newest
 }
@@ -348,13 +374,15 @@ private fun pendingRequests(threads: List<ThreadSummary>): Map<String, Set<Strin
     threads.forEach { byId.putIfAbsent(it.id, it) }
     val result = HashMap<String, MutableSet<String>>()
     for (row in threads) {
-        val requestId = row.pendingRequestId ?: continue
-        val top = when {
-            row.subagentAwaitsUser() -> topLevelOf(row, byId)
-            row.hasOwnRequest() -> row.id
-            else -> null
-        } ?: continue
-        result.getOrPut(top) { HashSet() } += requestId
+        val childWait = row.subagentUserWait()
+        if (childWait != null) {
+            val top = topLevelOf(row, byId) ?: continue
+            childWait.id?.let { result.getOrPut(top) { HashSet() } += it }
+            continue
+        }
+        if (!row.isListedLineage() || row.archivedAt != null || row.archived || row.deletedAt != null) continue
+        if (row.hasOwnRequest()) row.pendingRequestId?.let { result.getOrPut(row.id) { HashSet() } += it }
+        if (row.backgroundWorkNeedsUserAction) row.backgroundWorkUserWaitId?.let { result.getOrPut(row.id) { HashSet() } += it }
     }
     return result
 }
@@ -376,6 +404,7 @@ private fun awarenessOf(thread: ThreadSummary, childKind: String?): AwarenessPha
     val phase = when {
         thread.pendingRequestKind == "user_input" -> AwarenessPhase.WaitingForInput
         thread.pendingRequestKind != null && thread.pendingRequestKind != "auth_refresh" -> AwarenessPhase.WaitingForApproval
+        thread.backgroundWorkNeedsUserAction -> AwarenessPhase.WaitingForInput
         childKind != null -> if (childKind == "user_input") AwarenessPhase.WaitingForInput else AwarenessPhase.WaitingForApproval
         else -> when (runStatus) {
             "preparing", "starting" -> AwarenessPhase.Starting

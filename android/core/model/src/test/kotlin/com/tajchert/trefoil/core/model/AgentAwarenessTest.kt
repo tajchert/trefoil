@@ -480,4 +480,127 @@ class AgentAwarenessTest {
         // A thread with no earlier observation is not eligible either.
         assertEquals(emptyList<Any>(), run(t0 to listOf(failed)).flatMap { it.kinds() })
     }
+
+    @Test fun backgroundWorkNeedsUserActionShowsInputAndFollowsPrecedence() {
+        val parent = thread("parent", status = "completed").copy(completionHeldBackgroundWork = true)
+        assertEquals(Running, phase(parent))
+        val waiting = parent.copy(backgroundWorkNeedsUserAction = true, backgroundWorkUserWaitId = "background:login")
+        assertEquals(WaitingForInput, phase(waiting))
+        // Own approval outranks background work; background work outranks a child's approval.
+        assertEquals(WaitingForApproval, phase(waiting.copy(pendingRequestKind = "approval")))
+        assertEquals(WaitingForInput, phase(waiting, listOf(child("c", "parent"))))
+    }
+
+    @Test fun subagentAndSideChatBackgroundWaitsSkipLiveRunGateAndIgnoreSideChatCards() {
+        val parent = thread("parent", status = "completed").copy(completionHeldBackgroundWork = true)
+        val finishedSubagent = ThreadSummary(
+            "child", "p", "child", status = "completed", activityRunStatus = null,
+            parentThreadId = "parent", relationshipToParent = "subagent", creationSource = "mcp",
+            backgroundWorkNeedsUserAction = true, backgroundWorkUserWaitId = "background:login",
+        )
+        assertEquals(WaitingForInput, phase(parent, listOf(finishedSubagent)))
+        // Provider-native subagents ask on their parent directly and remain skipped.
+        assertEquals(Running, phase(parent, listOf(finishedSubagent.copy(creationSource = "provider"))))
+        // Side-chat background waits reach their parent even without a live run, but side-chat cards do not.
+        val sideChat = ThreadSummary(
+            "side", "p", "side", status = "completed", activityRunStatus = null,
+            parentThreadId = "parent", relationshipToParent = "fork", sideChat = true, creationSource = "web",
+        )
+        assertEquals(
+            WaitingForInput,
+            phase(parent, listOf(sideChat.copy(backgroundWorkNeedsUserAction = true, backgroundWorkUserWaitId = "background:login"))),
+        )
+        assertEquals(
+            Running,
+            phase(parent, listOf(sideChat.copy(activityRunStatus = "running", pendingRequestKind = "command", pendingRequestId = "side-card"))),
+        )
+    }
+
+    @Test fun backgroundWaitAlertsOnceAcrossRosterChurnAndReAlertsOnRemark() {
+        val parent = thread("parent", status = "completed").copy(completionHeldBackgroundWork = true)
+        val finishedChild = ThreadSummary(
+            "c", "p", "child", status = "completed", activityRunStatus = null,
+            parentThreadId = "parent", relationshipToParent = "subagent", creationSource = "mcp",
+            updatedAt = "2026-09-04T12:00:00.000Z",
+        )
+        val firstWait = finishedChild.copy(backgroundWorkNeedsUserAction = true, backgroundWorkUserWaitId = "background:login")
+        // Roster churn on the same wait (same wait id, newer updatedAt) does not alert again.
+        val churn = firstWait.copy(updatedAt = "2026-09-04T12:01:00.000Z")
+        // A newer mark produces a new wait id and alerts again.
+        val reMarked = firstWait.copy(
+            backgroundWorkUserActionAt = "2026-09-04T12:00:20.000Z",
+            backgroundWorkUserWaitId = "background:dev@2026-09-04T12:00:20.000Z",
+            updatedAt = "2026-09-04T12:02:00.000Z",
+        )
+        val steps = run(
+            0L to listOf(parent, finishedChild),
+            1L to listOf(parent, firstWait),
+            2L to listOf(parent, churn),
+            3L to listOf(parent, reMarked),
+            4L to listOf(parent, finishedChild),
+        )
+        assertEquals(listOf("parent" to Input), steps[1].kinds())
+        assertEquals(emptyList<Any>(), steps[2].kinds()); assertEquals(emptySet<String>(), steps[2].clear)
+        assertEquals(listOf("parent" to Input), steps[3].kinds()); assertEquals(setOf("parent"), steps[3].clear)
+        assertEquals(emptyList<Any>(), steps[4].kinds()); assertEquals(setOf("parent"), steps[4].clear)
+    }
+
+    @Test fun topLevelBackgroundWaitRemarkAlertsAgainAndOlderChildWaitDoesNotRealert() {
+        val working = thread("a", status = "completed").copy(completionHeldBackgroundWork = true)
+        val first = working.copy(
+            backgroundWorkNeedsUserAction = true,
+            backgroundWorkUserActionAt = "2026-09-04T12:00:10.000Z",
+            backgroundWorkUserWaitId = "background:login@2026-09-04T12:00:10.000Z",
+        )
+        val second = first.copy(
+            backgroundWorkUserActionAt = "2026-09-04T12:00:20.000Z",
+            backgroundWorkUserWaitId = "background:login@2026-09-04T12:00:20.000Z",
+        )
+        val steps = run(
+            0L to listOf(working),
+            1L to listOf(first),
+            2L to listOf(first),
+            3L to listOf(second),
+            4L to listOf(working),
+        )
+        assertEquals(listOf("a" to Input), steps[1].kinds())
+        assertEquals(emptyList<Any>(), steps[2].kinds())
+        assertEquals(listOf("a" to Input), steps[3].kinds()); assertEquals(setOf("a"), steps[3].clear)
+        assertEquals(setOf("a"), steps[4].clear)
+
+        // Older subagent background wait does not re-alert after a newer child input request is answered.
+        val parent = thread("p", "running")
+        val olderBg = child("ca", "p", kind = null, updatedAt = "2026-11-24T10:00:00Z").copy(
+            activityRunStatus = null,
+            backgroundWorkNeedsUserAction = true,
+            backgroundWorkUserWaitId = "background:login@2026-11-24T10:00:00Z",
+        )
+        val newerInput = child("cb", "p", kind = "user_input", updatedAt = "2026-11-24T10:00:05Z")
+            .copy(pendingRequestId = "Q", pendingRequestUserOnly = true)
+        val childSteps = run(
+            0L to listOf(parent),
+            1L to listOf(parent, olderBg),
+            2L to listOf(parent, olderBg, newerInput),
+            3L to listOf(parent, olderBg),
+        )
+        assertEquals(listOf("p" to Input), childSteps[1].kinds())
+        assertEquals(listOf("p" to Input), childSteps[2].kinds())
+        assertEquals(emptyList<Any>(), childSteps[3].kinds()); assertEquals(emptySet<String>(), childSteps[3].clear)
+    }
+
+    @Test fun backgroundWaitUserWaitIdHelperSelectsNewestAndBreaksTiesByTaskId() {
+        val undated = PendingBackgroundTask("alpha", "command", awaited = true, needsUserAction = true)
+        val older = PendingBackgroundTask("dev", "command", awaited = true, needsUserAction = true, needsUserActionAt = "2026-09-04T12:00:10.000Z")
+        val newer = PendingBackgroundTask("build", "command", awaited = true, needsUserAction = true, needsUserActionAt = "2026-09-04T12:00:20.000Z")
+        val tie = PendingBackgroundTask("zeta", "command", awaited = true, needsUserAction = true, needsUserActionAt = "2026-09-04T12:00:20.000Z")
+        val ignored = PendingBackgroundTask("zzz", "command", awaited = true, needsUserAction = false, needsUserActionAt = "2026-09-04T12:05:00.000Z")
+
+        assertEquals("background:alpha", backgroundWorkUserWaitId(listOf(undated)))
+        assertEquals("background:dev@2026-09-04T12:00:10.000Z", backgroundWorkUserWaitId(listOf(undated, older)))
+        assertEquals("background:build@2026-09-04T12:00:20.000Z", backgroundWorkUserWaitId(listOf(older, newer, ignored)))
+        assertEquals("background:zeta@2026-09-04T12:00:20.000Z", backgroundWorkUserWaitId(listOf(newer, tie)))
+        assertEquals("2026-09-04T12:00:20.000Z", backgroundWorkUserActionAt(listOf(undated, older, newer, ignored)))
+        assertNull(backgroundWorkUserActionAt(listOf(undated, ignored)))
+        assertNull(backgroundWorkUserWaitId(listOf(ignored)))
+    }
 }

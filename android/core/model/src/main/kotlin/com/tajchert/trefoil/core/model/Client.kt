@@ -77,6 +77,12 @@ data class ThreadSummary(
     val linkOrigin: ThreadLinkOrigin? = null,
     /** T3 `delegatedFrom`: a linked environment's thread delegated this one, so its outcome reaches the user through that parent. */
     val delegatedFrom: ThreadDelegatedFrom? = null,
+    /** T3 `pendingBackgroundTasks[]` has an entry with `needsUserAction: true`. */
+    val backgroundWorkNeedsUserAction: Boolean = false,
+    /** Newest `needsUserActionAt` among `pendingBackgroundTasks[]` entries with `needsUserAction: true`. */
+    val backgroundWorkUserActionAt: String? = null,
+    /** T3 `subagentUserWait` id for the winning `needsUserAction` background task (`background:<taskId>[@<at>]`). */
+    val backgroundWorkUserWaitId: String? = null,
     /** Derived from child shells for presentation; never supplied by a shell row, so never cached. */
     @Transient val pendingChildRequestKind: String? = null,
 )

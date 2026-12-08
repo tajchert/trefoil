@@ -283,4 +283,62 @@ class ThreadPresentationTest {
         assertEquals("Back to threads, 1 thread needs you", backDescription(1))
         assertEquals("Back to threads, 3 threads need you", backDescription(3))
     }
+
+    @Test fun backgroundWorkNeedsUserActionShowsInputNotWorkingAndWakesSnoozeOnlyOnFreshMark() {
+        val plain = ThreadSummary("t", "p", "Login", "completed", completionHeldBackgroundWork = true)
+        assertTrue(threadIsWorking(plain))
+        assertEquals(ThreadIndicator("Waiting", "waiting"), threadIndicator(plain))
+        assertEquals("Working", threadShelves(listOf(plain)).single().title)
+        assertEquals(1, machineWorkingCount(listOf(plain.copy(status = "running", completionHeldBackgroundWork = false))))
+
+        val waiting = plain.copy(backgroundWorkNeedsUserAction = true)
+        assertFalse(threadIsWorking(waiting))
+        assertEquals(ThreadIndicator("Needs input", "input"), threadIndicator(waiting))
+        assertEquals(ThreadIndicator("Needs input", "input"), threadIndicator(waiting, ConnectionStatus.Disconnected))
+        assertEquals(RowMark.None, threadRowMark(waiting))
+        assertEquals("Threads", threadShelves(listOf(waiting)).single().title)
+        assertEquals("Needs you", threadSections(threadShelves(listOf(waiting))).single().title)
+        assertEquals(0, machineWorkingCount(listOf(waiting.copy(status = "running", completionHeldBackgroundWork = false))))
+
+        val now = java.time.Instant.parse("2026-12-07T12:00:00.000Z").toEpochMilli()
+        val snoozed = ThreadSummary(
+            "s", "p", "Snoozed wait", "completed",
+            latestRunId = "build-run", latestRunCompletedAt = "2026-12-07T11:30:00.000Z",
+            snoozedAt = "2026-12-07T11:00:00.000Z", snoozedUntil = "2026-12-07T13:00:00.000Z",
+            completionHeldBackgroundWork = true, backgroundWorkNeedsUserAction = true,
+            backgroundWorkUserActionAt = "2026-12-07T10:00:00.000Z",
+        )
+        assertEquals("Snoozed", threadShelves(listOf(snoozed), now).single().title)
+        assertEquals("Threads", threadShelves(listOf(snoozed.copy(backgroundWorkUserActionAt = "2026-12-07T11:45:00.000Z")), now).single().title)
+        // Fresh mark wakes even behind an older open question; undated mark wakes too.
+        assertEquals(
+            "Threads",
+            threadShelves(listOf(snoozed.copy(pendingRequestKind = "user_input", pendingRequestCreatedAt = "2026-12-07T10:00:00.000Z", backgroundWorkUserActionAt = "2026-12-07T11:45:00.000Z")), now).single().title,
+        )
+        assertEquals("Threads", threadShelves(listOf(snoozed.copy(backgroundWorkUserActionAt = null)), now).single().title)
+    }
+
+    @Test fun hiddenFinishedSubagentAndSideChatBackgroundWaitsPutParentInInput() {
+        val parent = ThreadSummary("parent", "p", "Parent", "completed", completionHeldBackgroundWork = true)
+        val child = ThreadSummary(
+            "deploy", "p", "Deploy", "completed", activityRunStatus = null, activityRunStatusPresent = true,
+            parentThreadId = "parent", relationshipToParent = "subagent", creationSource = "mcp",
+            backgroundWorkNeedsUserAction = true,
+        )
+        val listedWithSubagent = threadListRows(listOf(parent, child))
+        assertEquals(listOf("parent"), listedWithSubagent.map { it.id })
+        assertEquals("user_input", listedWithSubagent.single().pendingChildRequestKind)
+        assertEquals(ThreadIndicator("Needs input", "input"), threadIndicator(listedWithSubagent.single()))
+        assertFalse(threadIsWorking(listedWithSubagent.single()))
+        assertEquals("Needs you", threadSections(threadShelves(listOf(parent, child))).single().title)
+
+        // Clearing the child's wait puts the parent back in Working.
+        val cleared = threadShelves(listOf(parent, child.copy(backgroundWorkNeedsUserAction = false)))
+        assertEquals("Working", threadSections(cleared).single().title)
+
+        // Provider-native subagents do not roll up; side chats do.
+        assertEquals("Working", threadSections(threadShelves(listOf(parent, child.copy(creationSource = "provider")))).single().title)
+        val sideChat = child.copy(relationshipToParent = "fork", sideChat = true, creationSource = "web")
+        assertEquals("Needs you", threadSections(threadShelves(listOf(parent, sideChat))).single().title)
+    }
 }

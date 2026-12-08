@@ -136,4 +136,20 @@ class BackgroundWorkProjectionTest {
             "turnItems":[{"id":"i1","type":"subagent","status":"running","runId":null,"nativeItemRef":{"nativeId":""}}]}"""))
         assertEquals(listOf("turn-item:delegated-task:a", "dev", "odd", "stale", "i1"), work.map { it.taskId })
     }
+
+    @Test fun pendingBackgroundTasksParseOptionalNeedsUserActionFields() {
+        val tasks = ""","providerThreads":[{"id":"pt","pendingBackgroundTasks":[
+            {"taskId":"login","kind":"command","awaited":true,"needsUserAction":true,"needsUserActionAt":"2026-12-07T12:00:00.000Z"},
+            {"taskId":"undated","kind":"command","awaited":true,"needsUserAction":true},
+            {"taskId":"quoted","kind":"command","needsUserAction":"true","needsUserActionAt":"2026-12-07T12:05:00.000Z"},
+            {"taskId":"plain","kind":"command"}
+        ]}]"""
+        val work = pendingBackgroundWork(projection("""{"id":"r1","ordinal":1,"status":"completed"}""", tasks))
+        assertEquals(listOf(
+            PendingBackgroundTask("login", "command", awaited = true, needsUserAction = true, needsUserActionAt = "2026-12-07T12:00:00.000Z"),
+            PendingBackgroundTask("undated", "command", awaited = true, needsUserAction = true, needsUserActionAt = null),
+            PendingBackgroundTask("quoted", "command", needsUserAction = false, needsUserActionAt = null),
+            PendingBackgroundTask("plain", "command"),
+        ), work)
+    }
 }

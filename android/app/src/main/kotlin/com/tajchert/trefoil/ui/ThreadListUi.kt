@@ -64,7 +64,7 @@ internal fun threadIndicator(thread: ThreadSummary, connection: ConnectionStatus
     val offline = threadConnectionIndicator(thread, connection)
     return when {
         requests.any { it.contains("approval") } || status.contains("approval") -> ThreadIndicator("Needs approval", "attention")
-        requests.any { it.contains("input") } || status in setOf("waiting_for_input", "awaiting_input") -> ThreadIndicator("Needs input", "input")
+        requests.any { it.contains("input") } || thread.backgroundWorkNeedsUserAction || status in setOf("waiting_for_input", "awaiting_input") -> ThreadIndicator("Needs input", "input")
         requests.isNotEmpty() -> ThreadIndicator("Needs attention", "attention")
         offline != null -> offline
         thread.blockedOnThreadWait == true -> ThreadIndicator("Waiting", "waiting")
@@ -91,14 +91,26 @@ internal fun threadListRows(threads: List<ThreadSummary>, environmentId: String?
     val requests = mutableMapOf<String, String>()
     fun flag(id: String, kind: String) { if (requests[id] != "approval") requests[id] = kind }
     active.forEach { child ->
-        val kind = child.pendingRequestKind?.takeIf { it != "auth_refresh" } ?: return@forEach
         val parentId = child.parentThreadId ?: return@forEach
-        val request = if (kind == "user_input") "user_input" else "approval"
-        if (child.sideChat) { flag(parentId, request); return@forEach }
-        if (child.relationshipToParent != "subagent" || child.creationSource == "provider" || request == "user_input") return@forEach
+        val ownRequest = child.pendingRequestKind?.takeIf { it != "auth_refresh" }?.let {
+            if (it == "user_input") "user_input" else "approval"
+        }
+        if (child.sideChat) {
+            val request = ownRequest ?: if (child.backgroundWorkNeedsUserAction) "user_input" else null
+            if (request != null) flag(parentId, request)
+            return@forEach
+        }
+        if (child.relationshipToParent != "subagent" || child.isProviderNativeSubagentThread()) return@forEach
         val live = if (child.activityRunStatusPresent) child.activityRunStatus != null
             else child.status in setOf("preparing", "starting", "running", "waiting")
-        if (!live) return@forEach
+        val liveRequest = if (live) ownRequest else null
+        val request = liveRequest ?: if (child.backgroundWorkNeedsUserAction) "user_input" else null
+        val rollsUp = when (request) {
+            "approval" -> true
+            "user_input" -> (liveRequest == null && child.backgroundWorkNeedsUserAction) || child.pendingRequestUserOnly
+            else -> false
+        }
+        if (request == null || !rollsUp) return@forEach
         var parent: String? = parentId
         val seen = mutableSetOf(child.id)
         while (parent != null && seen.add(parent)) {
@@ -115,12 +127,24 @@ internal fun threadListRows(threads: List<ThreadSummary>, environmentId: String?
 }
 
 private fun parsedTimestamp(value: String?): Long? = runCatching { Instant.parse(value).toEpochMilli() }.getOrNull()
+private fun newestPendingUserInputAt(thread: ThreadSummary): Long? {
+    var newest: Long? = null
+    if (thread.pendingRequestKind == "user_input") {
+        newest = parsedTimestamp(thread.pendingRequestCreatedAt) ?: return null
+    }
+    if (thread.backgroundWorkNeedsUserAction && thread.backgroundWorkUserActionAt != null) {
+        val marked = parsedTimestamp(thread.backgroundWorkUserActionAt) ?: return null
+        if (newest == null || marked > newest) newest = marked
+    }
+    return newest
+}
+
 private fun threadIsSnoozed(thread: ThreadSummary, now: Long): Boolean {
     if ((parsedTimestamp(thread.snoozedUntil) ?: return false) <= now) return false
     val request = thread.pendingRequestKind
     if (request != null && request != "user_input") return false
-    if (request == "user_input") {
-        val question = parsedTimestamp(thread.pendingRequestCreatedAt)
+    if (request == "user_input" || thread.backgroundWorkNeedsUserAction) {
+        val question = newestPendingUserInputAt(thread)
         val snoozed = parsedTimestamp(thread.snoozedAt)
         if (question == null || snoozed == null || question > snoozed) return false
     }
@@ -135,7 +159,7 @@ private fun threadIsSnoozed(thread: ThreadSummary, now: Long): Boolean {
 }
 
 internal fun threadIsWorking(thread: ThreadSummary): Boolean {
-    if (thread.pendingRequestKind != null && thread.pendingRequestKind != "auth_refresh" || thread.pendingChildRequestKind != null) return false
+    if (thread.pendingRequestKind != null && thread.pendingRequestKind != "auth_refresh" || thread.backgroundWorkNeedsUserAction || thread.pendingChildRequestKind != null) return false
     val status = if (thread.completionHeldBackgroundWork && thread.status != "failed") "idle" else thread.activityRunStatus ?: thread.status
     val active = status in setOf("preparing", "queued", "starting", "running", "waiting", "working", "streaming")
     val idle = status == "idle" && (thread.latestRunId != null || thread.activeProviderThreadId != null || thread.completionHeldBackgroundWork)

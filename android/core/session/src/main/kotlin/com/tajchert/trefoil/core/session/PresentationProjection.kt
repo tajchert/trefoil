@@ -102,67 +102,87 @@ internal fun subagents(projection: JsonObject): List<Subagent> = projection.obje
     )
 }
 
-internal fun threadSummary(value: JsonObject, archived: Boolean = false) = ThreadSummary(
-    id = value.string("id"), projectId = value.string("projectId"), title = value.string("title"),
-    status = value.optionalText("status") ?: value.obj("runSummary").optionalText("status") ?: "idle",
-    createdAt = value.optionalText("createdAt"), updatedAt = value.optionalText("updatedAt"),
-    latestUserMessageAt = value.optionalText("latestUserMessageAt"),
-    latestUserAuthoredMessageAt = value.optionalText("latestUserAuthoredMessageAt"),
-    archivedAt = value.optionalText("archivedAt"), archived = archived || value.optionalText("archivedAt") != null,
-    pinnedAt = value.optionalText("pinnedAt"), settledAt = value.optionalText("settledAt"),
-    settledOverride = value.optionalText("settledOverride"), activeOrderKey = value.optionalText("activeOrderKey"),
-    pinOrderKey = value.optionalText("pinOrderKey"),
-    pendingRequestKind = value.obj("pendingRuntimeRequest").optionalText("kind"),
-    latestMessage = value.obj("latestVisibleMessage").string("text"),
-    branch = value.optionalText("branch"), model = value.obj("modelSelection").optionalText("model"),
-    blockedOnThreadWait = (value["blockedOnThreadWait"] as? JsonPrimitive)?.booleanOrNull,
-    activityRunStatus = value.optionalText("activityRunStatus"),
-    snoozedUntil = value.optionalText("snoozedUntil"), unsettledAt = value.optionalText("unsettledAt"),
-    latestRunRequestedAt = value.optionalText("latestRunRequestedAt"),
-    latestRunCompletedAt = if ("latestRunCompletedAt" in value) value.optionalText("latestRunCompletedAt")
-        else value.optionalText("updatedAt")?.takeIf {
-            value.optionalText("latestRunId") != null &&
-                value.string("status") in setOf("idle", "completed", "interrupted", "failed", "cancelled", "rolled_back")
-        },
-    latestRunStartedAt = value.optionalText("latestRunStartedAt"),
-    activityRunStartedAt = value.optionalText("activityRunStartedAt"),
-    activityRunStartedAtPresent = "activityRunStartedAt" in value,
-    latestRunId = value.optionalText("latestRunId"), activeRunId = value.optionalText("activeRunId"),
-    providerInstanceId = value.optionalText("providerInstanceId"),
-    modelInstanceId = value.obj("modelSelection").optionalText("instanceId") ?: value.obj("modelSelection").optionalText("provider"),
-    providerInstanceHistory = (value["providerInstanceHistory"] as? JsonArray).orEmpty()
-        .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) },
-    parentThreadId = value.obj("lineage").optionalText("parentThreadId"),
-    relationshipToParent = value.obj("lineage").optionalText("relationshipToParent"),
-    sideChat = (value.obj("lineage")["sideChat"] as? JsonPrimitive)?.booleanOrNull == true,
-    creationSource = value.optionalText("creationSource"), deletedAt = value.optionalText("deletedAt"),
-    activeProviderThreadId = value.optionalText("activeProviderThreadId"),
-    activityRunStatusPresent = "activityRunStatus" in value,
-    snoozedAt = value.optionalText("snoozedAt"),
-    pendingRequestId = value.obj("pendingRuntimeRequest").optionalText("id"),
-    pendingRequestCreatedAt = value.obj("pendingRuntimeRequest").optionalText("createdAt"),
-    pendingRequestBlocking = (value.obj("pendingRuntimeRequest")["blocking"] as? JsonPrimitive)?.booleanOrNull,
-    pendingGuestMessageCount = (value["pendingGuestMessageCount"] as? JsonPrimitive)?.intOrNull ?: 0,
-    interactionMode = value.optionalText("interactionMode"),
-    hasActionableProposedPlan = (value["hasActionableProposedPlan"] as? JsonPrimitive)?.booleanOrNull == true,
-    latestUserAuthoredMessageAtPresent = "latestUserAuthoredMessageAt" in value,
-    completionHeldBackgroundWork = pendingBackgroundWorkHoldsCompletion(value.objects("pendingBackgroundTasks")),
-    latestRunStopRequested = value.literalTrue("latestRunStopRequested"),
-    handoff = threadHandoff(value["handoff"]),
-    latestRunBackgroundWake = value.literalTrue("latestRunBackgroundWake"),
-    pendingRequestUserOnly = value.obj("pendingRuntimeRequest").literalTrue("userOnly"),
-    workflowStep = value.obj("lineage").literalTrue("workflowStep"),
-    monitorHoldsWakeCompletion = value.literalTrue("latestRunBackgroundWake") &&
-        value.objects("pendingBackgroundTasks").any { pendingMonitorHoldsWake(it) },    issues = threadIssueLinks(value["issues"]),
-    worktreePath = value.optionalText("worktreePath")?.takeIf(String::isNotBlank),
-    lastError = (value["lastError"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        ?: (value.obj("runtime")["lastError"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
-    linkOrigin = threadLinkOrigin(value["linkOrigin"]),
-    delegatedFrom = threadDelegatedFrom(value["delegatedFrom"]),
-)
+internal fun threadSummary(value: JsonObject, archived: Boolean = false): ThreadSummary {
+    val backgroundTasks = value.objects("pendingBackgroundTasks")
+    val userActionTasks = pendingBackgroundUserActionTasks(backgroundTasks)
+    return ThreadSummary(
+        id = value.string("id"), projectId = value.string("projectId"), title = value.string("title"),
+        status = value.optionalText("status") ?: value.obj("runSummary").optionalText("status") ?: "idle",
+        createdAt = value.optionalText("createdAt"), updatedAt = value.optionalText("updatedAt"),
+        latestUserMessageAt = value.optionalText("latestUserMessageAt"),
+        latestUserAuthoredMessageAt = value.optionalText("latestUserAuthoredMessageAt"),
+        archivedAt = value.optionalText("archivedAt"), archived = archived || value.optionalText("archivedAt") != null,
+        pinnedAt = value.optionalText("pinnedAt"), settledAt = value.optionalText("settledAt"),
+        settledOverride = value.optionalText("settledOverride"), activeOrderKey = value.optionalText("activeOrderKey"),
+        pinOrderKey = value.optionalText("pinOrderKey"),
+        pendingRequestKind = value.obj("pendingRuntimeRequest").optionalText("kind"),
+        latestMessage = value.obj("latestVisibleMessage").string("text"),
+        branch = value.optionalText("branch"), model = value.obj("modelSelection").optionalText("model"),
+        blockedOnThreadWait = (value["blockedOnThreadWait"] as? JsonPrimitive)?.booleanOrNull,
+        activityRunStatus = value.optionalText("activityRunStatus"),
+        snoozedUntil = value.optionalText("snoozedUntil"), unsettledAt = value.optionalText("unsettledAt"),
+        latestRunRequestedAt = value.optionalText("latestRunRequestedAt"),
+        latestRunCompletedAt = if ("latestRunCompletedAt" in value) value.optionalText("latestRunCompletedAt")
+            else value.optionalText("updatedAt")?.takeIf {
+                value.optionalText("latestRunId") != null &&
+                    value.string("status") in setOf("idle", "completed", "interrupted", "failed", "cancelled", "rolled_back")
+            },
+        latestRunStartedAt = value.optionalText("latestRunStartedAt"),
+        activityRunStartedAt = value.optionalText("activityRunStartedAt"),
+        activityRunStartedAtPresent = "activityRunStartedAt" in value,
+        latestRunId = value.optionalText("latestRunId"), activeRunId = value.optionalText("activeRunId"),
+        providerInstanceId = value.optionalText("providerInstanceId"),
+        modelInstanceId = value.obj("modelSelection").optionalText("instanceId") ?: value.obj("modelSelection").optionalText("provider"),
+        providerInstanceHistory = (value["providerInstanceHistory"] as? JsonArray).orEmpty()
+            .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) },
+        parentThreadId = value.obj("lineage").optionalText("parentThreadId"),
+        relationshipToParent = value.obj("lineage").optionalText("relationshipToParent"),
+        sideChat = (value.obj("lineage")["sideChat"] as? JsonPrimitive)?.booleanOrNull == true,
+        creationSource = value.optionalText("creationSource"), deletedAt = value.optionalText("deletedAt"),
+        activeProviderThreadId = value.optionalText("activeProviderThreadId"),
+        activityRunStatusPresent = "activityRunStatus" in value,
+        snoozedAt = value.optionalText("snoozedAt"),
+        pendingRequestId = value.obj("pendingRuntimeRequest").optionalText("id"),
+        pendingRequestCreatedAt = value.obj("pendingRuntimeRequest").optionalText("createdAt"),
+        pendingRequestBlocking = (value.obj("pendingRuntimeRequest")["blocking"] as? JsonPrimitive)?.booleanOrNull,
+        pendingGuestMessageCount = (value["pendingGuestMessageCount"] as? JsonPrimitive)?.intOrNull ?: 0,
+        interactionMode = value.optionalText("interactionMode"),
+        hasActionableProposedPlan = (value["hasActionableProposedPlan"] as? JsonPrimitive)?.booleanOrNull == true,
+        latestUserAuthoredMessageAtPresent = "latestUserAuthoredMessageAt" in value,
+        completionHeldBackgroundWork = pendingBackgroundWorkHoldsCompletion(backgroundTasks),
+        latestRunStopRequested = value.jsonLiteralTrue("latestRunStopRequested"),
+        handoff = threadHandoff(value["handoff"]),
+        latestRunBackgroundWake = value.jsonLiteralTrue("latestRunBackgroundWake"),
+        pendingRequestUserOnly = value.obj("pendingRuntimeRequest").jsonLiteralTrue("userOnly"),
+        workflowStep = value.obj("lineage").jsonLiteralTrue("workflowStep"),
+        monitorHoldsWakeCompletion = value.jsonLiteralTrue("latestRunBackgroundWake") &&
+            backgroundTasks.any { pendingMonitorHoldsWake(it) },
+        issues = threadIssueLinks(value["issues"]),
+        worktreePath = value.optionalText("worktreePath")?.takeIf(String::isNotBlank),
+        lastError = (value["lastError"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?: (value.obj("runtime")["lastError"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+        linkOrigin = threadLinkOrigin(value["linkOrigin"]),
+        delegatedFrom = threadDelegatedFrom(value["delegatedFrom"]),
+        backgroundWorkNeedsUserAction = userActionTasks.isNotEmpty(),
+        backgroundWorkUserActionAt = backgroundWorkUserActionAt(userActionTasks),
+        backgroundWorkUserWaitId = backgroundWorkUserWaitId(userActionTasks),
+    )
+}
 
 /** Only a JSON `true` literal; a quoted "true" or any other type reads as absent. */
-private fun JsonObject.literalTrue(key: String): Boolean = (get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true
+internal fun JsonObject.jsonLiteralTrue(key: String): Boolean = (get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true
+
+internal fun JsonObject.trimmedString(key: String): String? =
+    (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
+
+private fun pendingBackgroundUserActionTasks(tasks: List<JsonObject>): List<PendingBackgroundTask> = tasks.mapNotNull { task ->
+    if (!task.jsonLiteralTrue("needsUserAction")) return@mapNotNull null
+    PendingBackgroundTask(
+        taskId = task.trimmedString("taskId").orEmpty(),
+        needsUserAction = true,
+        needsUserActionAt = task.trimmedString("needsUserActionAt"),
+    )
+}
 
 /**
  * T3 `monitorHoldsWakeCompletion` task test: a monitor that is not a pull request watch (those wake only on news).
@@ -204,7 +224,7 @@ private fun JsonObject.detailsLoaded() = (this["_trefoilDetailsLoaded"] as? Json
  * summary whose command is shortened (`Command "…" finished`). A body already read with `orchestration.getTurnItem` is final.
  */
 internal fun notificationDetailTruncated(item: JsonObject): Boolean = item.string("type") == "notification" && !item.detailsLoaded() &&
-    (item.literalTrue("detailTruncated") ||
+    (item.jsonLiteralTrue("detailTruncated") ||
         (item.optionalText("detail") == null && item.optionalText("runId") != null && truncatedCommandNotificationPrefix(item) != null))
 
 /** T3 shared `truncatedCommandNotificationPrefix`: the shortened command of a single-command background notification. */

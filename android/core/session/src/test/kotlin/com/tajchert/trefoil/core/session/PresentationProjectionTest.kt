@@ -445,4 +445,32 @@ class PresentationProjectionTest {
         assertTrue(subagents(fixture("""{}""")).isEmpty())
         assertTrue(subagents(fixture("""{"subagents":null}""")).isEmpty())
     }
+
+    @Test fun pendingBackgroundUserActionFieldsParseWithNewestTimestampAndTieBreaking() {
+        val absent = threadSummary(fixture("""{"pendingBackgroundTasks":[{"taskId":"dev","kind":"command","awaited":true}]}"""))
+        assertFalse(absent.backgroundWorkNeedsUserAction)
+        assertNull(absent.backgroundWorkUserActionAt)
+        assertNull(absent.backgroundWorkUserWaitId)
+
+        val undated = threadSummary(fixture("""{"pendingBackgroundTasks":[{"taskId":"login","kind":"command","awaited":true,"needsUserAction":true}]}"""))
+        assertTrue(undated.backgroundWorkNeedsUserAction)
+        assertNull(undated.backgroundWorkUserActionAt)
+        assertEquals("background:login", undated.backgroundWorkUserWaitId)
+
+        val multi = threadSummary(fixture("""{"pendingBackgroundTasks":[
+            {"taskId":"login","kind":"command","awaited":true,"needsUserAction":true,"needsUserActionAt":"2026-12-07T12:00:10.000Z"},
+            {"taskId":"dev","kind":"command","awaited":true,"needsUserAction":true,"needsUserActionAt":"2026-12-07T12:00:20.000Z"},
+            {"taskId":"ignored","kind":"command","needsUserAction":"true","needsUserActionAt":"2026-12-07T12:05:00.000Z"},
+            {"taskId":"other","kind":"command","needsUserActionAt":"2026-12-07T12:09:00.000Z"}
+        ]}"""))
+        assertTrue(multi.backgroundWorkNeedsUserAction)
+        assertEquals("2026-12-07T12:00:20.000Z", multi.backgroundWorkUserActionAt)
+        assertEquals("background:dev@2026-12-07T12:00:20.000Z", multi.backgroundWorkUserWaitId)
+
+        val tied = threadSummary(fixture("""{"pendingBackgroundTasks":[
+            {"taskId":"alpha","kind":"command","needsUserAction":true,"needsUserActionAt":"2026-12-07T12:00:20.000Z"},
+            {"taskId":"zeta","kind":"command","needsUserAction":true,"needsUserActionAt":"2026-12-07T12:00:20.000Z"}
+        ]}"""))
+        assertEquals("background:zeta@2026-12-07T12:00:20.000Z", tied.backgroundWorkUserWaitId)
+    }
 }
