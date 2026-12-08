@@ -40,10 +40,12 @@ data class ComposerTrigger(val kind: ComposerTriggerKind, val query: String, val
  * The `/` or `$` trigger ending at [cursor] (a collapsed selection), or null. The token runs from the last whitespace
  * before the caret to the caret. `/` triggers anywhere unless its whole word holds another `/` or `\` (a path); `$` or
  * any other currency symbol triggers unless the rest reads as an amount (`$5`, `€9.99`, `$10k.`). Nothing triggers in
- * Markdown inline code or a fenced block (including one still being typed).
+ * Markdown inline code or a fenced block (including one still being typed). The sigil is read as a code point, so a
+ * supplementary currency symbol triggers too; a caret between the halves of a surrogate pair triggers nothing.
  */
 fun detectComposerTrigger(text: String, cursor: Int): ComposerTrigger? {
     val caret = cursor.coerceIn(0, text.length)
+    if (caret in 1 until text.length && text[caret - 1].isHighSurrogate() && text[caret].isLowSurrogate()) return null
     var index = caret - 1
     while (index >= 0 && !text[index].isWhitespace()) index--
     val tokenStart = index + 1
@@ -52,8 +54,8 @@ fun detectComposerTrigger(text: String, cursor: Int): ComposerTrigger? {
         token.startsWith("/") ->
             if (isPathWord(text, tokenStart, caret)) null
             else ComposerTrigger(ComposerTriggerKind.Slash, token.substring(1), tokenStart, caret)
-        token.isNotEmpty() && Character.getType(token[0]) == Character.CURRENCY_SYMBOL.toInt() -> {
-            val query = token.substring(1)
+        token.isNotEmpty() && isCurrencySymbol(token.codePointAt(0)) -> {
+            val query = token.substring(Character.charCount(token.codePointAt(0)))
             if (isCurrencyAmountQuery(query)) null else ComposerTrigger(ComposerTriggerKind.Skill, query, tokenStart, caret)
         }
         else -> null
@@ -67,6 +69,8 @@ private fun isPathWord(text: String, wordStart: Int, cursor: Int): Boolean {
     while (wordEnd < text.length && !text[wordEnd].isWhitespace()) wordEnd++
     return text.substring(wordStart + 1, wordEnd).any { it == '/' || it == '\\' }
 }
+
+private fun isCurrencySymbol(codePoint: Int) = Character.getType(codePoint) == Character.CURRENCY_SYMBOL.toInt()
 
 private val CURRENCY_AMOUNT = Regex("""^\.?[0-9][0-9,._]*(?:[kKmMbBtT]|[eE][0-9]+)?[.,;:!?)]*$""")
 
@@ -187,14 +191,23 @@ fun ProviderSkill.sourceKind(): SkillSourceKind {
 /**
  * [atMessageStart]: the trigger starts the message (offset 0, no quote or thread-reference chips). [hasConversation]:
  * the thread has a conversation to compact. [hasThread]: the composer belongs to an existing thread. [driver]: the
- * selected provider's driver (`codex`, `claudeAgent`, ...).
+ * selected provider's driver (`codex`, `claudeAgent`, ...). [offersSideChat]: `/side` and `/btw` can start a side chat
+ * here. [offersModel]: the model picker can open now (not, say, during a turn), so `/model` is offered.
  */
-data class ComposerMenuContext(val atMessageStart: Boolean, val hasConversation: Boolean, val hasThread: Boolean, val driver: String?)
+data class ComposerMenuContext(
+    val atMessageStart: Boolean,
+    val hasConversation: Boolean,
+    val hasThread: Boolean,
+    val driver: String?,
+    val offersSideChat: Boolean = false,
+    val offersModel: Boolean = true,
+)
 
 private const val SKILL_MENU_LIMIT = 20
 
 /**
- * The menu rows for [trigger]. Slash: `/model` (anywhere), then at the message start only `/side`, `/btw` and the
+ * The menu rows for [trigger]. Slash: `/model` (anywhere, while the picker can open), then at the message start only
+ * `/side` and `/btw` (where side chats are offered) and the
  * provider's commands matching the query (minus `compact` without a conversation, codex `feedback` without a thread, and
  * commands that duplicate a skill), then the ranked skills (mid-message too). Skill (`$`): up to 20 ranked skills.
  */
@@ -208,11 +221,11 @@ fun composerMenuItems(trigger: ComposerTrigger, catalog: ProviderCommandCatalog?
 
 private fun slashMenuItems(query: String, commands: List<ProviderSlashCommand>, skills: List<ProviderSkill>, context: ComposerMenuContext): List<ComposerMenuItem> {
     val items = mutableListOf<ComposerMenuItem>()
-    if ("model".contains(query)) items += ComposerMenuItem.Model
+    if (context.offersModel && "model".contains(query)) items += ComposerMenuItem.Model
     val visibleSkills = userInvocableSkills(skills)
     // Providers expand commands only at the start of a message.
     if (context.atMessageStart) {
-        for (alias in listOf("side", "btw")) if (alias.contains(query)) items += ComposerMenuItem.SideChat(alias)
+        if (context.offersSideChat) for (alias in listOf("side", "btw")) if (alias.contains(query)) items += ComposerMenuItem.SideChat(alias)
         // Claude Code lists each user-invocable skill as a native command too; the skill row stands for it.
         val skillNames = visibleSkills.mapTo(HashSet()) { it.name.trim().lowercase() }
         for (command in commands) {
@@ -231,7 +244,9 @@ private fun slashMenuItems(query: String, commands: List<ProviderSlashCommand>, 
 
 private fun skillMenuItems(rawQuery: String, skills: List<ProviderSkill>): List<ComposerMenuItem> {
     val enabled = userInvocableSkills(skills)
-    val query = rawQuery.trim().dropWhile { Character.getType(it) == Character.CURRENCY_SYMBOL.toInt() }.lowercase()
+    var leading = rawQuery.trim()
+    while (leading.isNotEmpty() && isCurrencySymbol(leading.codePointAt(0))) leading = leading.substring(Character.charCount(leading.codePointAt(0)))
+    val query = leading.lowercase()
     if (query.isEmpty()) return enabled.take(SKILL_MENU_LIMIT).map(ComposerMenuItem::Skill)
     data class Ranked(val skill: ProviderSkill, val score: Int, val tieBreaker: String)
     return enabled.mapNotNull { skill ->

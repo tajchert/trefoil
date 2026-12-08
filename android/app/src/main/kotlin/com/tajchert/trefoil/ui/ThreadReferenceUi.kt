@@ -113,7 +113,8 @@ internal fun removeThreadReference(text: String, contextId: String): String {
 
 /* ---------- /side ---------- */
 
-private val SideCommandPrefix = Regex("^/side\\s+")
+/** `/side ` or its alias `/btw ` (T3 `parseSideChatCommand`). */
+private val SideCommandPrefix = Regex("^/(?:side|btw)\\s+")
 
 /** Whether `/side` can start a side chat from the selected thread: the server supports it and this thread may have one. */
 internal fun sideChatsAvailable(state: ClientState, isDraft: Boolean): Boolean {
@@ -124,7 +125,7 @@ internal fun sideChatsAvailable(state: ClientState, isDraft: Boolean): Boolean {
 }
 
 /**
- * The question of a `/side <question>` composer, or null when the text is an ordinary message: no `/side ` prefix on the words,
+ * The question of a `/side <question>` (or `/btw <question>`) composer, or null when the text is an ordinary message: no `/side ` prefix on the words,
  * or side chats are not available here. An empty question (the prefix alone) is recognised and returns "", so it is not sent as
  * a message. Quotes and thread references stay in the question.
  */

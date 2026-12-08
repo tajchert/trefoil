@@ -120,6 +120,14 @@ class ThreadReferenceUiTest {
         assertNull(sideChatQuestion("plain", state(), false))
     }
 
+    @Test fun btwIsTheSideCommandsAliasOnTheSendPath() {
+        assertEquals("why?", sideChatQuestion("/btw why?", state(), false))
+        assertEquals("", sideChatQuestion("/btw ", state(), false))
+        assertNull(sideChatQuestion("/btw why?", state(supported = false), false))
+        assertNull(sideChatQuestion("/btwx why?", state(), false))
+        assertNull(sideChatQuestion("please /btw why?", state(), false))
+    }
+
     @Test fun anEmptyQuestionIsRecognisedButIsNotAQuestion() {
         assertEquals("", sideChatQuestion("/side   ", state(), false))
     }

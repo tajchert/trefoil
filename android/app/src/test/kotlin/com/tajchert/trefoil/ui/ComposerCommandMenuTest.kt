@@ -71,10 +71,85 @@ class ComposerCommandMenuTest {
     @Test fun theContextReportsConversationThreadAndDriver() {
         val parts = ComposerParts("/", emptyList(), emptyList())
         val thread = composerMenuContext(trigger, parts, state.copy(messages = listOf(ConversationMessage("m", "user", "hi"))), null, "codex")
-        assertEquals(ComposerMenuContext(atMessageStart = true, hasConversation = true, hasThread = true, driver = "codex"), thread)
+        assertEquals(ComposerMenuContext(atMessageStart = true, hasConversation = true, hasThread = true, driver = "codex", offersSideChat = false, offersModel = false), thread)
         val draft = composerMenuContext(trigger, parts, state.copy(messages = listOf(ConversationMessage("m", "user", "hi"))), ThreadDraft("p1", model), "codex")
-        assertEquals(ComposerMenuContext(atMessageStart = true, hasConversation = false, hasThread = false, driver = "codex"), draft)
+        assertEquals(ComposerMenuContext(atMessageStart = true, hasConversation = false, hasThread = false, driver = "codex", offersSideChat = false, offersModel = false), draft)
         assertNull(composerMenuContext(trigger, parts, state, null, "unknown").driver)
+    }
+
+    @Test fun sideRowsNeedSideChatsAndTheModelRowNeedsAnOpenablePicker() {
+        val parts = ComposerParts("/", emptyList(), emptyList())
+        val eligible = state.copy(sideChatsSupported = true, messages = listOf(ConversationMessage("m", "user", "hi")), models = listOf(model))
+        assertTrue(composerMenuContext(trigger, parts, eligible, null, "codex").offersSideChat)
+        assertFalse(composerMenuContext(trigger, parts, state.copy(sideChatsSupported = false), null, "codex").offersSideChat)
+        assertFalse(composerMenuContext(trigger, parts, eligible, ThreadDraft("p1", model), "codex").offersSideChat)
+        assertTrue(composerMenuContext(trigger, parts, eligible, null, "codex").offersModel)
+        // An active turn disables the model pill, so `/model` is not offered.
+        assertFalse(composerMenuContext(trigger, parts, eligible.copy(busy = true), null, "codex").offersModel)
+    }
+
+    @Test fun aDismissalIsForOneTriggerKindAtOneOffset() {
+        val slash = ComposerTrigger(ComposerTriggerKind.Slash, "", 0, 1)
+        val skill = ComposerTrigger(ComposerTriggerKind.Skill, "", 0, 1)
+        assertEquals(slash.dismissal(), slash.copy(query = "mo", rangeEnd = 3).dismissal())
+        assertNotEquals(slash.dismissal(), skill.dismissal())
+        assertNotEquals(slash.dismissal(), slash.copy(rangeStart = 4, rangeEnd = 5).dismissal())
+    }
+
+    @Test fun theClientsCacheBeatsAnEarlierFetch() {
+        val fallback = catalog.copy(slashCommands = listOf(ProviderSlashCommand("compact")), skills = emptyList(), pending = true)
+        assertEquals(catalog, composerCatalogShown(catalog, fallback))
+        assertEquals(fallback, composerCatalogShown(null, fallback))
+        assertNull(composerCatalogShown(null, null))
+    }
+
+    // ---- typed text through the real trigger and menu ----
+
+    private val typingState = state.copy(sideChatsSupported = true, messages = listOf(ConversationMessage("m", "user", "hi")), models = listOf(model))
+    private val typingCatalog = catalog.copy(slashCommands = listOf(command, ProviderSlashCommand("compact")))
+
+    private fun typed(text: String, s: ClientState = typingState, draft: ThreadDraft? = null, parts: ComposerParts = ComposerParts(text, emptyList(), emptyList())): List<String>? {
+        val trigger = composerMenuTrigger(TextFieldValue(text, TextRange(text.length))) ?: return null
+        return composerMenuItems(trigger, typingCatalog, composerMenuContext(trigger, parts, s, draft, "codex")).map { it.key }
+    }
+
+    @Test fun typingSlashMoOffersOnlyModel() {
+        assertEquals(listOf(ComposerMenuItem.Model.key), typed("/mo"))
+        assertEquals(emptyList<String>(), typed("/mo", typingState.copy(busy = true)))
+    }
+
+    @Test fun typingASlashAtTheStartOffersEverything() {
+        assertEquals(listOf("cmd:model", "cmd:side", "cmd:btw", "pcmd:review", "pcmd:compact", "skill:pdf"), typed("/"))
+        // A draft has no side chats and nothing to compact.
+        assertEquals(listOf("cmd:model", "pcmd:review", "skill:pdf"), typed("/", draft = ThreadDraft("p1", model)))
+        assertEquals(listOf("cmd:btw"), typed("/bt"))
+    }
+
+    @Test fun typingASlashMidMessageOffersOnlyModelAndSkills() {
+        assertEquals(listOf("cmd:model", "skill:pdf"), typed("fix this /"))
+        // A thread chip makes even the first word a continuation.
+        assertEquals(listOf("cmd:model", "skill:pdf"), typed("/", parts = ComposerParts("/", emptyList(), listOf(chip))))
+    }
+
+    @Test fun typingASkillSigilMidMessageFindsTheSkill() {
+        assertEquals(listOf("skill:pdf"), typed("fix \$pd"))
+        assertEquals(listOf("skill:pdf"), typed("fix €pd"))
+    }
+
+    @Test fun pathsMoneyAndCodeOpenNoMenu() {
+        assertNull(typed("/usr/bin"))
+        assertNull(typed("run /usr/b"))
+        assertNull(typed("costs \$5"))
+        assertNull(typed("`/mo"))
+        assertNull(typed("```\n/mo"))
+        assertNull(typed("plain words"))
+    }
+
+    @Test fun choosingBtwInsertsTextTheSendPathRoutesAsASideChat() {
+        val text = "/bt"
+        val trigger = composerMenuTrigger(TextFieldValue(text, TextRange(text.length)))!!
+        val selection = applyComposerMenuSelection(text, trigger, ComposerMenuItem.SideChat("btw"))
+        assertEquals("why?", sideChatQuestion(selection.text + "why?", typingState, false))
     }
 
     @Test fun aRangeSelectionOpensNoMenu() {
@@ -89,7 +164,7 @@ class ComposerCommandMenuTest {
     // ---- rows ----
 
     @Test fun builtInRowsKeepTheirOwnDescriptions() {
-        assertEquals(ComposerMenuRow("model", ComposerMenuIcon.Command, null, "/model", "Switch model"),
+        assertEquals(ComposerMenuRow(ComposerMenuItem.Model.key, ComposerMenuIcon.Command, null, "/model", "Switch model"),
             composerMenuRow(ComposerMenuItem.Model, ComposerTriggerKind.Slash, "Switch model", "Side"))
         assertEquals("/btw", composerMenuRow(ComposerMenuItem.SideChat("btw"), ComposerTriggerKind.Slash, "m", "Side").label)
         assertEquals("Side", composerMenuRow(ComposerMenuItem.SideChat("side"), ComposerTriggerKind.Slash, "m", "Side").description)

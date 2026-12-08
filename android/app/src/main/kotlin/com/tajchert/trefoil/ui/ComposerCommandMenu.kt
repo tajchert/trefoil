@@ -68,11 +68,13 @@ private val MenuMaxHeight = 180.dp
 
 /**
  * What the composer needs from the view model for `/` and `$` completion: the cached catalog for an (instance, folder)
- * pair, which never waits on the network, and the fetch that fills it. Both stay with the connected environment.
+ * pair, which never waits on the network, the fetch that fills it, and the revision (connection and provider catalog
+ * basis) both answer for. All stay with the connected environment.
  */
 data class ComposerCommandsUi(
     val peek: (instanceId: String, cwd: String) -> ProviderCommandCatalog? = { _, _ -> null },
     val load: suspend (instanceId: String, cwd: String) -> ProviderCommandCatalog? = { _, _ -> null },
+    val revision: (instanceId: String, cwd: String) -> String? = { _, _ -> null },
     val debounceMs: Long = COMPOSER_CATALOG_DEBOUNCE_MS,
 )
 
@@ -97,15 +99,30 @@ internal fun composerMenuTrigger(value: TextFieldValue): ComposerTrigger? =
 
 /**
  * Message-level commands (`/side`, provider commands) only complete at the very start of the words with no quote or thread
- * chip before them: a chip makes the words a continuation, not a message start.
+ * chip before them: a chip makes the words a continuation, not a message start. `/side` and `/btw` are offered only where a
+ * side chat can start ([sideChatsAvailable]); `/model` only while the model picker can open ([modelPickerAvailable]).
  */
-internal fun composerMenuContext(trigger: ComposerTrigger, parts: ComposerParts, state: ClientState, draft: ThreadDraft?, instanceId: String?): ComposerMenuContext =
+internal fun composerMenuContext(
+    trigger: ComposerTrigger, parts: ComposerParts, state: ClientState, draft: ThreadDraft?, instanceId: String?,
+    modelPickerAvailable: Boolean = composerModelPickerAvailable(state),
+): ComposerMenuContext =
     ComposerMenuContext(
         atMessageStart = trigger.rangeStart == 0 && parts.citations.isEmpty() && parts.references.isEmpty(),
         hasConversation = draft == null && state.messages.isNotEmpty(),
         hasThread = draft == null && state.selectedThreadId != null,
         driver = instanceId?.let { id -> state.providers.firstOrNull { it.instanceId == id }?.driver },
+        offersSideChat = sideChatsAvailable(state, draft != null),
+        offersModel = modelPickerAvailable,
     )
+
+/** Whether the composer's model pill (and so `/model`) can open the picker: models are loading, or writable and listed. */
+internal fun composerModelPickerAvailable(state: ClientState): Boolean =
+    modelPickerLoading(state.models, state.connection) || (state.canWrite && !state.busy && state.models.isNotEmpty())
+
+/** What hides the menu once dismissed: the trigger's kind and start, so a new trigger at the same offset shows it again. */
+internal data class ComposerMenuDismissal(val kind: ComposerTriggerKind, val rangeStart: Int)
+
+internal fun ComposerTrigger.dismissal() = ComposerMenuDismissal(kind, rangeStart)
 
 /**
  * Asks [load] for the catalog once [debounceMs] has passed, and again after [retryMs] while the answer is still pending
@@ -135,22 +152,30 @@ internal suspend fun loadComposerCatalog(
 
 internal data class ComposerCatalogState(val catalog: ProviderCommandCatalog?, val loading: Boolean)
 
-/** The catalog to offer for [target] now (what the client has cached, then what the fetch brought) while a trigger is [active]. */
+/** The client's cache is current for the revision; a fetched answer (say, the provider-level lists after a failure) only fills in. */
+internal fun composerCatalogShown(peeked: ProviderCommandCatalog?, fetched: ProviderCommandCatalog?): ProviderCommandCatalog? = peeked ?: fetched
+
+/**
+ * The catalog to offer for [target] now while a trigger is [active]: what the client has cached, else what the fetch brought.
+ * Everything is keyed on the client's revision too, so a reconnect to the same environment or a changed provider catalog
+ * drops what was fetched and loads again.
+ */
 @Composable
 internal fun rememberComposerCatalog(ui: ComposerCommandsUi, environmentId: String?, target: ComposerCatalogTarget?, active: Boolean): ComposerCatalogState {
-    var fetched by remember(environmentId, target) { mutableStateOf<ProviderCommandCatalog?>(null) }
-    var loading by remember(environmentId, target) { mutableStateOf(false) }
+    val revision = target?.let { ui.revision(it.instanceId, it.cwd) }
+    var fetched by remember(environmentId, target, revision) { mutableStateOf<ProviderCommandCatalog?>(null) }
+    var loading by remember(environmentId, target, revision) { mutableStateOf(false) }
     val current by rememberUpdatedState(ui)
     val live = active && target != null
     val peeked = if (live) ui.peek(target!!.instanceId, target.cwd) else null
     // Keyed on the trigger being active, not on what is typed: a keystroke must not cancel a fetch that is under way.
-    LaunchedEffect(environmentId, target, live) {
+    LaunchedEffect(environmentId, target, live, revision) {
         if (!live || target == null) return@LaunchedEffect
         loadComposerCatalog(target.instanceId, target.cwd, { instance, cwd -> current.load(instance, cwd) },
             quiet = current.peek(target.instanceId, target.cwd)?.pending == false,
             onLoading = { loading = it }, onCatalog = { fetched = it }, debounceMs = current.debounceMs)
     }
-    return ComposerCatalogState(fetched ?: peeked, loading && live)
+    return ComposerCatalogState(composerCatalogShown(peeked, fetched), loading && live)
 }
 
 internal enum class ComposerMenuIcon { Command, App, Project, Personal, System, Other }

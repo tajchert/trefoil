@@ -21,18 +21,21 @@ class ProviderCommandCatalogsTest {
         ProviderCommandCatalog("claude", "/repo", listOf(ProviderSlashCommand(name)), emptyList(), pending)
     private fun snapshot(at: Long, pending: Boolean = false) = CommandCatalogSnapshot(catalog(pending), at)
 
-    private fun ProviderCommandCatalogs.fetch(snapshot: CommandCatalogSnapshot?, fresh: Boolean = false, basis: JsonObject = this@ProviderCommandCatalogsTest.basis): ProviderCommandCatalog? {
+    private fun held(catalog: ProviderCommandCatalog?, retry: Boolean = false) = ProviderCommandCatalogs.Held(catalog, retry)
+    private fun hold(catalog: ProviderCommandCatalog?, retry: Boolean) = ProviderCommandCatalogs.Plan.Hold(held(catalog, retry))
+
+    private fun ProviderCommandCatalogs.fetch(snapshot: CommandCatalogSnapshot?, fresh: Boolean = false, basis: JsonObject = this@ProviderCommandCatalogsTest.basis): ProviderCommandCatalogs.Held {
         assertEquals(ProviderCommandCatalogs.Plan.Fetch, plan("claude", "/repo", basis, fresh))
         val request = CompletableDeferred<ProviderCommandCatalog?>()
-        started("claude", "/repo", request)
+        started("claude", "/repo", basis, request)
         return finished("claude", "/repo", request, snapshot)
     }
 
-    @Test fun freshForTtlFromCheckedAtOrArrivalThenRefetched() {
+    @Test fun freshForTtlFromCheckedAtOrRequestThenRefetched() {
         var now = 1_000_000L
         val cache = ProviderCommandCatalogs { now }
         assertNull(cache.peek("claude", "/repo", basis))
-        assertEquals(catalog(), cache.fetch(snapshot(now - 60_000)))
+        assertEquals(held(catalog()), cache.fetch(snapshot(now - 60_000)))
         now += COMMAND_CATALOG_TTL_MS - 1
         assertEquals(ProviderCommandCatalogs.Plan.Cached(catalog()), cache.plan("claude", "/repo", basis, false))
         now += 1
@@ -47,22 +50,45 @@ class ProviderCommandCatalogsTest {
         assertEquals(ProviderCommandCatalogs.Plan.Fetch, cache.plan("claude", "/repo", basis, fresh = true))
     }
 
+    @Test fun theRequestTimeNotTheArrivalTimeStartsTheTtl() {
+        // T3 `planProviderWorkspaceSnapshotRefresh` holds off rescans by `requestedAt`; a slow reply does not extend it.
+        var now = 10 * COMMAND_CATALOG_TTL_MS
+        val cache = ProviderCommandCatalogs { now }
+        val sentAt = now
+        assertEquals(ProviderCommandCatalogs.Plan.Fetch, cache.plan("claude", "/repo", basis, false))
+        val request = CompletableDeferred<ProviderCommandCatalog?>()
+        cache.started("claude", "/repo", basis, request)
+        now += 20_000
+        cache.finished("claude", "/repo", request, snapshot(0L))
+        now = sentAt + COMMAND_CATALOG_TTL_MS - 1
+        assertTrue(cache.plan("claude", "/repo", basis, false) is ProviderCommandCatalogs.Plan.Cached)
+        now = sentAt + COMMAND_CATALOG_TTL_MS
+        assertEquals(ProviderCommandCatalogs.Plan.Fetch, cache.plan("claude", "/repo", basis, false))
+    }
+
     @Test fun pendingAndFailuresCoolDownAndStopAfterThreeAttempts() {
         var now = 1_000_000L
         val cache = ProviderCommandCatalogs { now }
-        assertEquals(catalog(pending = true), cache.fetch(snapshot(now, pending = true)))
-        assertEquals(ProviderCommandCatalogs.Plan.Hold(catalog(pending = true)), cache.plan("claude", "/repo", basis, false))
+        assertEquals(held(catalog(pending = true), retry = true), cache.fetch(snapshot(now, pending = true)))
+        assertEquals(hold(catalog(pending = true), retry = true), cache.plan("claude", "/repo", basis, false))
         now += COMMAND_CATALOG_RETRY_COOLDOWN_MS
-        // A failure keeps what is held.
-        assertEquals(catalog(pending = true), cache.fetch(null))
+        // A failure keeps what is held, and says a retry follows the cooldown.
+        assertEquals(held(catalog(pending = true), retry = true), cache.fetch(null))
         now += COMMAND_CATALOG_RETRY_COOLDOWN_MS
-        cache.fetch(null)
+        // The third failure is the last: no retry promised.
+        assertEquals(held(catalog(pending = true), retry = false), cache.fetch(null))
         // Out of attempts: no retry after the cooldown, only once the window ends.
         now += COMMAND_CATALOG_RETRY_COOLDOWN_MS
-        assertEquals(ProviderCommandCatalogs.Plan.Hold(catalog(pending = true)), cache.plan("claude", "/repo", basis, false))
+        assertEquals(hold(catalog(pending = true), retry = false), cache.plan("claude", "/repo", basis, false))
         now += COMMAND_CATALOG_TTL_MS
-        assertEquals(catalog(), cache.fetch(snapshot(now)))
+        assertEquals(held(catalog()), cache.fetch(snapshot(now)))
         assertTrue(cache.plan("claude", "/repo", basis, false) is ProviderCommandCatalogs.Plan.Cached)
+    }
+
+    @Test fun aFirstFailureWithNothingHeldPromisesARetry() {
+        val cache = ProviderCommandCatalogs { 1_000L }
+        assertEquals(held(null, retry = true), cache.fetch(null))
+        assertEquals(hold(null, retry = true), cache.plan("claude", "/repo", basis, false))
     }
 
     @Test fun basisChangeDropsTheEntry() {
@@ -78,14 +104,30 @@ class ProviderCommandCatalogsTest {
         val cache = ProviderCommandCatalogs { 1_000L }
         assertEquals(ProviderCommandCatalogs.Plan.Fetch, cache.plan("claude", "/repo", basis, false))
         val request = CompletableDeferred<ProviderCommandCatalog?>()
-        cache.started("claude", "/repo", request)
+        cache.started("claude", "/repo", basis, request)
         assertEquals(ProviderCommandCatalogs.Plan.Join(request), cache.plan("claude", "/repo", basis, false))
         assertEquals(ProviderCommandCatalogs.Plan.Join(request), cache.plan("claude", "/repo", basis, fresh = true))
         // The basis changed while it flew: its answer goes to its callers, not into the new entry.
         val changed = buildJsonObject { put("enabled", false) }
         assertEquals(ProviderCommandCatalogs.Plan.Fetch, cache.plan("claude", "/repo", changed, false))
-        assertEquals(catalog(), cache.finished("claude", "/repo", request, snapshot(1_000L)))
+        assertEquals(held(catalog()), cache.finished("claude", "/repo", request, snapshot(1_000L)))
         assertNull(cache.peek("claude", "/repo", changed))
+        assertNull(cache.peek("claude", "/repo", basis))
+    }
+
+    @Test fun evictingAnEntryNeverDuplicatesItsInFlightRequest() {
+        val cache = ProviderCommandCatalogs { 1_000L }
+        assertEquals(ProviderCommandCatalogs.Plan.Fetch, cache.plan("claude", "/repo", basis, false))
+        val request = CompletableDeferred<ProviderCommandCatalog?>()
+        cache.started("claude", "/repo", basis, request)
+        repeat(COMMAND_CATALOG_MAX_ENTRIES + 4) { cache.plan("claude", "/other/$it", basis, false) }
+        assertEquals(COMMAND_CATALOG_MAX_ENTRIES, cache.size)
+        assertEquals(ProviderCommandCatalogs.Plan.Join(request), cache.plan("claude", "/repo", basis, false))
+        // Its answer is still recorded.
+        assertEquals(held(catalog()), cache.finished("claude", "/repo", request, snapshot(1_000L)))
+        assertEquals(catalog(), cache.peek("claude", "/repo", basis))
+        cache.clear()
+        assertEquals(0, cache.inFlightCount)
     }
 
     @Test fun keepsAtMostThirtyTwoEntriesEvictingLeastRecentlyUsed() {
@@ -93,7 +135,7 @@ class ProviderCommandCatalogsTest {
         repeat(40) { index ->
             cache.plan("claude", "/repo/$index", basis, false)
             val request = CompletableDeferred<ProviderCommandCatalog?>()
-            cache.started("claude", "/repo/$index", request)
+            cache.started("claude", "/repo/$index", basis, request)
             cache.finished("claude", "/repo/$index", request, CommandCatalogSnapshot(catalog().copy(cwd = "/repo/$index"), 1_000L))
             if (index > 0) cache.peek("claude", "/repo/0", basis)
         }
@@ -173,28 +215,30 @@ class ProviderCommandCatalogsTest {
         Fixture().use { f ->
             f.connect()
             val fallback = ProviderCommandCatalog("claude", "/repo", listOf(ProviderSlashCommand("compact")), emptyList())
-            // A timeout answers with the provider-level lists and leaves the connection alone.
+            // A timeout answers with the provider-level lists and leaves the connection alone; a retry follows, so it is pending.
             val timedOut = async { f.client.providerCommandCatalog("claude", "/repo") }
             f.requests.receive()
-            assertEquals(fallback, timedOut.await())
+            assertEquals(fallback.copy(pending = true), timedOut.await())
             assertEquals(ConnectionStatus.Connected, f.client.state.value.connection)
             assertTrue(f.client.state.value.canWrite)
-            // Cooling down: no request.
-            assertEquals(fallback, f.client.providerCommandCatalog("claude", "/repo"))
+            // Cooling down: no request, still pending.
+            assertEquals(fallback.copy(pending = true), f.client.providerCommandCatalog("claude", "/repo"))
             assertEquals(1, f.refreshCount.get())
-            // A rejection after the cooldown also falls back.
-            f.now += COMMAND_CATALOG_RETRY_COOLDOWN_MS
-            val rejected = async { f.client.providerCommandCatalog("claude", "/repo") }
-            f.requests.receive().second("REJECT")
-            assertEquals(fallback, rejected.await())
-            // A pending snapshot is returned as pending.
+            // After the cooldown a pending snapshot is returned as pending.
             f.now += COMMAND_CATALOG_RETRY_COOLDOWN_MS
             val pending = async { f.client.providerCommandCatalog("claude", "/repo") }
             f.requests.receive().second(f.snapshotReply(pending = true))
             assertTrue(pending.await()!!.pending)
+            // The third attempt is rejected: what is held is answered, and no longer pending since nothing follows.
+            f.now += COMMAND_CATALOG_RETRY_COOLDOWN_MS
+            val rejected = async { f.client.providerCommandCatalog("claude", "/repo") }
+            f.requests.receive().second("REJECT")
+            val last = rejected.await()!!
+            assertFalse(last.pending)
+            assertEquals(listOf(ProviderSlashCommand("review", "Review a branch")), last.slashCommands)
             // Three attempts used: nothing more within the window.
             f.now += COMMAND_CATALOG_RETRY_COOLDOWN_MS
-            assertTrue(f.client.providerCommandCatalog("claude", "/repo")!!.pending)
+            assertFalse(f.client.providerCommandCatalog("claude", "/repo")!!.pending)
             assertEquals(3, f.refreshCount.get())
             // Unknown providers have no catalog.
             assertNull(f.client.providerCommandCatalog("nope", "/repo"))
@@ -220,6 +264,41 @@ class ProviderCommandCatalogsTest {
             assertNull(f.client.providerCommandCatalog("claude", "/repo"))
             f.connect()
             assertNull(f.client.peekProviderCommandCatalog("claude", "/repo"))
+        }
+    }
+
+    @Test fun aReplyAfterABasisChangeIsDiscarded() = runBlocking {
+        Fixture().use { f ->
+            f.connect()
+            val before = f.client.providerCommandCatalogRevision("claude", "/repo")
+            assertNotNull(before)
+            val first = async { f.client.providerCommandCatalog("claude", "/repo") }
+            val reply = f.requests.receive().second
+            f.pushProvider(digest = "d2")
+            withTimeout(5_000) { while (f.client.providerCommandCatalogRevision("claude", "/repo") == before) delay(10) }
+            reply(f.snapshotReply())
+            // Not the stale snapshot: the current provider-level lists, pending so the caller asks again.
+            assertEquals(ProviderCommandCatalog("claude", "/repo", listOf(ProviderSlashCommand("compact")), emptyList(), pending = true), first.await())
+            assertNull(f.client.peekProviderCommandCatalog("claude", "/repo"))
+            val again = async { f.client.providerCommandCatalog("claude", "/repo") }
+            f.requests.receive().second(f.snapshotReply())
+            assertFalse(again.await()!!.pending)
+            assertEquals(2, f.refreshCount.get())
+        }
+    }
+
+    @Test fun aReplyAfterTheConnectionEndedAnswersNothing() = runBlocking {
+        Fixture().use { f ->
+            f.connect()
+            val before = f.client.providerCommandCatalogRevision("claude", "/repo")
+            val first = async { f.client.providerCommandCatalog("claude", "/repo") }
+            f.requests.receive()
+            f.client.disconnect()
+            assertNull(withTimeout(5_000) { first.await() })
+            assertNull(f.client.providerCommandCatalogRevision("claude", "/repo"))
+            f.connect()
+            assertNull(f.client.peekProviderCommandCatalog("claude", "/repo"))
+            assertNotEquals(before, f.client.providerCommandCatalogRevision("claude", "/repo"))
         }
     }
 

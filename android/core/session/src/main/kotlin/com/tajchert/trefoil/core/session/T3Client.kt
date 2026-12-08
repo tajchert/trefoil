@@ -1354,51 +1354,84 @@ class T3Client(
 
     override fun peekProviderCommandCatalog(instanceId: String, cwd: String): ProviderCommandCatalog? {
         synchronized(lifecycleLock) {
-            if (socket == null || state.value.connection != ConnectionStatus.Connected) return null
-            val provider = configProviders.firstOrNull { it.string("instanceId") == instanceId } ?: return null
+            val provider = connectedCatalogProvider(instanceId) ?: return null
             return if (!providerSnapshotsOnDemand) providerLevelCommandCatalog(provider, cwd)
             else commandCatalogs.peek(instanceId, cwd, commandCatalogBasis(provider))
         }
     }
 
+    override fun providerCommandCatalogRevision(instanceId: String, cwd: String): String? {
+        synchronized(lifecycleLock) {
+            val provider = connectedCatalogProvider(instanceId) ?: return null
+            return "$generation:${commandCatalogBasis(provider).hashCode()}"
+        }
+    }
+
+    /** The live connection's config provider [instanceId], or null when not connected or unknown. Call under [lifecycleLock]. */
+    private fun connectedCatalogProvider(instanceId: String): JsonObject? {
+        if (socket == null || state.value.connection != ConnectionStatus.Connected) return null
+        return configProviders.firstOrNull { it.string("instanceId") == instanceId }
+    }
+
     /**
      * The composer menu's slash commands and skills for [instanceId] in [cwd] (see [ProviderCommandCatalogs] for the cache
      * rules). The read runs in [scope], so a caller that stops waiting never cancels it for others sharing it. Its reply
-     * only feeds the catalog: neither its models nor its provider statuses are applied.
+     * only feeds the catalog: neither its models nor its provider statuses are applied. A reply that lands after the
+     * connection ended answers null; one that lands after the provider's basis changed is not cached and answers the
+     * current provider-level lists marked pending, so the caller asks again. While a failed scan may still be retried the
+     * answer is marked pending too.
      */
     override suspend fun providerCommandCatalog(instanceId: String, cwd: String, fresh: Boolean): ProviderCommandCatalog? {
         val request = synchronized(lifecycleLock) {
-            if (socket == null || state.value.connection != ConnectionStatus.Connected) return null
-            val provider = configProviders.firstOrNull { it.string("instanceId") == instanceId } ?: return null
+            val provider = connectedCatalogProvider(instanceId) ?: return null
             val fallback = providerLevelCommandCatalog(provider, cwd)
             if (!providerSnapshotsOnDemand) return fallback
             val basis = commandCatalogBasis(provider)
             when (val plan = commandCatalogs.plan(instanceId, cwd, basis, fresh)) {
                 is ProviderCommandCatalogs.Plan.Cached -> return plan.catalog
-                is ProviderCommandCatalogs.Plan.Hold -> return plan.catalog ?: fallback
+                is ProviderCommandCatalogs.Plan.Hold -> return plan.held.answer(fallback)
                 is ProviderCommandCatalogs.Plan.Join -> plan.request
                 ProviderCommandCatalogs.Plan.Fetch -> {
                     val epoch = generation
                     val result = CompletableDeferred<ProviderCommandCatalog?>()
-                    commandCatalogs.started(instanceId, cwd, result)
+                    commandCatalogs.started(instanceId, cwd, basis, result)
                     scope.launch {
                         val snapshot = try {
                             commandCatalogSnapshot(rpc("server.refreshProviders", commandCatalogRequest(instanceId, cwd, fresh), epoch, timeoutMillis = providerCatalogTimeoutMillis), instanceId, cwd)
                         } catch (error: CancellationException) { throw error } catch (_: Exception) { null }
-                        result.complete(synchronized(lifecycleLock) {
-                            // A reply of an ended connection is dropped; the cache was cleared with it.
-                            if (epoch != generation) snapshot?.catalog ?: fallback
-                            else commandCatalogs.finished(instanceId, cwd, result, snapshot) ?: fallback
-                        })
+                        result.complete(synchronized(lifecycleLock) { finishCommandCatalog(instanceId, cwd, epoch, basis, result, snapshot, fallback) })
                     }.invokeOnCompletion {
                         // Cancelled before answering (the client closed): release the key so it is not joined forever.
-                        if (result.complete(fallback)) synchronized(lifecycleLock) { commandCatalogs.finished(instanceId, cwd, result, null) }
+                        if (!result.isCompleted) synchronized(lifecycleLock) {
+                            commandCatalogs.finished(instanceId, cwd, result, null)
+                            result.complete(if (epoch == generation) fallback else null)
+                        }
                     }
                     result
                 }
             }
         }
         return request.await()
+    }
+
+    /** Settles a catalog read under [lifecycleLock]: drops it for an ended connection (null) or a changed basis. */
+    private fun finishCommandCatalog(
+        instanceId: String, cwd: String, epoch: Long, basis: JsonObject, request: CompletableDeferred<ProviderCommandCatalog?>,
+        snapshot: CommandCatalogSnapshot?, fallback: ProviderCommandCatalog,
+    ): ProviderCommandCatalog? {
+        // The cache was cleared with the connection that sent it.
+        if (epoch != generation) return null
+        val provider = connectedCatalogProvider(instanceId) ?: return null
+        if (commandCatalogBasis(provider) != basis) {
+            commandCatalogs.drop(instanceId, cwd, request)
+            return providerLevelCommandCatalog(provider, cwd).copy(pending = true)
+        }
+        return commandCatalogs.finished(instanceId, cwd, request, snapshot).answer(fallback)
+    }
+
+    private fun ProviderCommandCatalogs.Held.answer(fallback: ProviderCommandCatalog): ProviderCommandCatalog {
+        val held = catalog ?: fallback
+        return if (held.pending == retry) held else held.copy(pending = retry)
     }
 
     override suspend fun refreshUsageLimits(automatic: Boolean): Boolean {

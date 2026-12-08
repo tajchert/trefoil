@@ -588,6 +588,12 @@ interface TrefoilClient {
      */
     suspend fun providerCommandCatalog(instanceId: String, cwd: String, fresh: Boolean = false): ProviderCommandCatalog? = null
     /**
+     * Identifies what [peekProviderCommandCatalog] and [providerCommandCatalog] answer for: the connection and the
+     * provider's catalog basis (`enabled`, `catalogDigest`, `workspaceRescannedAt`). A change means a catalog read before
+     * no longer applies. Null when not connected or the provider is unknown. Never suspends.
+     */
+    fun providerCommandCatalogRevision(instanceId: String, cwd: String): String? = null
+    /**
      * Saves the usage access answers (`server.updateSettings` with a `providerInstanceMutation` upsert of each instance),
      * one request per instance, each sent once and never replayed. Needs `providers:manage`. Throws [UsageException] when
      * nothing was sent or an answer was not confirmed; answers confirmed before that stay applied.

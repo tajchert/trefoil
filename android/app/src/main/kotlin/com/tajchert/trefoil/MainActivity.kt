@@ -303,7 +303,7 @@ class MainActivity : ComponentActivity() {
                     model.workspaceMoves::openSheet, model.workspaceMoves::move, model.workspaceMoves::closeSheet)
             }
             val promptSuggestionUi = remember(dismissedSuggestions) { PromptSuggestionUi(dismissedSuggestions, model::dismissPromptSuggestion) }
-            val composerCommandsUi = remember(model) { ComposerCommandsUi(model::peekProviderCommandCatalog, model::providerCommandCatalog) }
+            val composerCommandsUi = remember(model) { ComposerCommandsUi(model::peekProviderCommandCatalog, model::providerCommandCatalog, model::providerCommandCatalogRevision) }
             val mcpSignInState by model.mcpSignIn.state.collectAsStateWithLifecycle()
             val mcpSignInUi = remember(mcpSignInState, state.environment?.id, state.connection, state.canManageProviders) {
                 mcpSignInUi(mcpSignInState, state, model.mcpSignIn)

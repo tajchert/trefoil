@@ -84,7 +84,7 @@ class ComposerCommandsTest {
         ProviderSkill("lint", "/x", shortDescription = "Check review style"),
     )
     private val catalog = ProviderCommandCatalog("claude", "/repo", commands, skills)
-    private val start = ComposerMenuContext(atMessageStart = true, hasConversation = true, hasThread = true, driver = "claudeAgent")
+    private val start = ComposerMenuContext(atMessageStart = true, hasConversation = true, hasThread = true, driver = "claudeAgent", offersSideChat = true)
 
     private fun slash(query: String, rangeStart: Int = 0) = ComposerTrigger(ComposerTriggerKind.Slash, query, rangeStart, rangeStart + query.length + 1)
     private fun keys(items: List<ComposerMenuItem>) = items.map { it.key }
@@ -101,6 +101,28 @@ class ComposerCommandsTest {
         assertEquals(listOf("cmd:side"), keys(composerMenuItems(slash("si"), catalog, start)))
         // "review" matches the command and both review skills (name prefix, then short description).
         assertEquals(listOf("pcmd:review", "skill:review-pr", "skill:lint"), keys(composerMenuItems(slash("review"), catalog, start)))
+    }
+
+    @Test fun sideChatRowsOnlyWhereSideChatsAreOffered() {
+        val none = keys(composerMenuItems(slash(""), catalog, start.copy(offersSideChat = false)))
+        assertFalse("cmd:side" in none)
+        assertFalse("cmd:btw" in none)
+        assertEquals(listOf("cmd:btw"), keys(composerMenuItems(slash("bt"), catalog, start)))
+    }
+
+    @Test fun modelRowOnlyWhileThePickerCanOpen() {
+        assertEquals(emptyList<String>(), keys(composerMenuItems(slash("mod"), catalog, start.copy(offersModel = false))))
+        assertEquals(listOf("cmd:model"), keys(composerMenuItems(slash("mod"), catalog, start)))
+    }
+
+    @Test fun aSupplementaryCurrencySigilTriggersAndASplitSurrogateDoesNot() {
+        val wancho = String(Character.toChars(0x1E2FF)) // WANCHO NGUN SIGN, category Sc, outside the BMP
+        assertEquals(ComposerTrigger(ComposerTriggerKind.Skill, "pdf", 0, 5), detectComposerTrigger("${wancho}pdf", 5))
+        assertNull(detectComposerTrigger("${wancho}5", 3))
+        // Caret between the two halves of the pair.
+        assertNull(detectComposerTrigger("${wancho}pdf", 1))
+        assertNull(detectComposerTrigger("/a\uD83D\uDE00", 3))
+        assertEquals(listOf("skill:deploy"), keys(composerMenuItems(ComposerTrigger(ComposerTriggerKind.Skill, "${wancho}dep", 0, 6), catalog, start)))
     }
 
     @Test fun commandsOnlyAtMessageStartButSkillsEverywhere() {

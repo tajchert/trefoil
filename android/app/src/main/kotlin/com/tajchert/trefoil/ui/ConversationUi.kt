@@ -826,17 +826,19 @@ internal fun ConversationComposer(
     // "/" commands and "$" skills complete from a list above the field. The trigger is read from the field's value (caret only, no
     // selection); Escape or Back hides the list for that trigger until it changes, and it goes away with the trigger. An answer takes none.
     val menuTrigger = if (answerMode != null) null else composerMenuTrigger(value)
-    var menuDismissedAt by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(menuTrigger == null) { if (menuTrigger == null) menuDismissedAt = null }
-    val menuShown = menuTrigger != null && menuTrigger.rangeStart != menuDismissedAt
+    var menuDismissed by remember { mutableStateOf<ComposerMenuDismissal?>(null) }
+    LaunchedEffect(menuTrigger == null) { if (menuTrigger == null) menuDismissed = null }
+    val menuShown = menuTrigger != null && menuTrigger.dismissal() != menuDismissed
     val menuTarget = composerCatalogTarget(state, draft)
     val menuCatalog = rememberComposerCatalog(commands, state.environment?.id, menuTarget, menuShown)
     val menuItems = if (menuShown) composerMenuItems(menuTrigger!!, menuCatalog.catalog, composerMenuContext(menuTrigger, split, state, draft, menuTarget?.instanceId)) else emptyList()
     var modelPickerRequests by remember { mutableIntStateOf(0) }
-    fun dismissMenu() { menuTrigger?.let { menuDismissedAt = it.rangeStart } }
+    fun dismissMenu() { menuTrigger?.let { menuDismissed = it.dismissal() } }
     fun selectMenuItem(item: ComposerMenuItem) {
         val trigger = menuTrigger ?: return
         val selection = applyComposerMenuSelection(value.text, trigger, item)
+        // The row is only offered while the picker can open; recheck so a state change since cannot eat the trigger for nothing.
+        if (selection.openModelPicker && !composerModelPickerAvailable(state)) return
         edited(composerSelectionValue(selection))
         if (selection.openModelPicker) { keyboard?.hide(); modelPickerRequests++ } else focus.requestFocus()
     }
@@ -1105,7 +1107,7 @@ private fun ComposerPickers(state: ClientState, draft: ThreadDraft?, onSetRuntim
     // An explicit key: the picker's saved state must not depend on where the composer sits in the (wide or narrow) layout tree.
     var modelOpen by rememberSaveable(key = "composer-model-open") { mutableStateOf(false) }
     // Ctrl+Shift+L opens the picker of the conversation on screen, under the model pill's own enabled rule (and not again while it is open).
-    val modelPillEnabled = modelPickerLoading(state.models, state.connection) || (enabled && state.models.isNotEmpty())
+    val modelPillEnabled = composerModelPickerAvailable(state)
     RegisterShortcut(ShortcutId.ModelPicker, enabled = !modelOpen && modelPillEnabled) { modelOpen = true }
     LaunchedEffect(openModelRequest) { if (openModelRequest > 0 && modelPillEnabled) modelOpen = true }
     // The pills are Material Surfaces with onClick: each already has a 48dp touch area around its 32dp look (see ConversationTargetsTest).
