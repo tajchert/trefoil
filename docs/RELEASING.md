@@ -1,5 +1,11 @@
 # Android releases
 
+Release `0.33.1` (`versionCode = 54`) brings the `/` command and `$` skill menu to the New thread prompt. Commands and
+skills come from the project and model picked in the sheet and reload when either changes; `/side` and `/btw` are not
+offered there, and `/model` opens the sheet's model selector. The conversation composer and the sheet now share one
+menu helper. Check the menu above the keyboard in the New thread sheet on a device; this was not exercised on a
+device against a live T3 server.
+
 Release `0.33.0` (`versionCode = 53`) adds composer autocomplete for slash commands and skills, as T3 Code does.
 Typing `/` offers `/model` (opens the model picker), `/side` and `/btw` (side chats, at the message start), the
 provider's own slash commands (at the message start) and its skills; `$` (or another currency sign) offers skills only.
