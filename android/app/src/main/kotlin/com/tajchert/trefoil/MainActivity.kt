@@ -263,12 +263,14 @@ class MainActivity : ComponentActivity() {
             }
             val keepConnected by model.keepConnected.collectAsStateWithLifecycle()
             val hideTestFiles by model.hideTestFiles.collectAsStateWithLifecycle()
+            val hideViewedFiles by model.hideViewedFiles.collectAsStateWithLifecycle()
             val changesUi = remember(hideTestFiles) { ChangesUi(model::loadTurnDiff, hideTestFiles, model::setHideTestFiles) }
-            val pullRequestUi = remember {
+            val pullRequestUi = remember(hideViewedFiles) {
                 PullRequestUi(
                     model::prPanel, model::refreshPullRequest, model::loadPullRequestDiff, model::runPullRequestAction, model::commentOnPullRequest,
                     model.pullRequestBusy, model.pullRequestErrors, model::dismissPullRequestError,
                     loadFilesViewed = model::loadPullRequestFilesViewed, setFileViewed = model::setPullRequestFileViewed,
+                    hideViewed = hideViewedFiles, onHideViewedChange = model::setHideViewedFiles,
                 )
             }
             val agentNotifications by model.agentNotifications.collectAsStateWithLifecycle()

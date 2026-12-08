@@ -101,6 +101,9 @@ class PullRequestUi(
     val loadFilesViewed: suspend (PullRequestKey) -> PrFilesViewed = { PrFilesViewed(emptySet()) },
     /** `pullRequests.setFilesViewed` for one file, sent once. */
     val setFileViewed: suspend (PullRequestKey, String, Boolean) -> Unit = { _, _, _ -> },
+    /** Device-local preference: hide viewed files when `capabilities.viewedFiles` is present. */
+    val hideViewed: Boolean = false,
+    val onHideViewedChange: (Boolean) -> Unit = {},
 )
 
 /** Sections of the panel, saved by name. */
@@ -117,6 +120,7 @@ internal class PrPanelEnv(
     val hideViewed: Boolean = false,
     /** The session may send viewed marks; otherwise the list is read-only. */
     val canMarkViewed: Boolean = true,
+    val viewedListOpen: Boolean = false,
     val checksSupported: Boolean = true,
     val localError: String? = null,
     val busy: Boolean = false,
@@ -163,7 +167,7 @@ internal fun PullRequestPanel(state: ClientState, ui: PullRequestUi, onClose: ((
     val viewedLoader = remember(environmentId, key, headSha, viewedSupported) {
         PrViewedLoader(scope, viewedSupported, { loadViewed.value(key) }, { path, viewed -> setViewed.value(key, path, viewed) })
     }
-    var hideViewed by rememberSaveable { mutableStateOf(false) }
+    val hideViewed = viewedSupported && ui.hideViewed
     var section by rememberSaveable { mutableStateOf(PrSection.Overview.name) }
     val current = PrSection.entries.firstOrNull { it.name == section } ?: PrSection.Overview
     val wantsFiles = current == PrSection.Files && panel.detail?.canViewDiff == true
@@ -191,7 +195,7 @@ internal fun PullRequestPanel(state: ClientState, ui: PullRequestUi, onClose: ((
     )
     PullRequestPanelContent(
         link = link, panel = panel, env = env, section = current, onSection = { section = it.name }, handlers = handlers,
-        onLoadMore = loader::loadMore, onRetryFiles = loader::retry, onToggleViewed = viewedLoader::toggle, onHideViewedChange = { hideViewed = it }, others = links, selectedIndex = selected.coerceIn(0, links.lastIndex),
+        onLoadMore = loader::loadMore, onRetryFiles = loader::retry, onToggleViewed = viewedLoader::toggle, onHideViewedChange = ui.onHideViewedChange, others = links, selectedIndex = selected.coerceIn(0, links.lastIndex),
         onSelectLink = { selected = it }, onClose = onClose, modifier = modifier,
     )
 }
@@ -254,6 +258,7 @@ internal fun PullRequestPanelContent(
                         files = env.files, live = env.live, available = panel.detail?.canViewDiff == true, wrap = wrap, onWrapChange = { wrap = it },
                         onLoadMore = onLoadMore, onRetry = onRetryFiles,
                         viewed = env.viewed, hideViewed = env.hideViewed, canMarkViewed = env.canMarkViewed, onHideViewedChange = onHideViewedChange, onToggleViewed = onToggleViewed,
+                        initialViewedListOpen = env.viewedListOpen,
                     )
                     PrSection.Actions -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                         PullRequestActionsSection(env.actions, panel.pendingAction, env.localError, env.busy, handlers, prKey = link?.key)

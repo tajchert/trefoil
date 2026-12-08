@@ -38,19 +38,25 @@ import kotlinx.coroutines.launch
 
 /*
  * Viewed files of the PR Files tab. "Viewed" is server state (`pullRequests.filesViewed` / `setFilesViewed`, advertised as
- * `capabilities.viewedFiles`), so nothing is stored on the device: an older server that does not advertise it never shows these
- * controls. Paths are repository content: never log them. A mark is sent once; a failure reverts the checkbox and shows a notice.
+ * `capabilities.viewedFiles`), so marks are never stored on the device (only the UI "Hide viewed" filter preference is saved locally):
+ * an older server that does not advertise the capability never shows these controls. Paths are repository content: never log them.
+ * A mark is sent once; a failure reverts the checkbox and shows a notice.
  */
 
 internal const val PR_VIEWED_FALLBACK_ERROR = "Could not update the viewed mark."
 internal const val PR_VIEWED_READ_ERROR = "Could not load which files you viewed."
 
-/** The viewed marks of one pull request: the host's [viewed] set plus the marks still being sent ([pending], path to wanted state). */
+/**
+ * The viewed marks of one pull request: the host's [viewed] and [dismissed] (changed since viewed) sets plus the marks still being
+ * sent ([pending], path to wanted state).
+ */
 internal data class PrViewedState(
     /** The detail reports `capabilities.viewedFiles`. */
     val supported: Boolean = false,
     val loaded: Boolean = false,
     val viewed: Set<String> = emptySet(),
+    /** Files the host marked `"dismissed"` because new changes arrived after they were viewed; never treated as viewed. */
+    val dismissed: Set<String> = emptySet(),
     val pending: Map<String, Boolean> = emptyMap(),
     val error: String? = null,
     /** The host listed only part of the viewed files. */
@@ -58,6 +64,8 @@ internal data class PrViewedState(
 ) {
     /** The mark the reader sees: a mark in flight counts as already applied. */
     fun isViewed(path: String): Boolean = pending[path] ?: (path in viewed)
+    /** True when the host reported the file changed after it was viewed and no toggle is in flight for it. */
+    fun isDismissed(path: String): Boolean = path !in pending && path in dismissed
     val shown: Set<String> get() = viewed.filterTo(HashSet()) { it !in pending } + pending.filterValues { it }.keys
     /** Controls are offered once the host answered; a failed first read leaves them off with a notice. */
     val available: Boolean get() = supported && loaded
@@ -73,6 +81,7 @@ internal class PrViewedLoader(
     var state by mutableStateOf(PrViewedState(supported = supported))
         private set
     private var reading = false
+    private var writeSeq = 0L
 
     /** Reads the marks once; a failed read is repeated by [ensure] on the next call. */
     fun ensure() { if (supported && !state.loaded && !reading) read() }
@@ -82,10 +91,17 @@ internal class PrViewedLoader(
 
     private fun read(keepNotice: Boolean = false) {
         reading = true
+        val seqAtStart = writeSeq
         scope.launch {
             try {
                 val answer = load()
-                state = state.copy(loaded = true, viewed = answer.viewed, truncated = answer.truncated, error = state.error.takeIf { keepNotice })
+                // A write that landed while this read was in flight may not be in the reply yet.
+                if (seqAtStart == writeSeq) {
+                    state = state.copy(
+                        loaded = true, viewed = answer.viewed, dismissed = answer.dismissed,
+                        truncated = answer.truncated, error = state.error.takeIf { keepNotice },
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -105,8 +121,10 @@ internal class PrViewedLoader(
         scope.launch {
             try {
                 set(path, wanted)
+                writeSeq++
                 state = state.copy(
                     viewed = if (wanted) state.viewed + path else state.viewed - path,
+                    dismissed = state.dismissed - path,
                     pending = state.pending - path,
                 )
             } catch (e: CancellationException) {
@@ -126,6 +144,26 @@ internal class PrViewedLoader(
  */
 internal fun canMarkViewedFiles(client: ClientState): Boolean =
     client.connection == ConnectionStatus.Connected && client.pullRequestsSupported && client.canWrite && client.canWriteSourceControl
+
+internal data class ViewedFileFilter(val viewedCount: Int, val hiddenPaths: Set<String>)
+
+/**
+ * Loaded files marked viewed, and the subset hidden when "Hide viewed" is on. Dismissed files (changed since viewed) and files
+ * in [keptPaths] stay visible.
+ */
+internal fun filterViewedFilePaths(
+    document: DiffDocument, viewed: PrViewedState, keptPaths: Set<String> = emptySet(),
+): ViewedFileFilter {
+    var count = 0
+    val hidden = HashSet<String>()
+    for (file in document.files) {
+        if (viewed.isViewed(file.path)) {
+            count++
+            if (file.path !in keptPaths) hidden += file.path
+        }
+    }
+    return ViewedFileFilter(viewedCount = count, hiddenPaths = hidden)
+}
 
 /** [document] without the files whose path is in [viewed]; file and row indexes are renumbered, row ids stay. */
 internal fun hideViewedFiles(document: DiffDocument, viewed: Set<String>): DiffDocument {
@@ -162,11 +200,14 @@ internal fun hideViewedFiles(document: DiffDocument, viewed: Set<String>): DiffD
 internal fun ViewedFilesBar(
     document: DiffDocument, viewed: PrViewedState, moreFiles: Boolean, live: Boolean, hideViewed: Boolean,
     onHideViewedChange: (Boolean) -> Unit, onToggle: (String) -> Unit, modifier: Modifier = Modifier,
+    hiddenCount: Int = 0, initialListOpen: Boolean = false,
 ) {
     val c = Tf.colors
-    var listOpen by rememberSaveable { mutableStateOf(false) }
+    var listOpen by rememberSaveable { mutableStateOf(initialListOpen) }
     val paths = document.files.map { it.path }
     val count = paths.count { viewed.isViewed(it) }
+    val countText = "$count${if (viewed.truncated) "+" else ""} of ${paths.size}${if (moreFiles) "+" else ""} viewed"
+    val summary = if (hideViewed && hiddenCount > 0) "$countText · $hiddenCount hidden" else countText
     Column(modifier.fillMaxWidth().background(c.s1)) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
@@ -174,7 +215,7 @@ internal fun ViewedFilesBar(
         ) {
             Text(
                 // A truncated host list may omit viewed files, so the count is a lower bound.
-                "$count${if (viewed.truncated) "+" else ""} of ${paths.size}${if (moreFiles) "+" else ""} viewed", style = TrefoilType.meta, color = c.muted,
+                summary, style = TrefoilType.meta, color = c.muted,
                 modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             TfChip("Hide viewed", onClick = { onHideViewedChange(!hideViewed) }, selected = hideViewed, dense = true)
@@ -184,15 +225,23 @@ internal fun ViewedFilesBar(
         if (listOpen) Column(Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
             for (path in paths) {
                 val checked = viewed.isViewed(path)
+                val changed = viewed.isDismissed(path)
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         .toggleable(value = checked, enabled = live && path !in viewed.pending, role = Role.Checkbox) { onToggle(path) }
-                        .semantics { stateDescription = if (checked) "Viewed" else "Not viewed" }
+                        .semantics {
+                            stateDescription = when {
+                                checked -> "Viewed"
+                                changed -> "Changed since viewed"
+                                else -> "Not viewed"
+                            }
+                        }
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Checkbox(checked = checked, onCheckedChange = null, enabled = live && path !in viewed.pending)
-                    Text(path, style = TrefoilType.mono, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(path, style = TrefoilType.mono, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    if (changed) Text("Changed", style = TrefoilType.meta, color = c.amber, maxLines = 1)
                 }
             }
         }

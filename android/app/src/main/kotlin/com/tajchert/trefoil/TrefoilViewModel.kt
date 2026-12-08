@@ -294,6 +294,9 @@ class TrefoilViewModel internal constructor(
     private val _hideTestFiles = MutableStateFlow(prefs.getBoolean(HIDE_TEST_FILES, false))
     /** Device-local: the Changes screen leaves test files out of the file list and the diff. */
     val hideTestFiles: StateFlow<Boolean> = _hideTestFiles.asStateFlow()
+    private val _hideViewedFiles = MutableStateFlow(prefs.getBoolean(HIDE_VIEWED_FILES, false))
+    /** Device-local: when the host keeps PR viewed marks, the PR Files tab hides viewed files. */
+    val hideViewedFiles: StateFlow<Boolean> = _hideViewedFiles.asStateFlow()
     private val _agentNotifications = MutableStateFlow(prefs.getBoolean(AGENT_NOTIFICATIONS, true))
     /** Local notifications about agent activity while the app is in the background and connected; on by default. */
     val agentNotifications: StateFlow<Boolean> = _agentNotifications.asStateFlow()
@@ -1173,6 +1176,10 @@ class TrefoilViewModel internal constructor(
         prefs.edit().putBoolean(HIDE_TEST_FILES, hidden).apply()
         _hideTestFiles.value = hidden
     }
+    fun setHideViewedFiles(hidden: Boolean) {
+        prefs.edit().putBoolean(HIDE_VIEWED_FILES, hidden).apply()
+        _hideViewedFiles.value = hidden
+    }
     /** Reads and parses one turn's diff of the selected thread (the Changes screen); the session applies its own selection guard. */
     suspend fun loadTurnDiff(turnCount: Int): DiffDocument = client.loadTurnDiff(turnCount)
     /** Pull request panel state, reads and actions of the selected thread (the PR panel); the session owns the rules and the refresh stream. */
@@ -1661,6 +1668,7 @@ class TrefoilViewModel internal constructor(
         const val KEEP_CONNECTED = "keepConnectedInBackground"
         const val AGENT_NOTIFICATIONS = "agentNotifications"
         const val HIDE_TEST_FILES = "changesHideTestFiles"
+        const val HIDE_VIEWED_FILES = "prHideViewedFiles"
         const val SSH_FAILURE = "SSH connection failed. Check the address, login and running T3 server."
     }
 }

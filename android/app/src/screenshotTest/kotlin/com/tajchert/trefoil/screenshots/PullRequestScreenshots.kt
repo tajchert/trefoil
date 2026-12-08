@@ -110,12 +110,12 @@ private object PrFixtures {
 private fun PrContent(
     link: ThreadPullRequest, detail: PrDetail?, section: PrSection = PrSection.Overview, client: ClientState = PrFixtures.live, pending: PendingPrAction? = null,
     unavailable: PrUnavailableReason? = null, files: PrFilesState = PrFilesState(), others: List<ThreadPullRequest> = emptyList(), onClose: (() -> Unit)? = {},
-    modifier: Modifier = Modifier, viewed: PrViewedState = PrViewedState(), hideViewed: Boolean = false,
+    modifier: Modifier = Modifier, viewed: PrViewedState = PrViewedState(), hideViewed: Boolean = false, viewedListOpen: Boolean = false,
 ) {
     val panel = PrFixtures.panel(PrFixtures.PrPanelStateInput(link, detail, pending, unavailable))
     val env = PrPanelEnv(
         live = client.connection == ConnectionStatus.Connected, nowMillis = PrFixtures.NOW, actions = prActionsModel(panel, client, link.key.number), files = files,
-        viewed = viewed, hideViewed = hideViewed,
+        viewed = viewed, hideViewed = hideViewed, viewedListOpen = viewedListOpen,
     )
     PullRequestPanelContent(
         link = link, panel = panel, env = env, section = section, onSection = {}, handlers = PrActionHandlers({ _, _ -> }, {}), onLoadMore = {}, onRetryFiles = {},
@@ -209,6 +209,20 @@ fun PullRequest_FilesHideViewed_Dark() {
 fun PullRequest_FilesAllViewed_Light() {
     val all = viewedMarks.copy(viewed = loadedFiles.document!!.files.map { it.path }.toSet(), error = "Could not update the viewed mark.")
     PrShot { PrContent(PrFixtures.link(), PrFixtures.detail(), section = PrSection.Files, files = loadedFiles, viewed = all, hideViewed = true) }
+}
+
+/** Hide viewed on with one file changed since being marked viewed (`dismissed`): it stays visible and shows "Changed". */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 640)
+@Composable
+fun PullRequest_FilesChangedSinceViewed_Light() {
+    val changed = viewedMarks.copy(dismissed = setOf("docs/USAGE.md"))
+    PrShot {
+        PrContent(
+            PrFixtures.link(), PrFixtures.detail(), section = PrSection.Files, files = loadedFiles,
+            viewed = changed, hideViewed = true, viewedListOpen = true,
+        )
+    }
 }
 
 @PreviewTest

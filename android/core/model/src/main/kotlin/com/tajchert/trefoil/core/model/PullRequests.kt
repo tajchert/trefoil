@@ -209,7 +209,10 @@ data class PrPanelState(
 }
 
 /** One page of `POST /api/pull-requests/diff`, parsed. [nextCursor] null means the last page. */
-/** `pullRequests.filesViewed`: the paths the host reports as viewed. [truncated] means the host listed only part of them. */
-data class PrFilesViewed(val viewed: Set<String>, val truncated: Boolean = false)
+/**
+ * `pullRequests.filesViewed`: the paths the host reports as viewed or dismissed (changed since viewed). [truncated] means the host
+ * listed only part of them.
+ */
+data class PrFilesViewed(val viewed: Set<String>, val truncated: Boolean = false, val dismissed: Set<String> = emptySet())
 
 data class PrDiffPage(val document: DiffDocument, val nextCursor: String?, val truncated: Boolean)

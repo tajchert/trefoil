@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
@@ -137,7 +139,7 @@ internal fun PullRequestFiles(
     files: PrFilesState, live: Boolean, available: Boolean, wrap: Boolean, onWrapChange: (Boolean) -> Unit,
     onLoadMore: () -> Unit, onRetry: () -> Unit, modifier: Modifier = Modifier,
     viewed: PrViewedState = PrViewedState(), hideViewed: Boolean = false, onHideViewedChange: (Boolean) -> Unit = {}, onToggleViewed: (String) -> Unit = {},
-    canMarkViewed: Boolean = true,
+    canMarkViewed: Boolean = true, initialViewedListOpen: Boolean = false,
 ) {
     val c = Tf.colors
     val document = files.document
@@ -162,21 +164,44 @@ internal fun PullRequestFiles(
                 "Offline. Showing the loaded files; loading more is unavailable.", style = TrefoilType.meta, color = c.muted,
                 modifier = Modifier.fillMaxWidth().background(c.s2).padding(horizontal = 12.dp, vertical = 8.dp),
             )
-            if (viewed.available) ViewedFilesBar(document, viewed, files.nextCursor != null, live && canMarkViewed, hideViewed, onHideViewedChange, onToggleViewed)
-            val shown = if (viewed.available && hideViewed) remember(document, viewed.shown) { hideViewedFiles(document, viewed.shown) } else document
-            if (shown.files.isEmpty() && shown.rows.isEmpty()) Message("All files viewed", "Turn off Hide viewed to see them again.", Modifier.weight(1f))
-            else DiffViewer(shown, Modifier.weight(1f).fillMaxWidth(), wrap = wrap, onWrapChange = onWrapChange)
+            // Keep files toggled while Hide viewed is already on so marking one never pulls it out from under the reader.
+            var keptWhileHiding by remember { mutableStateOf(emptySet<String>()) }
+            LaunchedEffect(hideViewed) { if (!hideViewed) keptWhileHiding = emptySet() }
+            val filter = remember(document, viewed, keptWhileHiding) { filterViewedFilePaths(document, viewed, keptWhileHiding) }
+            val toggleAndKeep: (String) -> Unit = { path ->
+                if (hideViewed) keptWhileHiding = keptWhileHiding + path
+                onToggleViewed(path)
+            }
+            val shown = if (viewed.available && hideViewed) remember(document, filter.hiddenPaths) { hideViewedFiles(document, filter.hiddenPaths) } else document
+            when {
+                viewed.available -> ViewedFilesBar(
+                    document, viewed, files.nextCursor != null, live && canMarkViewed, hideViewed, onHideViewedChange, toggleAndKeep,
+                    hiddenCount = if (hideViewed) filter.hiddenPaths.size else 0, initialListOpen = initialViewedListOpen,
+                )
+                viewed.supported && viewed.error != null -> Text(
+                    viewed.error, style = TrefoilType.meta, color = c.red,
+                    modifier = Modifier.fillMaxWidth().background(c.s1).padding(horizontal = 12.dp, vertical = 6.dp),
+                )
+            }
+            if (shown.files.isEmpty() && shown.rows.isEmpty()) {
+                val title = if (files.nextCursor != null) "No unviewed files loaded yet" else "All files viewed"
+                val body = if (files.nextCursor != null) "Viewed files are hidden. Load more files or turn off Hide viewed." else "Viewed files are hidden from this review."
+                Message(title, body, Modifier.weight(1f), action = { TextButton(onClick = { onHideViewedChange(false) }) { Text("Show viewed files") } })
+            } else {
+                DiffViewer(shown, Modifier.weight(1f).fillMaxWidth(), wrap = wrap, onWrapChange = onWrapChange)
+            }
             Footer(files, live, onLoadMore, onRetry)
         }
     }
 }
 
 @Composable
-private fun Message(title: String, body: String, modifier: Modifier = Modifier) {
+private fun Message(title: String, body: String, modifier: Modifier = Modifier, action: (@Composable () -> Unit)? = null) {
     val c = Tf.colors
     Column(modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(title, style = TrefoilType.rowTitle, color = c.text, textAlign = TextAlign.Center)
         Text(body, style = TrefoilType.preview, color = c.muted, textAlign = TextAlign.Center)
+        if (action != null) action()
     }
 }
 

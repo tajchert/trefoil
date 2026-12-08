@@ -454,7 +454,7 @@ class PullRequestSessionTest {
         assertEquals("host", hostReads.current(key)?.detail?.viewedFilesStore)
     }
 
-    @Test fun filesViewedReadKeepsOnlyViewedPaths() = runTest {
+    @Test fun filesViewedReadKeepsOnlyViewedPathsAndTracksDismissedSeparately() = runTest {
         val transport = FakeTransport()
         val reads = reads(transport)
         transport.handler = { tag, _ ->
@@ -463,6 +463,8 @@ class PullRequestSessionTest {
                     add(buildJsonObject { put("path", "a.txt"); put("state", "viewed") })
                     add(buildJsonObject { put("path", "b.txt"); put("state", "dismissed") })
                     add(buildJsonObject { put("path", "c.txt"); put("state", "unviewed") })
+                    add(buildJsonObject { put("path", "d.txt"); put("state", "viewed") })
+                    add(buildJsonObject { put("path", "d.txt"); put("state", "dismissed") })
                     add(buildJsonObject { put("path", ""); put("state", "viewed") })
                     add(JsonPrimitive("junk"))
                 }
@@ -471,6 +473,7 @@ class PullRequestSessionTest {
         }
         val answer = reads.loadFilesViewed(key)
         assertEquals(setOf("a.txt"), answer.viewed)
+        assertEquals(setOf("b.txt", "d.txt"), answer.dismissed)
         assertTrue(answer.truncated)
         assertEquals("project-1", (transport.calls.single().second["projectId"] as JsonPrimitive).content)
         transport.live = false

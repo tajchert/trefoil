@@ -221,18 +221,28 @@ class PullRequestReads(
         return PrDiffPage(document, next, truncated)
     }
 
-    /** `pullRequests.filesViewed`: the viewed paths. Only `state:"viewed"` counts; a missing path is unviewed. A failure is scoped to this read. */
+    /**
+     * `pullRequests.filesViewed`: the viewed and dismissed (changed since viewed) paths. Only `state:"viewed"` counts as viewed;
+     * `state:"dismissed"` and missing paths are unviewed. A failure is scoped to this read.
+     */
     suspend fun loadFilesViewed(key: PullRequestKey): PrFilesViewed {
         if (!transport.isLive()) throw PrRequestNotSent("Reconnect to load the viewed files")
         val reply = try { transport.request("pullRequests.filesViewed", buildJsonObject { putRef(key) }) } catch (failure: PrRpcFailure) {
             throw PullRequestReadException(readFailureMessage(failure))
         }
         val obj = reply as? JsonObject ?: throw PullRequestReadException("The server sent an unreadable viewed files answer")
-        val viewed = (obj["files"] as? JsonArray).orEmpty().mapNotNull { item ->
-            val file = item as? JsonObject ?: return@mapNotNull null
-            file.str("path")?.takeIf { it.isNotEmpty() && file.str("state") == "viewed" }
-        }.toSet()
-        return PrFilesViewed(viewed, obj.bool("truncated") == true)
+        val viewed = LinkedHashSet<String>()
+        val dismissed = LinkedHashSet<String>()
+        for (item in (obj["files"] as? JsonArray).orEmpty()) {
+            val file = item as? JsonObject ?: continue
+            val path = file.str("path")?.takeIf { it.isNotEmpty() } ?: continue
+            when (file.str("state")) {
+                "viewed" -> { viewed += path; dismissed -= path }
+                "dismissed" -> { dismissed += path; viewed -= path }
+                else -> { viewed -= path; dismissed -= path }
+            }
+        }
+        return PrFilesViewed(viewed, obj.bool("truncated") == true, dismissed)
     }
 
     private fun entryLocked(key: PullRequestKey): Entry {

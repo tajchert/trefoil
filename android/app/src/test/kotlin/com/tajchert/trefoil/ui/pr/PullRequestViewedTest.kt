@@ -46,12 +46,14 @@ class PullRequestViewedTest {
         var reads = 0
         val sets = mutableListOf<Pair<String, Boolean>>()
         var viewed = setOf("a")
+        var dismissed = emptySet<String>()
+        var readGate: CompletableDeferred<Unit>? = null
         var readFailure: Exception? = null
         var setFailure: Exception? = null
         var gate: CompletableDeferred<Unit>? = null
         val loader = PrViewedLoader(
             scope, supported,
-            load = { reads++; readFailure?.let { throw it }; PrFilesViewed(viewed) },
+            load = { reads++; readGate?.await(); readFailure?.let { throw it }; PrFilesViewed(viewed, dismissed = dismissed) },
             set = { path, on -> sets += path to on; gate?.await(); setFailure?.let { throw it } },
         )
     }
@@ -140,5 +142,50 @@ class PullRequestViewedTest {
         f.loader.ensure(); advanceUntilIdle()
         assertTrue(f.loader.state.available)
         assertEquals(null, f.loader.state.error)
+    }
+
+    @Test fun dismissedFilesAreTrackedAsChangedAndNeverHiddenOrCountedAsViewed() = runTest {
+        val f = fixture()
+        f.viewed = setOf("a")
+        f.dismissed = setOf("b")
+        f.loader.ensure(); advanceUntilIdle()
+        assertTrue(f.loader.state.isViewed("a"))
+        assertFalse(f.loader.state.isViewed("b"))
+        assertTrue(f.loader.state.isDismissed("b"))
+
+        val filter = filterViewedFilePaths(doc("a", "b", "c", "d"), f.loader.state, keptPaths = setOf("d"))
+        assertEquals(1, filter.viewedCount)
+        assertEquals(setOf("a"), filter.hiddenPaths)
+
+        // Marking a changed file viewed clears its dismissed state; a later push that dismisses "a" shows it again.
+        f.loader.toggle("b"); advanceUntilIdle()
+        assertTrue(f.loader.state.isViewed("b"))
+        assertFalse(f.loader.state.isDismissed("b"))
+        f.viewed = setOf("b")
+        f.dismissed = setOf("a")
+        f.loader.refresh(); advanceUntilIdle()
+        assertFalse(f.loader.state.isViewed("a"))
+        assertTrue(f.loader.state.isDismissed("a"))
+        val afterPush = filterViewedFilePaths(doc("a", "b", "c"), f.loader.state)
+        assertEquals(1, afterPush.viewedCount)
+        assertEquals(setOf("b"), afterPush.hiddenPaths)
+    }
+
+    @Test fun keptPathsAreExcludedFromHiddenPathsWhileStillCountedAsViewed() {
+        val state = PrViewedState(supported = true, loaded = true, viewed = setOf("a", "b"), dismissed = setOf("c"))
+        val filter = filterViewedFilePaths(doc("a", "b", "c", "d"), state, keptPaths = setOf("b"))
+        assertEquals(2, filter.viewedCount)
+        assertEquals(setOf("a"), filter.hiddenPaths)
+    }
+
+    @Test fun staleRefreshDoesNotOverwriteACompletedToggle() = runTest {
+        val f = fixture()
+        f.loader.ensure(); advanceUntilIdle()
+        f.readGate = CompletableDeferred()
+        f.loader.refresh(); advanceUntilIdle() // refresh in flight with stale f.viewed = setOf("a")
+        f.loader.toggle("b"); advanceUntilIdle()
+        assertTrue(f.loader.state.isViewed("b"))
+        f.readGate!!.complete(Unit); advanceUntilIdle()
+        assertTrue(f.loader.state.isViewed("b"))
     }
 }
