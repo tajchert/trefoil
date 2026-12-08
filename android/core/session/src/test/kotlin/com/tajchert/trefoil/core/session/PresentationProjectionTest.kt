@@ -565,16 +565,32 @@ class PresentationProjectionTest {
     }
 
     @Test fun parsesAndPatchesThreadGroupAccordingToContract() {
+        val maxId = "a".repeat(64)
+        val maxName = "N".repeat(80)
         val parsed = threadSummary(fixture("""{
             "id":"t1","projectId":"p1","title":"Grouped",
             "group":{"id":" group_1-a ","name":" Launch week "}
         }"""))
         assertEquals(ThreadGroup("group_1-a", "Launch week"), parsed.group)
+        assertEquals(
+            ThreadGroup(maxId, maxName),
+            threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"Max","group":{"id":"$maxId","name":"$maxName"}}""")).group,
+        )
 
-        // Malformed id/name values are ignored.
+        // Malformed, non-object, blank, over-length, and control-character values are ignored.
+        assertNull(threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"Str","group":"launch"}""")).group)
+        assertNull(threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"Arr","group":["g1"]}""")).group)
+        assertNull(threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"Num","group":42}""")).group)
+        assertNull(threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"BlankId","group":{"id":"   ","name":"Ok"}}""")).group)
+        assertNull(threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"BlankName","group":{"id":"ok","name":"   "}}""")).group)
+        assertNull(threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"MissingName","group":{"id":"ok"}}""")).group)
+        assertNull(threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"MissingId","group":{"name":"Ok"}}""")).group)
         assertNull(threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"Bad id","group":{"id":"bad space","name":"Ok"}}""")).group)
-        assertNull(threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"Ctrl","group":{"id":"ok","name":"Bad\nName"}}""")).group)
-        assertNull(threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"Long","group":{"id":"${"a".repeat(65)}","name":"Ok"}}""")).group)
+        assertNull(threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"CtrlN","group":{"id":"ok","name":"Bad\nName"}}""")).group)
+        assertNull(threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"CtrlTab","group":{"id":"ok","name":"Bad\tName"}}""")).group)
+        assertNull(threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"CtrlDel","group":{"id":"ok","name":"Bad\u007fName"}}""")).group)
+        assertNull(threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"LongId","group":{"id":"${"a".repeat(65)}","name":"Ok"}}""")).group)
+        assertNull(threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"LongName","group":{"id":"ok","name":"${"N".repeat(81)}"}}""")).group)
         assertNull(threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"Null","group":null}""")).group)
 
         // Sparse patch keeps omitted group, replaces when set, and clears on null.

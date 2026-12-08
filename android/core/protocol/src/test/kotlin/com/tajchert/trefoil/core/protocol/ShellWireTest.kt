@@ -181,6 +181,28 @@ class ShellWireTest {
         assertFalse("group is kept as omitted when absent", "group" in archived)
     }
 
+    @Test fun preservesExplicitNullGroupOnCompactSnapshotAndThreadUpdated() {
+        val snapshot = ShellWire.expandStreamItem(
+            obj("""{
+                "kind":"snapshot",
+                "compactShell":true,
+                "ids":["p1","/w","c1","m1"],
+                "snapshot":{
+                    "schemaVersion":2,
+                    "snapshotSequence":3,
+                    "projects":[{"id":0,"title":"P","workspaceRoot":1,"createdAt":"2026-10-01T00:00:00.000Z"}],
+                    "threads":[{"id":"t1","projectId":0,"title":"Ungrouped","modelSelection":{"instanceId":2,"model":3},"group":null,"createdAt":"2026-10-01T00:00:00.000Z"}]
+                }
+            }"""),
+        )
+        assertEquals(JsonNull, snapshot.obj("snapshot").objects("threads").single()["group"])
+
+        val updated = ShellWire.expandStreamItem(
+            obj("""{"kind":"thread.updated","sequence":4,"location":"active","compactShell":true,"thread":{"id":"t1","projectId":"p1","title":"Ungrouped","modelSelection":{"instanceId":"c1","model":"m1"},"group":null,"createdAt":"2026-10-01T00:00:00.000Z"}}"""),
+        )
+        assertEquals(JsonNull, updated.obj("thread")["group"])
+    }
+
     @Test fun expandsCompactThreadUpdatedAndProjectUpdated() {
         val threadUpdated = ShellWire.expandStreamItem(
             obj("""{"kind":"thread.updated","sequence":13,"location":"active","compactShell":true,"thread":{"id":"t1","projectId":"p1","title":"T1","modelSelection":{"instanceId":"c1","model":"m1"},"createdAt":"2026-10-01T00:00:00.000Z"}}"""),

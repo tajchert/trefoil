@@ -174,10 +174,16 @@ internal fun threadIsWorking(thread: ThreadSummary): Boolean {
     return !(thread.interactionMode == "plan" && thread.hasActionableProposedPlan && terminalRun)
 }
 
+private fun threadHasFailure(thread: ThreadSummary): Boolean {
+    val status = (if (thread.completionHeldBackgroundWork && thread.status != "failed") "idle" else thread.activityRunStatus ?: thread.status)
+        .lowercase(Locale.ROOT)
+    return status in setOf("failed", "error")
+}
+
 private fun threadNeedsGroupAttention(thread: ThreadSummary): Boolean =
     threadNeedsYou(thread) ||
         thread.pendingGuestMessageCount > 0 ||
-        threadIndicator(thread).kind == "error" ||
+        threadHasFailure(thread) ||
         (thread.interactionMode == "plan" && thread.hasActionableProposedPlan)
 
 /**
@@ -270,7 +276,7 @@ internal fun threadSections(shelves: List<ThreadShelf>, filter: ThreadFilter = T
     fun open(rows: List<ThreadSummary>, excludedIds: Set<String>) = adjacentGroupMembers(rows.filter { it.id !in excludedIds })
     val sections = when (filter) {
         ThreadFilter.NeedsYou -> listOf(ThreadSection("Needs you", needs))
-        ThreadFilter.Working -> listOf(ThreadSection("Working", adjacentGroupMembers(open(pinned, needIds).filter(::threadIsWorking) + open(working, needIds))))
+        ThreadFilter.Working -> listOf(ThreadSection("Working", adjacentGroupMembers((open(pinned, needIds) + open(working, needIds)).filter(::threadIsWorking))))
         ThreadFilter.All -> listOf(
             ThreadSection("Needs you", allNeeds), ThreadSection("Pinned", open(pinned, allNeedIds)), ThreadSection("Working", open(working, allNeedIds)),
             ThreadSection("Recent", open(inbox, allNeedIds)), ThreadSection("Snoozed", shelf["Snoozed"].orEmpty()),

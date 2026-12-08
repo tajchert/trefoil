@@ -732,7 +732,7 @@ class T3Client(
             val early = synchronized(lifecycleLock) {
                 check(epoch == generation) { "Connection was cancelled" }
                 shellPlannedEpoch = epoch
-                !shellResume.mayResume(environment.id, ShellRows(state.value.projects, state.value.threads))
+                !shellResume.mayResume(environment.id, ShellRows(state.value.projects, rawShellThreads))
             }
             val config = coroutineScope {
                 val reply = async(start = CoroutineStart.UNDISPATCHED) { firstServerConfig(epoch, environment.id) }

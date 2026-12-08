@@ -400,23 +400,33 @@ class T3ClientTest {
  @Test fun threadGroupsFollowCapabilitySettingAndBlankWhileOff() = runBlocking {
    val server = MockWebServer(); server.dispatcher = LinkStateTolerantQueue(); server.start()
    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default); val client = T3Client(scope)
-   val websocket = CompletableDeferred<WebSocket>(); val configStreamId = CompletableDeferred<String>()
-   val shellStreamId = CompletableDeferred<String>()
+   val connections = kotlinx.coroutines.channels.Channel<Triple<WebSocket, String, String>>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+   val shellAfterSequences = kotlinx.coroutines.channels.Channel<Long?>(kotlinx.coroutines.channels.Channel.UNLIMITED)
    val threadGroupsEnabled = java.util.concurrent.atomic.AtomicBoolean(false)
+   val expectResumeOnly = java.util.concurrent.atomic.AtomicBoolean(false)
    val listener = object : WebSocketListener() {
-     override fun onOpen(webSocket: WebSocket, response: Response) { websocket.complete(webSocket) }
+     private var configId: String? = null
+     private var socketRef: WebSocket? = null
+     override fun onOpen(webSocket: WebSocket, response: Response) { socketRef = webSocket }
      override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null) }
      override fun onMessage(webSocket: WebSocket, text: String) {
        val frame = EffectRpc.decode(text).single(); if (frame.string("_tag") != "Request") return
        val id = frame.string("id")
        when (frame.string("tag")) {
          "subscribeServerConfig" -> {
-           configStreamId.complete(id)
+           configId = id
            webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"version":1,"type":"snapshot","config":{"environment":{"environmentId":"env-1","serverVersion":"1.2.3","databaseMigration":40,"capabilities":{"threadGroups":true}},"settings":{"threadGroupsEnabled":${threadGroupsEnabled.get()}},"providers":[]}}]}""")
          }
          "orchestration.subscribeShell" -> {
-           shellStreamId.complete(id)
-           webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","snapshot":{"snapshotSequence":10,"projects":[{"id":"p","title":"P","workspaceRoot":"/w"}],"threads":[{"id":"t1","projectId":"p","title":"One","group":{"id":"g1","name":"Launch"}},{"id":"t2","projectId":"p","title":"Two","group":{"id":"g1","name":"Launch"}},{"id":"t3","projectId":"p","title":"Three"}]}},{"kind":"synchronized"}]}""")
+           val afterSeq = (frame.obj("payload")["afterSequence"] as? JsonPrimitive)?.longOrNull
+           shellAfterSequences.trySend(afterSeq)
+           connections.trySend(Triple(socketRef ?: webSocket, configId!!, id))
+           if (expectResumeOnly.get()) {
+             if (afterSeq == null) fail("Expected afterSequence on resume, got null")
+             webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"kind":"thread.patched","sequence":13,"location":"active","threadId":"t2","patch":{"title":"Two patched","group":{"id":"g2","name":"Second"}}},{"kind":"synchronized","throughSequence":14}]}""")
+           } else {
+             webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","snapshot":{"snapshotSequence":10,"projects":[{"id":"p","title":"P","workspaceRoot":"/w"}],"threads":[{"id":"t1","projectId":"p","title":"One","group":{"id":"g1","name":"Launch"}},{"id":"t2","projectId":"p","title":"Two","group":{"id":"g1","name":"Launch"}},{"id":"t3","projectId":"p","title":"Three"}]}},{"kind":"synchronized"}]}""")
+           }
          }
        }
      }
@@ -425,12 +435,13 @@ class T3ClientTest {
      server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(json("""{"ticket":"ticket"}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
      client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
      withTimeout(5000) { client.state.first { it.canWrite } }
+     assertNull(withTimeout(5000) { shellAfterSequences.receive() })
+     val (ws, cfgId, shellId) = withTimeout(5000) { connections.receive() }
      assertTrue(client.state.value.threadGroupsSupported)
      assertFalse(client.state.value.threadGroupsEnabled)
      assertEquals(listOf<ThreadGroup?>(null, null, null), client.state.value.threads.map { it.group })
 
      // A patch arriving while off is retained and revealed when the setting turns on.
-     val ws = websocket.await(); val shellId = shellStreamId.await(); val cfgId = configStreamId.await()
      ws.send("""{"_tag":"Chunk","requestId":"$shellId","values":[{"kind":"thread.patched","sequence":11,"location":"active","threadId":"t3","patch":{"group":{"id":"g1","name":"Launch"}}}]}""")
      withTimeout(5000) { while (client.shellCacheEntry("env-1")?.cursor?.sequence != 11L) yield() }
      assertEquals(listOf<ThreadGroup?>(null, null, null), client.state.value.threads.map { it.group })
@@ -444,23 +455,51 @@ class T3ClientTest {
      ws.send("""{"_tag":"Chunk","requestId":"$shellId","values":[{"kind":"thread.patched","sequence":12,"location":"active","threadId":"t3","patch":{"group":null}}]}""")
      withTimeout(5000) { client.state.first { s -> s.threads.first { it.id == "t3" }.group == null } }
 
-     // Turning the setting off blanks groups again without dropping the underlying cache entry.
-     ws.send("""{"_tag":"Chunk","requestId":"$cfgId","values":[{"version":1,"type":"settingsUpdated","payload":{"settings":{"threadGroupsEnabled":false}}}]}""")
-     withTimeout(5000) { client.state.first { !it.threadGroupsEnabled } }
+     // A live config snapshot also toggles threadGroupsEnabled and blanks/reveals groups.
+     ws.send("""{"_tag":"Chunk","requestId":"$cfgId","values":[{"version":1,"type":"snapshot","config":{"environment":{"environmentId":"env-1","serverVersion":"1.2.3","databaseMigration":40,"capabilities":{"threadGroups":false}},"settings":{"threadGroupsEnabled":false},"providers":[]}}]}""")
+     withTimeout(5000) { client.state.first { !it.threadGroupsEnabled && !it.threadGroupsSupported } }
      assertEquals(listOf<ThreadGroup?>(null, null, null), client.state.value.threads.map { it.group })
      assertEquals(expectedGroup, client.shellCacheEntry("env-1")?.threads?.first { it.id == "t1" }?.group)
 
-     // Restoring from cache keeps group blank until the next live config turns the setting on.
+     ws.send("""{"_tag":"Chunk","requestId":"$cfgId","values":[{"version":1,"type":"snapshot","config":{"environment":{"environmentId":"env-1","serverVersion":"1.2.3","databaseMigration":40,"capabilities":{"threadGroups":true}},"settings":{"threadGroupsEnabled":true},"providers":[]}}]}""")
+     withTimeout(5000) { client.state.first { it.threadGroupsEnabled && it.threadGroupsSupported } }
+     assertEquals(expectedGroup, client.state.value.threads.first { it.id == "t1" }.group)
+
+     // Reconnecting on the same client with grouped threads must resume via afterSequence (no full snapshot).
+     expectResumeOnly.set(true)
+     threadGroupsEnabled.set(false)
+     client.disconnect()
+     server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(json("""{"ticket":"ticket"}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
+     client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
+     withTimeout(5000) { client.state.first { it.canWrite && it.threads.any { t -> t.title == "Two patched" } } }
+     assertEquals(12L, withTimeout(5000) { shellAfterSequences.receive() })
+     val (ws2, cfgId2, _) = withTimeout(5000) { connections.receive() }
+     // While threadGroupsEnabled is off, ClientState blanks the patched group, but rawShellThreads kept it.
+     assertNull(client.state.value.threads.first { it.id == "t2" }.group)
+     ws2.send("""{"_tag":"Chunk","requestId":"$cfgId2","values":[{"version":1,"type":"settingsUpdated","payload":{"settings":{"threadGroupsEnabled":true}}}]}""")
+     withTimeout(5000) { client.state.first { it.threadGroupsEnabled } }
+     val secondGroup = ThreadGroup("g2", "Second")
+     assertEquals(secondGroup, client.state.value.threads.first { it.id == "t2" }.group)
+     assertEquals(14L, client.shellCacheEntry("env-1")?.cursor?.sequence)
+
+     // Restoring from cache with grouped threads on a fresh client also resumes via afterSequence.
      val cached = client.shellCacheEntry("env-1")!!
      client.disconnect()
      val restoredClient = T3Client(scope)
      try {
        assertTrue(restoredClient.restoreShell(cached))
+       // Restored cache keeps raw groups while offline; once connect loads them, ClientState blanks group until config enables it.
+       assertEquals(listOf<ThreadGroup?>(expectedGroup, secondGroup, null), restoredClient.shellCacheEntry("env-1")?.threads?.map { it.group })
+       var blankedBeforeConfig: List<ThreadGroup?>? = null
+       restoredClient.beforeConnectPublished = { blankedBeforeConfig = restoredClient.state.value.threads.map { it.group } }
        threadGroupsEnabled.set(true)
        server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(json("""{"ticket":"ticket"}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
        restoredClient.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
-       withTimeout(5000) { restoredClient.state.first { it.threadGroupsEnabled } }
+       withTimeout(5000) { restoredClient.state.first { it.canWrite && it.threadGroupsEnabled } }
+       assertEquals(listOf<ThreadGroup?>(null, null, null), blankedBeforeConfig)
+       assertEquals(14L, withTimeout(5000) { shellAfterSequences.receive() })
        assertEquals(expectedGroup, restoredClient.state.value.threads.first { it.id == "t1" }.group)
+       assertEquals(secondGroup, restoredClient.state.value.threads.first { it.id == "t2" }.group)
      } finally { restoredClient.close() }
    } finally { client.disconnect(); scope.cancel(); runCatching { server.shutdown() } }
  }

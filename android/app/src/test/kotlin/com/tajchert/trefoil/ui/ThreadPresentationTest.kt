@@ -397,4 +397,28 @@ class ThreadPresentationTest {
         // Needs you filter & notifications only see the thread actually needing attention.
         assertEquals(listOf("a2"), threadSections(shelves, ThreadFilter.NeedsYou).single().threads.map { it.id })
     }
+
+    @Test fun interruptedSiblingKeepsWorkingGroupInWorkingWhileFailedPullsOutAndWorkingFilterDropsIdleSiblings() {
+        val gInterrupted = ThreadGroup("g-int", "Interrupted sibling")
+        val gFailed = ThreadGroup("g-fail", "Failed sibling")
+        val gPinnedWork = ThreadGroup("g-pin-work", "Pinned working")
+        val rows = listOf(
+            ThreadSummary("iw", "p", "Working", "running", createdAt = "2026-11-06T09:00:00Z", group = gInterrupted),
+            ThreadSummary("ii", "p", "Interrupted", "interrupted", createdAt = "2026-11-06T08:00:00Z", group = gInterrupted),
+            ThreadSummary("fw", "p", "Working", "running", createdAt = "2026-11-06T09:00:00Z", group = gFailed),
+            ThreadSummary("ff", "p", "Failed", "failed", createdAt = "2026-11-06T08:00:00Z", group = gFailed),
+            ThreadSummary("pw", "p", "Pinned work", "running", pinnedAt = "2026-11-06T08:00:00Z", createdAt = "2026-11-06T09:00:00Z", group = gPinnedWork),
+            ThreadSummary("pi", "p", "Pinned idle sibling", "completed", createdAt = "2026-11-06T08:30:00Z", group = gPinnedWork),
+        )
+        val shelves = threadShelves(rows, now = 0L)
+        val allSections = threadSections(shelves, ThreadFilter.All).associate { it.title to it.threads.map { t -> t.id } }
+        assertEquals(listOf("iw", "ii"), allSections["Working"])
+        assertEquals(listOf("fw", "ff"), allSections["Recent"])
+        assertEquals(listOf("pw", "pi"), allSections["Pinned"])
+
+        // Working filter drops idle/non-working siblings consistently for both pinned and unpinned groups, and count matches.
+        val workingFilterIds = threadSections(shelves, ThreadFilter.Working).single().threads.map { it.id }
+        assertEquals(listOf("pw", "iw"), workingFilterIds)
+        assertEquals(workingFilterIds.size, threadFilterCounts(shelves)[ThreadFilter.Working])
+    }
 }
