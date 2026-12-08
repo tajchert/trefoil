@@ -105,6 +105,8 @@ internal fun subagents(projection: JsonObject): List<Subagent> = projection.obje
 internal fun threadSummary(value: JsonObject, archived: Boolean = false): ThreadSummary {
     val backgroundTasks = value.objects("pendingBackgroundTasks")
     val userActionTasks = pendingBackgroundUserActionTasks(backgroundTasks)
+    val hasPendingMonitor = backgroundTasks.any(::pendingMonitorHoldsWake)
+    val latestRunBackgroundWake = value.jsonLiteralTrue("latestRunBackgroundWake")
     return ThreadSummary(
         id = value.string("id"), projectId = value.string("projectId"), title = value.string("title"),
         status = value.optionalText("status") ?: value.obj("runSummary").optionalText("status") ?: "idle",
@@ -152,11 +154,10 @@ internal fun threadSummary(value: JsonObject, archived: Boolean = false): Thread
         completionHeldBackgroundWork = pendingBackgroundWorkHoldsCompletion(backgroundTasks),
         latestRunStopRequested = value.jsonLiteralTrue("latestRunStopRequested"),
         handoff = threadHandoff(value["handoff"]),
-        latestRunBackgroundWake = value.jsonLiteralTrue("latestRunBackgroundWake"),
+        latestRunBackgroundWake = latestRunBackgroundWake,
         pendingRequestUserOnly = value.obj("pendingRuntimeRequest").jsonLiteralTrue("userOnly"),
         workflowStep = value.obj("lineage").jsonLiteralTrue("workflowStep"),
-        monitorHoldsWakeCompletion = value.jsonLiteralTrue("latestRunBackgroundWake") &&
-            backgroundTasks.any { pendingMonitorHoldsWake(it) },
+        monitorHoldsWakeCompletion = latestRunBackgroundWake && hasPendingMonitor,
         issues = threadIssueLinks(value["issues"]),
         worktreePath = value.optionalText("worktreePath")?.takeIf(String::isNotBlank),
         lastError = (value["lastError"] as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -166,7 +167,99 @@ internal fun threadSummary(value: JsonObject, archived: Boolean = false): Thread
         backgroundWorkNeedsUserAction = userActionTasks.isNotEmpty(),
         backgroundWorkUserActionAt = backgroundWorkUserActionAt(userActionTasks),
         backgroundWorkUserWaitId = backgroundWorkUserWaitId(userActionTasks),
+        hasPendingMonitor = hasPendingMonitor,
     )
+}
+
+/**
+ * Applies a sparse `thread.patched` payload (`OrchestrationV2ThreadShellPatch`) onto [existing],
+ * leaving omitted keys unchanged and returning [existing] by identity when no modeled field changes.
+ */
+internal fun applyThreadSummaryPatch(existing: ThreadSummary, patch: JsonObject): ThreadSummary {
+    if (patch.isEmpty()) return existing
+    val hasPendingRequest = "pendingRuntimeRequest" in patch
+    val pendingRequest = if (hasPendingRequest) patch.obj("pendingRuntimeRequest") else null
+    val hasModelSelection = "modelSelection" in patch
+    val modelSelection = if (hasModelSelection) patch.obj("modelSelection") else null
+    val hasLineage = "lineage" in patch
+    val lineage = if (hasLineage) patch.obj("lineage") else null
+    val hasBackgroundTasks = "pendingBackgroundTasks" in patch
+    val backgroundTasks = if (hasBackgroundTasks) patch.objects("pendingBackgroundTasks") else null
+    val userActionTasks = backgroundTasks?.let(::pendingBackgroundUserActionTasks)
+
+    val archivedAt = if ("archivedAt" in patch) patch.optionalText("archivedAt") else existing.archivedAt
+    val latestRunBackgroundWake = if ("latestRunBackgroundWake" in patch) patch.jsonLiteralTrue("latestRunBackgroundWake") else existing.latestRunBackgroundWake
+    val hasPendingMonitor = backgroundTasks?.any(::pendingMonitorHoldsWake) ?: existing.hasPendingMonitor
+
+    val next = existing.copy(
+        projectId = if ("projectId" in patch) patch.string("projectId") else existing.projectId,
+        title = if ("title" in patch) patch.string("title") else existing.title,
+        status = if ("status" in patch) patch.optionalText("status") ?: "idle" else existing.status,
+        createdAt = if ("createdAt" in patch) patch.optionalText("createdAt") else existing.createdAt,
+        updatedAt = if ("updatedAt" in patch) patch.optionalText("updatedAt") else existing.updatedAt,
+        latestUserMessageAt = if ("latestUserMessageAt" in patch) patch.optionalText("latestUserMessageAt") else existing.latestUserMessageAt,
+        latestUserAuthoredMessageAt = if ("latestUserAuthoredMessageAt" in patch) patch.optionalText("latestUserAuthoredMessageAt") else existing.latestUserAuthoredMessageAt,
+        latestUserAuthoredMessageAtPresent = if ("latestUserAuthoredMessageAt" in patch) true else existing.latestUserAuthoredMessageAtPresent,
+        archivedAt = archivedAt,
+        archived = if ("archivedAt" in patch) archivedAt != null else existing.archived,
+        pinnedAt = if ("pinnedAt" in patch) patch.optionalText("pinnedAt") else existing.pinnedAt,
+        settledAt = if ("settledAt" in patch) patch.optionalText("settledAt") else existing.settledAt,
+        settledOverride = if ("settledOverride" in patch) patch.optionalText("settledOverride") else existing.settledOverride,
+        activeOrderKey = if ("activeOrderKey" in patch) patch.optionalText("activeOrderKey") else existing.activeOrderKey,
+        pinOrderKey = if ("pinOrderKey" in patch) patch.optionalText("pinOrderKey") else existing.pinOrderKey,
+        pendingRequestKind = if (hasPendingRequest) pendingRequest!!.optionalText("kind") else existing.pendingRequestKind,
+        pendingRequestId = if (hasPendingRequest) pendingRequest!!.optionalText("id") else existing.pendingRequestId,
+        pendingRequestCreatedAt = if (hasPendingRequest) pendingRequest!!.optionalText("createdAt") else existing.pendingRequestCreatedAt,
+        pendingRequestBlocking = if (hasPendingRequest) (pendingRequest!!["blocking"] as? JsonPrimitive)?.booleanOrNull else existing.pendingRequestBlocking,
+        pendingRequestUserOnly = if (hasPendingRequest) pendingRequest!!.jsonLiteralTrue("userOnly") else existing.pendingRequestUserOnly,
+        latestMessage = if ("latestVisibleMessage" in patch) patch.obj("latestVisibleMessage").string("text") else existing.latestMessage,
+        branch = if ("branch" in patch) patch.optionalText("branch") else existing.branch,
+        model = if (hasModelSelection) modelSelection!!.optionalText("model") else existing.model,
+        modelInstanceId = if (hasModelSelection) (modelSelection!!.optionalText("instanceId") ?: modelSelection.optionalText("provider")) else existing.modelInstanceId,
+        blockedOnThreadWait = if ("blockedOnThreadWait" in patch) (patch["blockedOnThreadWait"] as? JsonPrimitive)?.booleanOrNull else existing.blockedOnThreadWait,
+        activityRunStatus = if ("activityRunStatus" in patch) patch.optionalText("activityRunStatus") else existing.activityRunStatus,
+        activityRunStatusPresent = if ("activityRunStatus" in patch) true else existing.activityRunStatusPresent,
+        snoozedUntil = if ("snoozedUntil" in patch) patch.optionalText("snoozedUntil") else existing.snoozedUntil,
+        unsettledAt = if ("unsettledAt" in patch) patch.optionalText("unsettledAt") else existing.unsettledAt,
+        latestRunRequestedAt = if ("latestRunRequestedAt" in patch) patch.optionalText("latestRunRequestedAt") else existing.latestRunRequestedAt,
+        latestRunCompletedAt = if ("latestRunCompletedAt" in patch) patch.optionalText("latestRunCompletedAt") else existing.latestRunCompletedAt,
+        latestRunStartedAt = if ("latestRunStartedAt" in patch) patch.optionalText("latestRunStartedAt") else existing.latestRunStartedAt,
+        activityRunStartedAt = if ("activityRunStartedAt" in patch) patch.optionalText("activityRunStartedAt") else existing.activityRunStartedAt,
+        activityRunStartedAtPresent = if ("activityRunStartedAt" in patch) true else existing.activityRunStartedAtPresent,
+        latestRunId = if ("latestRunId" in patch) patch.optionalText("latestRunId") else existing.latestRunId,
+        activeRunId = if ("activeRunId" in patch) patch.optionalText("activeRunId") else existing.activeRunId,
+        providerInstanceId = if ("providerInstanceId" in patch) patch.optionalText("providerInstanceId") else existing.providerInstanceId,
+        providerInstanceHistory = if ("providerInstanceHistory" in patch) {
+            (patch["providerInstanceHistory"] as? JsonArray).orEmpty()
+                .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) }
+        } else existing.providerInstanceHistory,
+        parentThreadId = if (hasLineage) lineage!!.optionalText("parentThreadId") else existing.parentThreadId,
+        relationshipToParent = if (hasLineage) lineage!!.optionalText("relationshipToParent") else existing.relationshipToParent,
+        sideChat = if (hasLineage) (lineage!!["sideChat"] as? JsonPrimitive)?.booleanOrNull == true else existing.sideChat,
+        workflowStep = if (hasLineage) lineage!!.jsonLiteralTrue("workflowStep") else existing.workflowStep,
+        creationSource = if ("creationSource" in patch) patch.optionalText("creationSource") else existing.creationSource,
+        deletedAt = if ("deletedAt" in patch) patch.optionalText("deletedAt") else existing.deletedAt,
+        activeProviderThreadId = if ("activeProviderThreadId" in patch) patch.optionalText("activeProviderThreadId") else existing.activeProviderThreadId,
+        snoozedAt = if ("snoozedAt" in patch) patch.optionalText("snoozedAt") else existing.snoozedAt,
+        pendingGuestMessageCount = if ("pendingGuestMessageCount" in patch) (patch["pendingGuestMessageCount"] as? JsonPrimitive)?.intOrNull ?: 0 else existing.pendingGuestMessageCount,
+        interactionMode = if ("interactionMode" in patch) patch.optionalText("interactionMode") else existing.interactionMode,
+        hasActionableProposedPlan = if ("hasActionableProposedPlan" in patch) (patch["hasActionableProposedPlan"] as? JsonPrimitive)?.booleanOrNull == true else existing.hasActionableProposedPlan,
+        completionHeldBackgroundWork = if (hasBackgroundTasks) pendingBackgroundWorkHoldsCompletion(backgroundTasks!!) else existing.completionHeldBackgroundWork,
+        latestRunStopRequested = if ("latestRunStopRequested" in patch) patch.jsonLiteralTrue("latestRunStopRequested") else existing.latestRunStopRequested,
+        handoff = if ("handoff" in patch) threadHandoff(patch["handoff"]) else existing.handoff,
+        latestRunBackgroundWake = latestRunBackgroundWake,
+        monitorHoldsWakeCompletion = latestRunBackgroundWake && hasPendingMonitor,
+        issues = if ("issues" in patch) threadIssueLinks(patch["issues"]) else existing.issues,
+        worktreePath = if ("worktreePath" in patch) patch.optionalText("worktreePath")?.takeIf(String::isNotBlank) else existing.worktreePath,
+        lastError = if ("lastError" in patch) (patch["lastError"] as? JsonPrimitive)?.takeIf { it.isString }?.content else existing.lastError,
+        linkOrigin = if ("linkOrigin" in patch) threadLinkOrigin(patch["linkOrigin"]) else existing.linkOrigin,
+        delegatedFrom = if ("delegatedFrom" in patch) threadDelegatedFrom(patch["delegatedFrom"]) else existing.delegatedFrom,
+        backgroundWorkNeedsUserAction = if (userActionTasks != null) userActionTasks.isNotEmpty() else existing.backgroundWorkNeedsUserAction,
+        backgroundWorkUserActionAt = if (userActionTasks != null) backgroundWorkUserActionAt(userActionTasks) else existing.backgroundWorkUserActionAt,
+        backgroundWorkUserWaitId = if (userActionTasks != null) backgroundWorkUserWaitId(userActionTasks) else existing.backgroundWorkUserWaitId,
+        hasPendingMonitor = hasPendingMonitor,
+    )
+    return if (next == existing) existing else next
 }
 
 /** Only a JSON `true` literal; a quoted "true" or any other type reads as absent. */

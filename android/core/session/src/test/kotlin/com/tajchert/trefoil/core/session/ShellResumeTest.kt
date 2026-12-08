@@ -39,8 +39,15 @@ class ShellResumeTest {
         assertEquals(true, fresh["requestCompletionMarker"]?.jsonPrimitive?.booleanOrNull)
         assertEquals(false, fresh["omitIdleSubagents"]?.jsonPrimitive?.booleanOrNull)
         assertEquals(false, fresh["omitOlderSettled"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(true, fresh["compactShell"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(true, fresh["compactIds"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(true, fresh["acceptShellDeltas"]?.jsonPrimitive?.booleanOrNull)
         assertNull(fresh["httpSnapshotFallback"])
-        assertEquals(12L, shellSubscribeInput(12)["afterSequence"]?.jsonPrimitive?.longOrNull)
+        val resumed = shellSubscribeInput(12)
+        assertEquals(12L, resumed["afterSequence"]?.jsonPrimitive?.longOrNull)
+        assertEquals(true, resumed["compactShell"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(true, resumed["compactIds"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(true, resumed["acceptShellDeltas"]?.jsonPrimitive?.booleanOrNull)
     }
 
     @Test fun cursorFollowsAuthoritativeSnapshotsAndDeltasButNotEnrichment() {
@@ -848,6 +855,153 @@ class ShellResumeTest {
             assertEquals(2, f.client.state.value.threads.size)
             f.chunk(resumed, """{"kind":"synchronized"}""")
             assertTrue(f.client.state.value.shellLive)
+        }
+    }
+
+    @Test fun throughSequenceAdvancesResumedCursorOnlyBeforeAuthoritativeSnapshot() {
+        val resume = ShellResume { 1_000 }
+        // Resumed without authoritative snapshot: throughSequence advances the cursor.
+        resume.begin("env", origin, rows, setOf("env"))
+        resume.record(snapshot(10))
+        resume.begin("env", origin, rows, setOf("env"))
+        resume.record(item("""{"kind":"synchronized","throughSequence":15}"""))
+        assertEquals(15L, resume.cursor("env")?.sequence)
+        // A second synchronized or lower throughSequence never moves it again.
+        resume.record(item("""{"kind":"synchronized","throughSequence":25}"""))
+        assertEquals(15L, resume.cursor("env")?.sequence)
+
+        // Authoritative snapshot on a resumed attempt blocks throughSequence from overwriting it.
+        resume.begin("env", origin, rows, setOf("env"))
+        resume.record(snapshot(20))
+        resume.record(item("""{"kind":"synchronized","throughSequence":99}"""))
+        assertEquals(20L, resume.cursor("env")?.sequence)
+
+        // Fresh (non-resumed) connect blocks throughSequence from advancing past snapshotSequence.
+        resume.beginBeforeOrigin("env", setOf("env"))
+        resume.originKnown(origin)
+        resume.record(snapshot(30))
+        resume.record(item("""{"kind":"synchronized","throughSequence":99}"""))
+        assertEquals(30L, resume.cursor("env")?.sequence)
+    }
+
+    @Test fun compactSnapshotWithIdsCursorHeartbeatsAndThreadPatchedAdvanceCursor() = runBlocking {
+        Fixture().use { f ->
+            val first = f.connect()
+            f.chunk(
+                first,
+                """{
+                    "kind":"snapshot",
+                    "compactShell":true,
+                    "ids":["p","/fixture/p","codex-1","gpt-5.4"],
+                    "snapshot":{
+                        "schemaVersion":2,
+                        "snapshotSequence":10,
+                        "projects":[{"id":0,"title":"Project","workspaceRoot":1,"createdAt":"2026-10-01T00:00:00Z"}],
+                        "threads":[
+                            {"id":"a","projectId":0,"title":"Alpha","modelSelection":{"instanceId":2,"model":3},"branch":"main","createdAt":"2026-10-01T00:00:00Z"},
+                            {"id":"b","projectId":0,"title":"Beta","modelSelection":{"instanceId":2,"model":3},"createdAt":"2026-10-01T00:00:00Z"}
+                        ]
+                    }
+                },{"kind":"synchronized"}""",
+            )
+            assertTrue(f.client.state.value.canWrite)
+            val beforeCursorThreads = f.client.state.value.threads
+            assertEquals("codex-1", beforeCursorThreads.first { it.id == "a" }.providerInstanceId)
+            assertNull(beforeCursorThreads.first { it.id == "a" }.latestRunCompletedAt)
+
+            // Cursor heartbeat advances cursor sequence without replacing the thread list.
+            f.chunk(first, """{"kind":"cursor","sequence":11}""")
+            assertSame(beforeCursorThreads, f.client.state.value.threads)
+            assertEquals(11L, f.client.shellCacheEntry("env")?.cursor?.sequence)
+
+            // Sparse thread.patched updates only the patched fields and preserves untouched ones.
+            f.chunk(first, """{"kind":"thread.patched","sequence":12,"location":"active","threadId":"a","patch":{"title":"Alpha patched","status":"running","activityRunStatus":"running"}}""")
+            val patchedA = f.client.state.value.threads.first { it.id == "a" }
+            assertEquals("Alpha patched", patchedA.title)
+            assertEquals("running", patchedA.status)
+            assertEquals("running", patchedA.activityRunStatus)
+            assertEquals("main", patchedA.branch)
+            assertEquals("codex-1", patchedA.providerInstanceId)
+            assertEquals("Beta", f.client.state.value.threads.first { it.id == "b" }.title)
+            assertEquals(12L, f.client.shellCacheEntry("env")?.cursor?.sequence)
+
+            // Compact thread.updated and project.updated also expand cleanly.
+            f.chunk(first, """{"kind":"project.updated","sequence":13,"compactShell":true,"project":{"id":"p","title":"Renamed Project","workspaceRoot":"/fixture/p","createdAt":"2026-10-01T00:00:00Z"}}""")
+            assertEquals("Renamed Project", f.client.state.value.projects.single().title)
+            f.chunk(first, """{"kind":"thread.updated","sequence":14,"location":"active","compactShell":true,"thread":{"id":"c","projectId":"p","title":"Gamma","modelSelection":{"instanceId":"codex-1","model":"gpt-5.4"},"createdAt":"2026-10-01T00:00:00Z"}}""")
+            assertEquals("codex-1", f.client.state.value.threads.first { it.id == "c" }.providerInstanceId)
+
+            f.client.disconnect()
+            assertEquals(14L, f.connect().afterSequence)
+        }
+    }
+
+    @Test fun staleMissingPatchIsIgnoredWhileLiveMissingPatchTriggersFullReload() = runBlocking {
+        Fixture().use { f ->
+            val first = f.connect()
+            f.chunk(first, """${Fixture.shell(10, Fixture.project, Fixture.thread("a"))}, {"kind":"synchronized"}""")
+
+            // Stale patch (seq <= 10) for an absent thread must not reload; valid live patch (seq = 11) applies.
+            f.chunk(first, """{"kind":"thread.patched","sequence":10,"location":"active","threadId":"missing","patch":{"title":"Stale"}},{"kind":"thread.patched","sequence":11,"location":"active","threadId":"a","patch":{"title":"A1"}}""")
+            assertEquals("A1", f.client.state.value.threads.single().title)
+            assertTrue(f.client.state.value.canWrite)
+            assertTrue("No reload on stale patch", f.shells.tryReceive().isFailure)
+
+            // Live patch for an absent active thread stops cursor advancement and reloads a full snapshot.
+            first.first.send("""{"_tag":"Chunk","requestId":"${first.second}","values":[{"kind":"thread.patched","sequence":12,"location":"active","threadId":"missing","patch":{"title":"Gone"}},{"kind":"cursor","sequence":13}]}""")
+            assertEquals(first.second, withTimeout(5000) { f.interrupts.receive() })
+            val reloaded = f.nextShell()
+            assertNull("Reload after missing patch target drops cursor", reloaded.afterSequence)
+            assertFalse("Writes disabled while full snapshot reloads", f.client.state.value.canWrite)
+            assertEquals("Existing rows stay visible until reload completes", listOf("a"), f.client.state.value.threads.map { it.id })
+
+            f.chunk(reloaded, """${Fixture.shell(20, Fixture.project, Fixture.thread("b", "Recovered"))}, {"kind":"synchronized"}""")
+            assertTrue(f.client.state.value.canWrite)
+            assertEquals(listOf("b"), f.client.state.value.threads.map { it.id })
+            f.client.disconnect()
+            assertEquals(20L, f.connect().afterSequence)
+        }
+    }
+
+    @Test fun sameChunkMissingPatchDiscardsBatchBeforeSynchronizedThroughSequence() = runBlocking {
+        Fixture().use { f ->
+            val first = f.connect()
+            f.chunk(first, """${Fixture.shell(10, Fixture.project, Fixture.thread("a", "Original"))}, {"kind":"synchronized"}""")
+            f.client.disconnect()
+
+            val resumed = f.connect()
+            assertEquals(10L, resumed.afterSequence)
+            // [validDelta, missingPatch, synchronized(throughSequence)] in one chunk must reject the batch before synchronized.
+            resumed.first.send("""{"_tag":"Chunk","requestId":"${resumed.second}","values":[
+                {"kind":"thread.updated","sequence":11,"location":"active","thread":${Fixture.thread("a", "ShouldNotCommit")}},
+                {"kind":"thread.patched","sequence":12,"location":"active","threadId":"missing","patch":{"title":"Missing"}},
+                {"kind":"synchronized","throughSequence":19}
+            ]}""")
+            assertEquals(resumed.second, withTimeout(5000) { f.interrupts.receive() })
+            val reloaded = f.nextShell()
+            assertNull(reloaded.afterSequence)
+            assertFalse(f.client.state.value.canWrite)
+            assertEquals("Original", f.client.state.value.threads.single().title)
+
+            // Late trailing items on the invalidated stream are ignored.
+            resumed.first.send("""{"_tag":"Chunk","requestId":"${resumed.second}","values":[{"kind":"synchronized","throughSequence":25}]}""")
+            delay(50)
+            assertFalse(f.client.state.value.canWrite)
+
+            f.chunk(reloaded, """${Fixture.shell(30, Fixture.project, Fixture.thread("a", "Reloaded"))}, {"kind":"synchronized"}""")
+            assertTrue(f.client.state.value.canWrite)
+            assertEquals("Reloaded", f.client.state.value.threads.single().title)
+            f.client.disconnect()
+            assertEquals(30L, f.connect().afterSequence)
+        }
+    }
+
+    @Test fun unsupportedCompactShellVersionFailsSessionCleanly() = runBlocking {
+        Fixture().use { f ->
+            val first = f.connect()
+            first.first.send("""{"_tag":"Chunk","requestId":"${first.second}","values":[{"kind":"snapshot","compactShell":2,"snapshot":{"snapshotSequence":1,"projects":[],"threads":[]}}]}""")
+            withTimeout(5000) { while (f.client.state.value.connection != ConnectionStatus.Error) yield() }
+            assertFalse(f.client.state.value.canWrite)
         }
     }
 }

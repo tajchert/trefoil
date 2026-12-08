@@ -53,9 +53,10 @@ internal fun shellSubscribeInput(afterSequence: Long?): JsonObject = buildJsonOb
     put("requestCompletionMarker", true)
     // Native grouping needs complete lineage and all settled rows for exact counts.
     put("omitIdleSubagents", false); put("omitOlderSettled", false)
+    put("compactShell", true); put("compactIds", true); put("acceptShellDeltas", true)
 }
 
-private val shellDeltaKinds = setOf("project.updated", "project.removed", "thread.updated", "thread.removed")
+private val shellDeltaKinds = setOf("project.updated", "project.removed", "thread.updated", "thread.patched", "thread.removed", "cursor")
 
 private fun JsonObject.sequence(key: String): Long? =
     (this[key] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull?.takeIf { it >= 0 }
@@ -72,12 +73,18 @@ private fun JsonObject.sequence(key: String): Long? =
  */
 internal class ShellResume(private val clockMillis: () -> Long = System::currentTimeMillis) {
     private val cursors = mutableMapOf<String, ShellCursor>()
+    private val sequences = mutableMapOf<String, Long>()
     private var active: ShellOrigin? = null
     private var activeEnvironmentId: String? = null
     /** The active subscription started before its origin was known; see [beginBeforeOrigin]. */
     private var originPending = false
+    private var replaying = false
+    private var waitingForSync = false
+    private var receivedAuthoritativeSnapshot = false
 
     fun cursor(environmentId: String): ShellCursor? = cursors[environmentId]
+
+    fun sequence(environmentId: String): Long? = sequences[environmentId]
 
     /**
      * Whether [environmentId] has a cursor that could resume [rows] if the server origin still matches. False means
@@ -95,10 +102,13 @@ internal class ShellResume(private val clockMillis: () -> Long = System::current
      */
     fun beginBeforeOrigin(environmentId: String, retainedEnvironments: Set<String>) {
         cursors.keys.retainAll(retainedEnvironments + environmentId)
+        sequences.keys.retainAll(retainedEnvironments + environmentId)
         activeEnvironmentId = environmentId
         active = null
         originPending = true
+        replaying = false; waitingForSync = true; receivedAuthoritativeSnapshot = false
         cursors.remove(environmentId)
+        sequences.remove(environmentId)
     }
 
     /** The origin of a subscription started with [beginBeforeOrigin]; a no-op otherwise. */
@@ -118,6 +128,7 @@ internal class ShellResume(private val clockMillis: () -> Long = System::current
      */
     fun begin(environmentId: String, origin: ShellOrigin?, rows: ShellRows, retainedEnvironments: Set<String>): Long? {
         cursors.keys.retainAll(retainedEnvironments + environmentId)
+        sequences.keys.retainAll(retainedEnvironments + environmentId)
         activeEnvironmentId = environmentId
         active = origin
         originPending = false
@@ -125,8 +136,10 @@ internal class ShellResume(private val clockMillis: () -> Long = System::current
         val age = cursor?.let { clockMillis() - it.snapshotAtMillis }
         val resumable = cursor != null && cursor.rows.sameAs(rows) && origin != null && cursor.origin == origin &&
             age != null && age in 0 until SHELL_RESUME_MAX_AGE_MS
-        if (!resumable) { cursors.remove(environmentId); return null }
-        return cursor!!.sequence
+        replaying = resumable; waitingForSync = true; receivedAuthoritativeSnapshot = false
+        if (!resumable) { cursors.remove(environmentId); sequences.remove(environmentId); return null }
+        sequences[environmentId] = cursor.sequence
+        return cursor.sequence
     }
 
     /**
@@ -137,32 +150,60 @@ internal class ShellResume(private val clockMillis: () -> Long = System::current
     fun restore(environmentId: String, cursor: ShellCursor) {
         if (cursor.origin == null || cursor.origin.environmentId != environmentId || cursor.sequence < 0) return
         cursors[environmentId] = cursor
+        sequences[environmentId] = cursor.sequence
     }
 
     /** Drops the active environment's cursor; the next subscription loads a snapshot. */
-    fun invalidate() { activeEnvironmentId?.let(cursors::remove) }
+    fun invalidate() {
+        activeEnvironmentId?.let { cursors.remove(it); sequences.remove(it) }
+        replaying = false; waitingForSync = true; receivedAuthoritativeSnapshot = false
+    }
 
     /** Drops the cursor of [environmentId], or every cursor when null. */
-    fun forget(environmentId: String?) { if (environmentId == null) cursors.clear() else cursors.remove(environmentId) }
+    fun forget(environmentId: String?) {
+        if (environmentId == null) { cursors.clear(); sequences.clear() }
+        else { cursors.remove(environmentId); sequences.remove(environmentId) }
+    }
 
     /** Records [item] after the client applied it to the active environment's rows, which are now [rows]. */
     fun applied(item: JsonObject, rows: ShellRows) {
         val environmentId = activeEnvironmentId ?: return
         when ((item["kind"] as? JsonPrimitive)?.takeIf { it.isString }?.content) {
             "snapshot" -> if (item["resolvedRepositoryIdentityRoots"] !is JsonArray) {
+                receivedAuthoritativeSnapshot = true
                 val origin = active
                 val sequence = (item["snapshot"] as? JsonObject)?.sequence("snapshotSequence")
-                if ((origin == null && !originPending) || sequence == null) cursors.remove(environmentId)
-                else cursors[environmentId] = ShellCursor(origin, sequence, clockMillis(), rows)
+                if (sequence == null) { cursors.remove(environmentId); sequences.remove(environmentId) }
+                else {
+                    sequences[environmentId] = sequence
+                    if (origin == null && !originPending) cursors.remove(environmentId)
+                    else cursors[environmentId] = ShellCursor(origin, sequence, clockMillis(), rows)
+                }
                 return
             }
-            "snapshot-required" -> { cursors.remove(environmentId); return }
+            "snapshot-required" -> { cursors.remove(environmentId); sequences.remove(environmentId); return }
             in shellDeltaKinds -> {
-                val cursor = cursors[environmentId] ?: return
                 val sequence = item.sequence("sequence")
-                if (sequence == null || cursor.origin != active) { cursors.remove(environmentId); return }
+                if (sequence == null) { cursors.remove(environmentId); sequences.remove(environmentId); return }
+                sequences[environmentId]?.let { prev -> sequences[environmentId] = maxOf(sequence, prev) }
+                val cursor = cursors[environmentId] ?: return
+                if (cursor.origin != active) { cursors.remove(environmentId); return }
                 cursors[environmentId] = cursor.copy(sequence = maxOf(sequence, cursor.sequence), rows = rows)
                 return
+            }
+            "synchronized" -> {
+                val wasWaiting = waitingForSync
+                waitingForSync = false
+                val through = item.sequence("throughSequence")
+                if (wasWaiting && replaying && !receivedAuthoritativeSnapshot && through != null) {
+                    sequences[environmentId]?.let { prev -> if (through > prev) sequences[environmentId] = through }
+                    cursors[environmentId]?.let { cursor ->
+                        if (cursor.origin == active && through > cursor.sequence) {
+                            cursors[environmentId] = cursor.copy(sequence = through, rows = rows)
+                            return
+                        }
+                    }
+                }
             }
         }
         // Enrichment and markers keep the sequence; the rows they leave are still the cursor's.

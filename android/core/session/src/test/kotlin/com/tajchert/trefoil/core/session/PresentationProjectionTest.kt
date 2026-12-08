@@ -1,6 +1,7 @@
 package com.tajchert.trefoil.core.session
 
 import com.tajchert.trefoil.core.model.*
+import com.tajchert.trefoil.core.protocol.*
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.*
@@ -487,5 +488,79 @@ class PresentationProjectionTest {
         ]}"""))
         assertEquals("2026-12-07T12:00:10.000Z", unparseable.backgroundWorkUserActionAt)
         assertEquals("background:good@2026-12-07T12:00:10.000Z", unparseable.backgroundWorkUserWaitId)
+    }
+
+    @Test fun sparseThreadPatchUpdatesOnlyProvidedFieldsAndRecomputesCoupledMonitorWake() {
+        val base = threadSummary(fixture("""{
+            "id":"t1","projectId":"p1","title":"Original","status":"idle",
+            "modelSelection":{"instanceId":"codex","model":"gpt-5.4"},
+            "providerInstanceId":"codex",
+            "latestRunId":"r1","latestRunCompletedAt":null,"latestRunBackgroundWake":false,
+            "pendingBackgroundTasks":[{"taskId":"watch","kind":"monitor"}],
+            "lastError":"stale error"
+        }"""))
+        assertFalse(base.monitorHoldsWakeCompletion)
+        assertTrue(base.hasPendingMonitor)
+
+        // Unmodeled-only patch keeps the exact same ThreadSummary instance.
+        assertSame(base, applyThreadSummaryPatch(base, fixture("""{"itemCount":7}""")))
+
+        // Flipping latestRunBackgroundWake alone recomputes monitorHoldsWakeCompletion from persisted hasPendingMonitor.
+        val woken = applyThreadSummaryPatch(base, fixture("""{"latestRunBackgroundWake":true,"status":"running"}"""))
+        assertTrue(woken.latestRunBackgroundWake)
+        assertTrue(woken.monitorHoldsWakeCompletion)
+        assertEquals("Original", woken.title)
+        assertEquals("gpt-5.4", woken.model)
+        assertEquals("stale error", woken.lastError)
+
+        // Clearing pendingBackgroundTasks and lastError clears monitorHoldsWakeCompletion and lastError while preserving title.
+        val cleared = applyThreadSummaryPatch(woken, fixture("""{
+            "pendingBackgroundTasks":[],
+            "lastError":null,
+            "pendingRuntimeRequest":{"id":"req-1","kind":"user_input","createdAt":"2026-12-08T10:00:00Z","userOnly":true}
+        }"""))
+        assertFalse(cleared.monitorHoldsWakeCompletion)
+        assertFalse(cleared.hasPendingMonitor)
+        assertNull(cleared.lastError)
+        assertEquals("user_input", cleared.pendingRequestKind)
+        assertEquals("req-1", cleared.pendingRequestId)
+        assertEquals(true, cleared.pendingRequestUserOnly)
+
+        val requestCleared = applyThreadSummaryPatch(cleared, fixture("""{"pendingRuntimeRequest":null,"title":"Renamed"}"""))
+        assertNull(requestCleared.pendingRequestKind)
+        assertNull(requestCleared.pendingRequestId)
+        assertFalse(requestCleared.pendingRequestUserOnly)
+        assertEquals("Renamed", requestCleared.title)
+    }
+
+    @Test fun expandedCompactThreadSummaryMatchesUncompactedSemantics() {
+        val compact = fixture("""{
+            "kind":"snapshot",
+            "compactShell":true,
+            "ids":["p1","/w","codex","gpt-5.4","t1","run-1"],
+            "snapshot":{
+                "snapshotSequence":5,
+                "projects":[{"id":0,"title":"P","workspaceRoot":1,"createdAt":"2026-10-01T00:00:00Z"}],
+                "threads":[{
+                    "id":4,"projectId":0,"title":"Compact",
+                    "modelSelection":{"instanceId":2,"model":3},
+                    "latestRunId":5,
+                    "createdAt":"2026-10-01T00:00:00Z"
+                }]
+            }
+        }""")
+        val expandedThread = ShellWire.expandStreamItem(compact).obj("snapshot").objects("threads").single()
+        val summary = threadSummary(expandedThread)
+        assertEquals("t1", summary.id)
+        assertEquals("p1", summary.projectId)
+        assertEquals("codex", summary.providerInstanceId)
+        assertEquals("gpt-5.4", summary.model)
+        assertEquals("web", summary.creationSource)
+        assertEquals("default", summary.interactionMode)
+        assertEquals("2026-10-01T00:00:00Z", summary.updatedAt)
+        assertNull("Explicitly expanded null must not synthesize latestRunCompletedAt", summary.latestRunCompletedAt)
+        assertTrue(summary.activityRunStartedAtPresent)
+        assertTrue(summary.activityRunStatusPresent)
+        assertTrue(summary.latestUserAuthoredMessageAtPresent)
     }
 }

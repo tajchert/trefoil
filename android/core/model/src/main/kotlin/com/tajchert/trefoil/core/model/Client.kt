@@ -83,6 +83,8 @@ data class ThreadSummary(
     val backgroundWorkUserActionAt: String? = null,
     /** T3 `subagentUserWait` id for the winning `needsUserAction` background task (`background:<taskId>[@<at>]`). */
     val backgroundWorkUserWaitId: String? = null,
+    /** Whether `pendingBackgroundTasks[]` holds a non-pull-request-watch monitor (needed for sparse `latestRunBackgroundWake` patches). */
+    val hasPendingMonitor: Boolean = false,
     /** Derived from child shells for presentation; never supplied by a shell row, so never cached. */
     @Transient val pendingChildRequestKind: String? = null,
 )

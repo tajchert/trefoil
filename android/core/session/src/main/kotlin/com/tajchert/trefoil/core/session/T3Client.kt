@@ -1169,6 +1169,7 @@ class T3Client(
                 if (pullRequestStream != null) (frame["values"] as? JsonArray)?.forEach(pullRequestStream.onValue)
                 // The suggestion stream's items may be `null` (no suggestion); it gets them as an empty object.
                 else if (id == suggestionSubscription) (frame["values"] as? JsonArray)?.forEach { streams[id]?.invoke(it as? JsonObject ?: JsonObject(emptyMap())) }
+                else if (id == shellSubscription) applyShellChunk(id, frame.objects("values"))
                 else frame.objects("values").forEach { streams[id]?.invoke(it) }
                 send(EffectRpc.signal("Ack", id))
             }
@@ -1891,7 +1892,7 @@ class T3Client(
     /** Every shell stream starts unsynchronized: its rows become a checkpoint only from its own marker on. */
     private fun subscribeShellStream(afterSequence: Long?): String {
         shellSynced = false
-        return subscribe("orchestration.subscribeShell", shellSubscribeInput(afterSequence), ::shellItem)
+        return subscribe("orchestration.subscribeShell", shellSubscribeInput(afterSequence)) {}
     }
     /**
      * Records the shown rows and cursor as the environment's checkpoint ([shellCacheEntry]) and emits
@@ -1910,51 +1911,104 @@ class T3Client(
         shellCheckpoints[id] = ShellCheckpoint(current.projects, current.threads, stored)
         checkpoints.tryEmit(id)
     }
-    private fun shellItem(item: JsonObject) {
-        if (item.string("kind") == "snapshot-required") {
-            // Only sent for `httpSnapshotFallback`, which Trefoil never asks for: drop the cursor and load a socket snapshot.
-            shellResume.invalidate()
-            shellSubscription?.let { streams.remove(it); runCatching { send(EffectRpc.signal("Interrupt", it)) } }
-            shellReady = false; shellReplaying = false; writable()
-            shellSubscription = subscribeShellStream(null)
-            return
-        }
-        when (item.string("kind")) {
-            "snapshot" -> {
-                val snapshot = item.obj("snapshot")
-                val projects = snapshot.objects("projects").map(::project)
-                if (item["resolvedRepositoryIdentityRoots"] is JsonArray) {
-                    // T3 marks project-only enrichment as a snapshot with empty thread arrays.
-                    // It supplements repository identity; it is never an authoritative thread reset.
-                    update { current -> current.copy(projects = current.projects.filterNot { p -> projects.any { it.id == p.id } } + projects) }
-                } else {
-                    // An authoritative snapshot: from here on an empty list means "no threads", not "loading".
-                    update { it.copy(projects = projects, threads = snapshot.objects("threads").map { threadSummary(it) } + snapshot.objects("archivedThreads").map { threadSummary(it, archived = true) }, shellLoaded = true) }
+    private fun triggerShellSnapshotReload() {
+        shellResume.invalidate()
+        shellSubscription?.let { streams.remove(it); runCatching { send(EffectRpc.signal("Interrupt", it)) } }
+        shellReady = false; shellReplaying = false; writable()
+        shellSubscription = subscribeShellStream(null)
+    }
+    private fun applyShellChunk(streamId: String, rawValues: List<JsonObject>) {
+        if (streamId != shellSubscription || streams[streamId] == null) return
+        val items = rawValues.map(ShellWire::expandStreamItem)
+        val deltas = mutableListOf<JsonObject>()
+        for (item in items) {
+            if (streamId != shellSubscription) return
+            when (item.string("kind")) {
+                "snapshot-required" -> { triggerShellSnapshotReload(); return }
+                "snapshot" -> {
+                    if (!flushShellDeltas(deltas)) { triggerShellSnapshotReload(); return }
+                    deltas.clear()
+                    val snapshot = item.obj("snapshot")
+                    val projects = snapshot.objects("projects").map(::project)
+                    if (item["resolvedRepositoryIdentityRoots"] is JsonArray) {
+                        // T3 marks project-only enrichment as a snapshot with empty thread arrays.
+                        // It supplements repository identity; it is never an authoritative thread reset.
+                        update { current -> current.copy(projects = current.projects.filterNot { p -> projects.any { it.id == p.id } } + projects) }
+                    } else {
+                        // An authoritative snapshot: from here on an empty list means "no threads", not "loading".
+                        update { it.copy(projects = projects, threads = snapshot.objects("threads").map { threadSummary(it) } + snapshot.objects("archivedThreads").map { threadSummary(it, archived = true) }, shellLoaded = true) }
+                    }
+                    shellResume.applied(item, ShellRows(state.value.projects, state.value.threads))
+                    if (shellSynced) { checkpointShell(marker = false); inspector.shellChanged(state.value.threads) }
                 }
+                "synchronized" -> {
+                    if (!flushShellDeltas(deltas)) { triggerShellSnapshotReload(); return }
+                    deltas.clear()
+                    shellReady = true; shellSynced = true; writable()
+                    shellRefresh?.complete(Unit); shellRefresh = null; shellReplaying = false
+                    shellLive()
+                    deferredThread?.let { id ->
+                        deferredThread = null
+                        if (state.value.selectedThreadId == id && state.value.connection == ConnectionStatus.Connected) {
+                            if (state.value.threads.any { it.id == id }) selectThreadNow(id) else clearThreadSelection()
+                        }
+                    }
+                    shellResume.applied(item, ShellRows(state.value.projects, state.value.threads))
+                    if (shellSynced) { checkpointShell(marker = true); inspector.shellChanged(state.value.threads) }
+                }
+                else -> deltas += item
             }
-            "project.updated" -> { val value = project(item.obj("project")); update { it.copy(projects = it.projects.filterNot { p -> p.id == value.id } + value) } }
-            "project.removed" -> update { it.copy(projects = it.projects.filterNot { p -> p.id == item.string("projectId") }) }
-            "thread.updated" -> { val value = threadSummary(item.obj("thread"), archived = item.string("location") == "archive"); update { it.copy(threads = it.threads.filterNot { t -> t.id == value.id } + value) } }
-            // Archive moves send `thread.removed` for the old location; it must not drop the row now in the other one.
-            "thread.removed" -> {
-                val archived = when (item.string("location")) { "archive" -> true; "active" -> false; else -> null }
-                update { it.copy(threads = it.threads.filterNot { t -> t.id == item.string("threadId") && (archived == null || (t.archived || t.archivedAt != null) == archived) }) }
-            }
-            "synchronized" -> {
-                shellReady = true; shellSynced = true; writable()
-                shellRefresh?.complete(Unit); shellRefresh = null; shellReplaying = false
-                shellLive()
-                deferredThread?.let { id ->
-                    deferredThread = null
-                    if (state.value.selectedThreadId == id && state.value.connection == ConnectionStatus.Connected) {
-                        if (state.value.threads.any { it.id == id }) selectThreadNow(id) else clearThreadSelection()
+        }
+        if (!flushShellDeltas(deltas)) { triggerShellSnapshotReload(); return }
+    }
+    /**
+     * Applies buffered shell deltas atomically against the current snapshot rows. Returns false when a live
+     * `thread.patched` targets an active thread absent from the snapshot, discarding the uncommitted batch so
+     * the caller reloads a full snapshot without advancing the cursor past it.
+     */
+    private fun flushShellDeltas(deltas: List<JsonObject>): Boolean {
+        if (deltas.isEmpty()) return true
+        val envId = state.value.environment?.id
+        var sequence: Long? = envId?.let(shellResume::sequence)
+        var projects = state.value.projects
+        var threads = state.value.threads
+        val applied = mutableListOf<JsonObject>()
+        for (delta in deltas) {
+            val deltaSeq = (delta["sequence"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull?.takeIf { it >= 0 }
+            if (deltaSeq != null && sequence != null && deltaSeq <= sequence) continue
+            when (delta.string("kind")) {
+                "cursor" -> Unit
+                "project.updated" -> { val value = project(delta.obj("project")); projects = projects.filterNot { it.id == value.id } + value }
+                "project.removed" -> projects = projects.filterNot { it.id == delta.string("projectId") }
+                "thread.updated" -> { val value = threadSummary(delta.obj("thread"), archived = delta.string("location") == "archive"); threads = threads.filterNot { it.id == value.id } + value }
+                "thread.patched" -> {
+                    val threadId = delta.string("threadId")
+                    if (delta.string("location") == "active") {
+                        val index = threads.indexOfFirst { it.id == threadId && !it.archived }
+                        if (index < 0) return false
+                        val existing = threads[index]
+                        val patched = applyThreadSummaryPatch(existing, delta.obj("patch"))
+                        if (patched !== existing) threads = threads.toMutableList().apply { set(index, patched) }
+                    } else {
+                        threads = threads.filterNot { it.id == threadId }
                     }
                 }
+                // Archive moves send `thread.removed` for the old location; it must not drop the row now in the other one.
+                "thread.removed" -> {
+                    val archived = when (delta.string("location")) { "archive" -> true; "active" -> false; else -> null }
+                    threads = threads.filterNot { it.id == delta.string("threadId") && (archived == null || (it.archived || it.archivedAt != null) == archived) }
+                }
             }
+            sequence = if (deltaSeq != null && sequence != null) maxOf(deltaSeq, sequence) else if (deltaSeq == null) null else sequence
+            applied += delta
         }
-        // After the rows changed: an item that failed to apply never moves the cursor.
-        shellResume.applied(item, ShellRows(state.value.projects, state.value.threads))
-        if (shellSynced) { checkpointShell(marker = item.string("kind") == "synchronized"); inspector.shellChanged(state.value.threads) }
+        if (projects !== state.value.projects || threads !== state.value.threads) {
+            update { it.copy(projects = projects, threads = threads) }
+        }
+        val rows = ShellRows(state.value.projects, state.value.threads)
+        applied.forEach { shellResume.applied(it, rows) }
+        if (shellSynced && applied.isNotEmpty()) { checkpointShell(marker = false); inspector.shellChanged(state.value.threads) }
+        return true
     }
     /** `ServerConfig.scratchWorkspaceRoot` of the live connection; projects at it are scratch (T3 `isScratchProject`). */
     @Volatile private var scratchRoot: String? = null

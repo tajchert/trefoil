@@ -438,6 +438,15 @@ try {
     return [...snapshot.threads, ...snapshot.archivedThreads].find(thread => thread.id === 'wire-thread');
   };
   const liveSnapshot = await subscribeShell('shell-live');
+  // Compact + delta stream (protocol/SPEC.md item 7): older servers ignore the opt-ins and send full shapes.
+  socket.send(JSON.stringify({ _tag: 'Request', id: 'shell-compact', tag: 'orchestration.subscribeShell',
+    payload: { requestCompletionMarker: true, omitIdleSubagents: false, omitOlderSettled: false, compactShell: true, compactIds: true, acceptShellDeltas: true }, headers: [] }));
+  const compactFirst = await waitFor(event => event._tag === 'Chunk' && event.requestId === 'shell-compact' && event.values.some(value => value.kind === 'snapshot'));
+  await waitFor(event => event._tag === 'Chunk' && event.requestId === 'shell-compact' && event.values.some(value => value.kind === 'synchronized'));
+  shellStreams.push('shell-compact');
+  const compactSnapItem = compactFirst.values.find(value => value.kind === 'snapshot');
+  const compactItems = () => events.filter(event => event._tag === 'Chunk' && event.requestId === 'shell-compact').flatMap(event => event.values);
+  const compactCountBefore = compactItems().length;
   const liveThread = liveSnapshot.threads.find(thread => thread.id === 'wire-thread');
   assert.ok(liveThread, 'launched thread is in the shell snapshot');
   assert.ok(liveThread.issues === undefined || liveThread.issues.length === 0, 'no issues on the shell row before linking');
@@ -472,6 +481,11 @@ try {
   record.liveShellItemKinds = liveItems().slice(liveCountBefore).map(item => item.kind);
   assert.ok(liveDelta.some(item => item.thread?.issues?.length === 1), 'the live shell stream carries the link as a delta');
   record.liveShellDelta = liveDelta.find(item => item.thread?.issues?.length === 1);
+  if (compactSnapItem.compactShell === true) {
+    assert.ok(Array.isArray(compactSnapItem.ids) && compactSnapItem.ids.length > 0, 'compact snapshot interns repeated shell IDs into ids');
+    for (let attempt = 0; attempt < 100 && !compactItems().slice(compactCountBefore).some(item => item.kind === 'thread.patched' && item.threadId === 'wire-thread' && item.patch?.issues?.length === 1); attempt++) await delay(50);
+    assert.ok(compactItems().slice(compactCountBefore).some(item => item.kind === 'thread.patched' && item.threadId === 'wire-thread' && item.patch?.issues?.length === 1), 'compact delta stream emits thread.patched');
+  }
   const projection = await rpc('orchestration.getThreadProjection', { threadId: 'wire-thread' });
   assert.equal(projection._tag, 'Success', 'getThreadProjection');
   const projectionIssues = projection.value.thread?.issues;

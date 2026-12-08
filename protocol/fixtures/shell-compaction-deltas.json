@@ -1,0 +1,120 @@
+[
+  {
+    "_tag": "Request",
+    "id": "shell",
+    "tag": "orchestration.subscribeShell",
+    "payload": {
+      "requestCompletionMarker": true,
+      "omitIdleSubagents": false,
+      "omitOlderSettled": false,
+      "compactShell": true,
+      "compactIds": true,
+      "acceptShellDeltas": true
+    },
+    "headers": []
+  },
+  {
+    "_tag": "Chunk",
+    "requestId": "shell",
+    "values": [
+      {
+        "kind": "snapshot",
+        "compactShell": true,
+        "ids": [
+          "project-alpha",
+          "/tmp/fixture-alpha",
+          "codex-default",
+          "gpt-5.4"
+        ],
+        "snapshot": {
+          "schemaVersion": 2,
+          "snapshotSequence": 10,
+          "projects": [
+            {
+              "id": 0,
+              "title": "Alpha",
+              "workspaceRoot": 1,
+              "defaultModelSelection": {
+                "instanceId": 2,
+                "model": 3
+              },
+              "createdAt": "2026-10-01T00:00:00.000Z"
+            }
+          ],
+          "threads": [
+            {
+              "id": "thread-alpha",
+              "projectId": 0,
+              "title": "First fixture thread",
+              "modelSelection": {
+                "instanceId": 2,
+                "model": 3
+              },
+              "createdAt": "2026-10-01T00:00:00.000Z"
+            },
+            {
+              "id": "thread-beta",
+              "projectId": 0,
+              "title": "Second fixture thread",
+              "modelSelection": {
+                "instanceId": 2,
+                "model": 3
+              },
+              "status": "running",
+              "activityRunStatus": "running",
+              "createdAt": "2026-10-01T00:01:00.000Z"
+            }
+          ]
+        }
+      },
+      {
+        "kind": "synchronized"
+      }
+    ]
+  },
+  {
+    "_tag": "Ack",
+    "requestId": "shell"
+  },
+  {
+    "_tag": "Chunk",
+    "requestId": "shell",
+    "values": [
+      {
+        "kind": "thread.patched",
+        "sequence": 11,
+        "location": "active",
+        "threadId": "thread-alpha",
+        "patch": {
+          "title": "Renamed fixture thread",
+          "updatedAt": "2026-10-01T00:02:00.000Z"
+        }
+      },
+      {
+        "kind": "cursor",
+        "sequence": 12
+      }
+    ]
+  },
+  {
+    "_tag": "Ack",
+    "requestId": "shell"
+  },
+  {
+    "_tag": "Interrupt",
+    "requestId": "shell"
+  },
+  {
+    "_tag": "Exit",
+    "requestId": "shell",
+    "exit": {
+      "_tag": "Failure",
+      "cause": [
+        {
+          "_tag": "Interrupt",
+          "fiberId": null
+        }
+      ]
+    }
+  }
+]
