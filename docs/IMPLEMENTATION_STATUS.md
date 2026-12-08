@@ -178,7 +178,7 @@ The setting is **Notify about agent activity** in the overflow menu, under Keep 
 Alerts use the "Agent alerts" channel, which Android settings can mute. Each thread has one notification, and a newer alert for the same thread replaces it. Alerts fire when:
 
 - **Approval needed:** a thread needs an approval, or one of its subagents does.
-- **Waiting for input:** a thread needs an answer, or one of its subagents does.
+- **Waiting for input:** a thread needs an answer, or one of its subagents does. A background task the server marks `needsUserAction` counts too (0.32.0); a later mark on the same task alerts again.
 - **Agent finished:** a run completes and stays completed for 5 seconds. A run that starts and ends between two updates from the server counts too. A completion that changes within those 5 seconds sends nothing, except that settling the thread inside that window still alerts once. That one alert is not tracked, so Trefoil does not remove it later; tapping or swiping it does.
 - **Agent failed:** a run fails. This alerts at once.
 
@@ -230,3 +230,7 @@ Updated T3 servers read agent usage and limits only after the user allows it. Th
 ## Machine load and live status
 
 Shipped (unreleased): while the connection is Reconnecting, Connecting or Offline, a thread row that was working or waiting says so (with a wifi-off icon) instead of "Working"; approvals and input requests keep their labels and settled threads are unchanged. The server config stream now asks for `omitKeybindings` and `hostPressure`. When the machine reports severe memory, disk, CPU or I/O pressure, a pill at the bottom of the thread list explains it and lists the heaviest agents (tap one to open its thread). It can be hidden until the problem clears (per `severeSince` episode) or for an hour when the server sends no episode time. A warning icon marks the thread whose agent is among the heaviest while memory or CPU is severe. Pressure is live only: never cached, gone on disconnect.
+
+## Catch-up with T3 Code 0.1.16 nightly (0.32.0)
+
+The thread list asks the server for compact shell rows (`compactShell`, `compactIds`) and sparse `thread.patched` deltas (`acceptShellDeltas`); older servers ignore the opt-ins and send full rows. A patch for an unknown thread reloads the whole shell with writes disabled until it resynchronizes. Background tasks that need the user show "Needs input" instead of Working. Thread groups (T3 beta) are shown read-only as connected rows, across machines, only when a machine enables `threadGroupsEnabled`; groups are created and edited on web or desktop. The pull request Files tab remembers "Hide viewed", keeps files changed since viewed visible with a "Changed" label, and counts hidden files. Wire details in [SPEC](../protocol/SPEC.md). Covered by JVM, Robolectric and screenshot tests and the isolated wire validator; not yet exercised on a device against a live T3 server.

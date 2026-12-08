@@ -1,5 +1,12 @@
 # Android releases
 
+Release `0.32.0` (`versionCode = 52`) catches up with T3 Code 0.1.16 nightly. The shell subscription opts into
+compact rows, id tables and sparse `thread.patched` deltas, cutting list traffic; older servers keep sending full
+rows. Background tasks that need the user show "Needs input" and alert like other input requests. Thread groups
+appear read-only in the thread list when a machine enables them. The pull request Files tab remembers "Hide viewed"
+and marks files changed since they were viewed. Check a reconnect with grouped threads and a background task waiting
+for input against a real environment on a device; this was not exercised on a device against a live T3 server.
+
 Release `0.31.0` (`versionCode = 51`) renders markdown images inside assistant messages, as T3 Code does. An
 image written as `![alt](/absolute/host/path.jpg)` (also `<...>` destinations, percent-encoding, `file://`, unescaped
 spaces and one level of parentheses in the path) loads in place through the authenticated asset loader, capped at
