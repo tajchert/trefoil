@@ -580,6 +580,13 @@ interface TrefoilClient {
      */
     suspend fun refreshUsageLimits(automatic: Boolean = false): Boolean =
         throw UsageException(UsageFailure.Unsupported, "Usage limits are unavailable")
+    /** Cached; null when unknown. Never suspends on network. */
+    fun peekProviderCommandCatalog(instanceId: String, cwd: String): ProviderCommandCatalog? = null
+    /**
+     * Returns the cached catalog when fresh, else fetches (30 s timeout) per the cache rules; falls back to provider-level
+     * lists; null if not connected. Never throws for network errors. [fresh] asks the server to rescan.
+     */
+    suspend fun providerCommandCatalog(instanceId: String, cwd: String, fresh: Boolean = false): ProviderCommandCatalog? = null
     /**
      * Saves the usage access answers (`server.updateSettings` with a `providerInstanceMutation` upsert of each instance),
      * one request per instance, each sent once and never replayed. Needs `providers:manage`. Throws [UsageException] when

@@ -1,0 +1,203 @@
+package com.tajchert.trefoil.core.model
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ComposerCommandsTest {
+    private fun trigger(textWithCaret: String): ComposerTrigger? {
+        val cursor = textWithCaret.indexOf('|')
+        return detectComposerTrigger(textWithCaret.removeRange(cursor, cursor + 1), cursor)
+    }
+
+    @Test fun slashTriggersAtStartAndMidMessage() {
+        assertEquals(ComposerTrigger(ComposerTriggerKind.Slash, "", 0, 1), trigger("/|"))
+        assertEquals(ComposerTrigger(ComposerTriggerKind.Slash, "mo", 0, 3), trigger("/mo|"))
+        assertEquals(ComposerTrigger(ComposerTriggerKind.Slash, "rev", 6, 10), trigger("hello /rev|"))
+        assertEquals(ComposerTrigger(ComposerTriggerKind.Slash, "x", 5, 7), trigger("line\n/x|"))
+        // The token ends at the caret, even with more of the word after it.
+        assertEquals(ComposerTrigger(ComposerTriggerKind.Slash, "co", 0, 3), trigger("/co|mpact"))
+    }
+
+    @Test fun pathsAreNotSlashTriggers() {
+        assertNull(trigger("/src/ma|"))
+        assertNull(trigger("/src|/main.kt"))
+        assertNull(trigger("/a\\b|"))
+        assertNull(trigger("open ./src|"))
+        assertNull(trigger("a/b|"))
+        assertNull(trigger("hello|"))
+        assertNull(trigger("|"))
+        assertNull(trigger("/x |"))
+    }
+
+    @Test fun skillTriggersOnDollarAndCurrencySymbolsButNotAmounts() {
+        assertEquals(ComposerTrigger(ComposerTriggerKind.Skill, "", 0, 1), trigger("$|"))
+        assertEquals(ComposerTrigger(ComposerTriggerKind.Skill, "rev", 4, 8), trigger("use \$rev|"))
+        assertEquals(ComposerTrigger(ComposerTriggerKind.Skill, "deploy", 0, 7), trigger("€deploy|"))
+        assertEquals(ComposerTrigger(ComposerTriggerKind.Skill, "x5", 0, 3), trigger("£x5|"))
+        for (amount in listOf("$5|", "costs $10|", "€9.99|", "$10k|", "$10k.|", "$1,000|", "$.5|", "$2e6|", "$5)|", "¥100!|")) {
+            assertNull(amount, trigger(amount))
+        }
+        assertTrue(isCurrencyAmountQuery("10k"))
+        assertFalse(isCurrencyAmountQuery("10kb"))
+        assertFalse(isCurrencyAmountQuery(""))
+    }
+
+    @Test fun noTriggerInsideMarkdownCode() {
+        assertNull(trigger("run ` /comp|`"))
+        assertNull(trigger("run `` a`b /x| `` now"))
+        assertNull(trigger("```\n/comp|\n```"))
+        assertNull(trigger("~~~sh\n\$sk|\n~~~"))
+        // A fence still being typed counts as code, the caret at the very end included.
+        assertNull(trigger("```\n/comp|"))
+        // After the span or fence closes, triggers work again.
+        assertEquals(ComposerTriggerKind.Slash, trigger("`code` /x|")?.kind)
+        assertEquals(ComposerTriggerKind.Slash, trigger("```\ncode\n```\n/x|")?.kind)
+        // An unclosed backtick is literal.
+        assertEquals(ComposerTriggerKind.Slash, trigger("` /x|")?.kind)
+        // A token that starts with the backtick is no trigger at all.
+        assertNull(trigger("`/x|"))
+        // A span does not cross a blank line.
+        assertEquals(ComposerTriggerKind.Slash, trigger("`a\n\n/x| `")?.kind)
+    }
+
+    @Test fun cursorIsClamped() {
+        assertEquals(ComposerTrigger(ComposerTriggerKind.Slash, "a", 0, 2), detectComposerTrigger("/a", 99))
+        assertNull(detectComposerTrigger("/a", -1))
+    }
+
+    private val commands = listOf(
+        ProviderSlashCommand("compact", "Compact the conversation"),
+        ProviderSlashCommand("feedback"),
+        ProviderSlashCommand("review", inputHint = "branch"),
+        ProviderSlashCommand("deploy"),
+        ProviderSlashCommand("init"),
+    )
+    private val skills = listOf(
+        ProviderSkill("deploy", "/repo/.claude/skills/deploy/SKILL.md", scope = "project", description = "Ship it"),
+        ProviderSkill("review-pr", "/home/.claude/skills/review-pr/SKILL.md", displayName = "Review PR", scope = "user"),
+        ProviderSkill("hidden", "/x", enabled = false),
+        ProviderSkill("agent-only", "/x", userInvocable = false),
+        ProviderSkill("Deploy", "/other/deploy", scope = "user"),
+        ProviderSkill("lint", "/x", shortDescription = "Check review style"),
+    )
+    private val catalog = ProviderCommandCatalog("claude", "/repo", commands, skills)
+    private val start = ComposerMenuContext(atMessageStart = true, hasConversation = true, hasThread = true, driver = "claudeAgent")
+
+    private fun slash(query: String, rangeStart: Int = 0) = ComposerTrigger(ComposerTriggerKind.Slash, query, rangeStart, rangeStart + query.length + 1)
+    private fun keys(items: List<ComposerMenuItem>) = items.map { it.key }
+
+    @Test fun slashMenuOrderAtMessageStart() {
+        assertEquals(
+            listOf("cmd:model", "cmd:side", "cmd:btw", "pcmd:compact", "pcmd:feedback", "pcmd:review", "pcmd:init", "skill:deploy", "skill:review-pr", "skill:lint"),
+            keys(composerMenuItems(slash(""), catalog, start)),
+        )
+    }
+
+    @Test fun slashMenuFiltersByQueryCaseInsensitively() {
+        assertEquals(listOf("cmd:model"), keys(composerMenuItems(slash("MOD"), catalog, start)))
+        assertEquals(listOf("cmd:side"), keys(composerMenuItems(slash("si"), catalog, start)))
+        // "review" matches the command and both review skills (name prefix, then short description).
+        assertEquals(listOf("pcmd:review", "skill:review-pr", "skill:lint"), keys(composerMenuItems(slash("review"), catalog, start)))
+    }
+
+    @Test fun commandsOnlyAtMessageStartButSkillsEverywhere() {
+        val mid = start.copy(atMessageStart = false)
+        assertEquals(listOf("cmd:model", "skill:deploy", "skill:review-pr", "skill:lint"), keys(composerMenuItems(slash("", 6), catalog, mid)))
+    }
+
+    @Test fun skipRules() {
+        val noConversation = composerMenuItems(slash(""), catalog, start.copy(hasConversation = false))
+        assertFalse("pcmd:compact" in keys(noConversation))
+        val codexDraft = composerMenuItems(slash(""), catalog, start.copy(hasThread = false, driver = "codex"))
+        assertFalse("pcmd:feedback" in keys(codexDraft))
+        assertTrue("pcmd:feedback" in keys(composerMenuItems(slash(""), catalog, start.copy(hasThread = false))))
+        // `deploy` is also a user-invocable skill, so only the skill row stands for it.
+        assertFalse("pcmd:deploy" in keys(composerMenuItems(slash(""), catalog, start)))
+        // A command named like a disabled or agent-only skill stays.
+        val withHidden = catalog.copy(slashCommands = listOf(ProviderSlashCommand("hidden"), ProviderSlashCommand("agent-only")))
+        assertEquals(listOf("pcmd:hidden", "pcmd:agent-only"), keys(composerMenuItems(slash(""), withHidden, start)).filter { it.startsWith("pcmd:") })
+    }
+
+    @Test fun skillFilterDedupesAndRanks() {
+        val items = composerMenuItems(slash("dep"), catalog, start)
+        // Disabled and agent-only skills are hidden, and the second "Deploy" is a duplicate name.
+        assertEquals(listOf("skill:deploy"), keys(items).filter { it.startsWith("skill:") })
+        // `skill` and `skill:` narrow to skills only (commands still match their own names).
+        assertEquals(listOf("skill:deploy", "skill:review-pr", "skill:lint"), keys(composerMenuItems(slash("skill"), catalog, start)))
+        assertEquals(listOf("skill:review-pr", "skill:lint"), keys(composerMenuItems(slash("skill:rev"), catalog, start)))
+        // Name prefix beats display-name boundary beats description.
+        val ranked = ProviderCommandCatalog("c", "/", emptyList(), listOf(
+            ProviderSkill("zeta", "/", description = "go fast"),
+            ProviderSkill("x", "/", displayName = "Run go"),
+            ProviderSkill("gopher", "/"),
+        ))
+        assertEquals(listOf("skill:gopher", "skill:x", "skill:zeta"), keys(composerMenuItems(slash("go"), ranked, start.copy(atMessageStart = false))))
+    }
+
+    @Test fun nullCatalogStillOffersLocalCommands() {
+        assertEquals(listOf("cmd:model", "cmd:side", "cmd:btw"), keys(composerMenuItems(slash(""), null, start)))
+        assertEquals(emptyList<String>(), keys(composerMenuItems(ComposerTrigger(ComposerTriggerKind.Skill, "", 0, 1), null, start)))
+    }
+
+    @Test fun skillMenuRanksWithFuzzyAndCapsAtTwenty() {
+        val skillTrigger = { q: String -> ComposerTrigger(ComposerTriggerKind.Skill, q, 0, q.length + 1) }
+        assertEquals(listOf("skill:deploy", "skill:review-pr", "skill:lint"), keys(composerMenuItems(skillTrigger(""), catalog, start)))
+        assertEquals(listOf("skill:review-pr", "skill:lint"), keys(composerMenuItems(skillTrigger("rev"), catalog, start)))
+        // Fuzzy subsequence on the name.
+        assertEquals(listOf("skill:deploy"), keys(composerMenuItems(skillTrigger("dpy"), catalog, start)))
+        val many = ProviderCommandCatalog("c", "/", emptyList(), (1..30).map { ProviderSkill("skill-%02d".format(it), "/") })
+        assertEquals(20, composerMenuItems(skillTrigger(""), many, start).size)
+        assertEquals(20, composerMenuItems(skillTrigger("skill"), many, start).size)
+        // Equal scores fall back to the label.
+        assertEquals("skill:skill-01", composerMenuItems(skillTrigger("skill"), many, start).first().key)
+    }
+
+    @Test fun sourceKinds() {
+        assertEquals(SkillSourceKind.App, ProviderSkill("a", "/home/u/.codex/plugins/x/SKILL.md", scope = "user").sourceKind())
+        assertEquals(SkillSourceKind.App, ProviderSkill("a", "C:\\u\\.agents\\plugins\\x\\SKILL.md").sourceKind())
+        assertEquals(SkillSourceKind.Project, ProviderSkill("a", "/", scope = "Repo").sourceKind())
+        assertEquals(SkillSourceKind.Project, ProviderSkill("a", "/", scope = "workspace").sourceKind())
+        assertEquals(SkillSourceKind.Personal, ProviderSkill("a", "/", scope = " user ").sourceKind())
+        assertEquals(SkillSourceKind.System, ProviderSkill("a", "/", scope = "system").sourceKind())
+        assertEquals(SkillSourceKind.Other, ProviderSkill("a", "/").sourceKind())
+        assertEquals(SkillSourceKind.Other, ProviderSkill("a", "/", scope = "admin").sourceKind())
+    }
+
+    @Test fun selectionInsertsAndAbsorbsOneTrailingSpace() {
+        val command = ComposerMenuItem.Command(ProviderSlashCommand("review"))
+        assertEquals(ComposerMenuSelection("/review ", 8), applyComposerMenuSelection("/rev", slash("rev"), command))
+        assertEquals(ComposerMenuSelection("/review main", 8), applyComposerMenuSelection("/rev main", slash("rev"), command))
+        assertEquals(ComposerMenuSelection("/review  main", 8), applyComposerMenuSelection("/rev  main", slash("rev"), command))
+        val skill = ComposerMenuItem.Skill(ProviderSkill("deploy", "/"))
+        assertEquals(ComposerMenuSelection("go \$deploy now", 11), applyComposerMenuSelection("go /de now", slash("de", 3), skill))
+        assertEquals(ComposerMenuSelection("\$deploy ", 8), applyComposerMenuSelection("€de", ComposerTrigger(ComposerTriggerKind.Skill, "de", 0, 3), skill))
+        assertEquals(ComposerMenuSelection("/btw ", 5), applyComposerMenuSelection("/b", slash("b"), ComposerMenuItem.SideChat("btw")))
+        // The token ends at the caret: the rest of the word stays.
+        assertEquals(ComposerMenuSelection("/side compact", 6), applyComposerMenuSelection("/sicompact", ComposerTrigger(ComposerTriggerKind.Slash, "si", 0, 3), ComposerMenuItem.SideChat("side")))
+    }
+
+    @Test fun modelSelectionRemovesTriggerAndOpensPicker() {
+        assertEquals(ComposerMenuSelection("fix  this", 4, openModelPicker = true), applyComposerMenuSelection("fix /mo this", slash("mo", 4), ComposerMenuItem.Model))
+        assertEquals(ComposerMenuSelection("", 0, openModelPicker = true), applyComposerMenuSelection("/m", slash("m"), ComposerMenuItem.Model))
+    }
+
+    @Test fun selectionClampsStaleRanges() {
+        val result = applyComposerMenuSelection("/r", ComposerTrigger(ComposerTriggerKind.Slash, "rev", 0, 9), ComposerMenuItem.Command(ProviderSlashCommand("review")))
+        assertEquals(ComposerMenuSelection("/review ", 8), result)
+    }
+
+    @Test fun scoringPrimitives() {
+        assertEquals(0, scoreQueryMatch("go", "go", 0, 2))
+        assertEquals(2 + 4, scoreQueryMatch("gopher", "go", 0, 2))
+        assertEquals(4 + 4 * 2 + 4, scoreQueryMatch("run-go", "go", 0, 2, 4))
+        assertNull(scoreQueryMatch("abc", "x", 0, 2, 4, 6))
+        assertNull(scoreQueryMatch("", "x", 0))
+        assertEquals(0, scoreSubsequenceMatch("abc", ""))
+        assertNull(scoreSubsequenceMatch("abc", "ca"))
+        assertEquals(0 + 1 * 3 + 1 + 1, scoreSubsequenceMatch("abc", "ac"))
+        assertNull(scoreSlashSkillQuery(ProviderSkill("a", "/", enabled = false), ""))
+    }
+}

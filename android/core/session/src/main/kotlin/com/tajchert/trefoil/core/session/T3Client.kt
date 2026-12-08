@@ -115,6 +115,8 @@ class T3Client(
     clientActivityId: String? = null,
     /** How often a foreground app renews its activity lease; tests lower it. */
     private val clientActivityIntervalMillis: Long = CLIENT_ACTIVITY_INTERVAL_MS,
+    /** Budget of one `server.refreshProviders` workspace snapshot read for the composer command menu. */
+    private val providerCatalogTimeoutMillis: Long = COMMAND_CATALOG_TIMEOUT_MS,
 ) : TrefoilClient {
     private val clientActivityId = clientActivityId?.takeIf(::clientActivityIdValid)
     private val authorizer = tokens.authorizer
@@ -253,6 +255,10 @@ class T3Client(
     private val earlyConfigEvents = mutableListOf<JsonObject>()
     /** The live connection's providers as the config stream last reported them: the base of `providerStatusDeltas`. */
     private var configProviders: List<JsonObject> = emptyList()
+    /** Per-cwd slash commands and skills of the live connection, fetched on demand. Guarded by [lifecycleLock]. */
+    private val commandCatalogs = ProviderCommandCatalogs(usageClockMillis)
+    /** The live connection's server answers `server.refreshProviders` with per-cwd workspace snapshots. Guarded by [lifecycleLock]. */
+    private var providerSnapshotsOnDemand = false
     /** The live connection's preview-tunnel config, kept current by [serverConfigEvent]. Guarded by [lifecycleLock]. */
     private var tunnelConfig = PreviewTunnelConfig()
     private var linkStateJob: Job? = null
@@ -748,6 +754,7 @@ class T3Client(
             val pullRequestsCapable = (config.obj("environment").obj("capabilities")["pullRequests"] as? JsonPrimitive)?.booleanOrNull == true
             val pullRequestChecksCapable = (config.obj("environment").obj("capabilities")["pullRequestChecks"] as? JsonPrimitive)?.booleanOrNull == true
             val issues = (config.obj("environment").obj("capabilities")["issues"] as? JsonPrimitive)?.booleanOrNull == true
+            val snapshotsOnDemand = (config.obj("environment").obj("capabilities")["providerWorkspaceSnapshotsOnDemand"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true
             val handoffSupported = threadHandoffSupported(config)
             val workspaceMoves = threadWorkspaceMovesSupported(config)
             val issueLinkedThreads = issues && (config.obj("environment").obj("capabilities")["issueLinkedThreads"] as? JsonPrimitive)?.booleanOrNull == true
@@ -774,6 +781,7 @@ class T3Client(
                 authorized = mayOperate; previewAuthorized = mayPreview; settingsAuthorized = mayWriteSettings; serverPreferences = preferences; serverBrowser = browserCapable
                 directEndpoints = endpoints; tunnelConfig = tunnel; liveShellOrigin = origin; shellResume.originKnown(origin)
                 configProviders = config.objects("providers")
+                providerSnapshotsOnDemand = snapshotsOnDemand
                 applyScratchRoot(scratchWorkspaceRoot(config))
                 settingsProviderInstances = providerInstanceSettings(config["settings"] as? JsonObject)
                 update { it.copy(canManageProviders = mayManageProviders, usageAccessAnswers = settingsProviderInstances?.let(::usageAccessAnswers)) }
@@ -1279,7 +1287,7 @@ class T3Client(
     }
     private fun stopReplyWatch() { replyWatch?.cancel(); replyWatch = null; awaitingReply = false }
     private fun resetRoute() { endDiscovery(); tunnelConfig = PreviewTunnelConfig(); activeBase = null; liveShellOrigin = null; pendingRouteHints = null; directEndpoints = null; initialHintSent = false; endpointsProvisional = false; configSubscription = null
-        firstConfig?.completeExceptionally(IllegalStateException("Connection was cancelled")); firstConfig = null; configPublished = false; earlyConfigEvents.clear(); configProviders = emptyList(); scratchRoot = null; settingsProviderInstances = null; linkStateJob?.cancel(); linkStateJob = null; renewJob?.cancel(); renewJob = null
+        firstConfig?.completeExceptionally(IllegalStateException("Connection was cancelled")); firstConfig = null; configPublished = false; earlyConfigEvents.clear(); configProviders = emptyList(); commandCatalogs.clear(); providerSnapshotsOnDemand = false; scratchRoot = null; settingsProviderInstances = null; linkStateJob?.cancel(); linkStateJob = null; renewJob?.cancel(); renewJob = null
         // The socket is gone with its streams; the next connection reads the setting again.
         promptSuggestionsEnabled = false; stopPromptSuggestion()
         htmlPreviewThemeSupported = false; stopHtmlPreviewTheme()
@@ -1342,6 +1350,55 @@ class T3Client(
             if (!report.refreshing || usageCache[key]?.report?.refreshing != false) usageCache[key] = CachedUsage(report, usageClockMillis())
         }
         report
+    }
+
+    override fun peekProviderCommandCatalog(instanceId: String, cwd: String): ProviderCommandCatalog? {
+        synchronized(lifecycleLock) {
+            if (socket == null || state.value.connection != ConnectionStatus.Connected) return null
+            val provider = configProviders.firstOrNull { it.string("instanceId") == instanceId } ?: return null
+            return if (!providerSnapshotsOnDemand) providerLevelCommandCatalog(provider, cwd)
+            else commandCatalogs.peek(instanceId, cwd, commandCatalogBasis(provider))
+        }
+    }
+
+    /**
+     * The composer menu's slash commands and skills for [instanceId] in [cwd] (see [ProviderCommandCatalogs] for the cache
+     * rules). The read runs in [scope], so a caller that stops waiting never cancels it for others sharing it. Its reply
+     * only feeds the catalog: neither its models nor its provider statuses are applied.
+     */
+    override suspend fun providerCommandCatalog(instanceId: String, cwd: String, fresh: Boolean): ProviderCommandCatalog? {
+        val request = synchronized(lifecycleLock) {
+            if (socket == null || state.value.connection != ConnectionStatus.Connected) return null
+            val provider = configProviders.firstOrNull { it.string("instanceId") == instanceId } ?: return null
+            val fallback = providerLevelCommandCatalog(provider, cwd)
+            if (!providerSnapshotsOnDemand) return fallback
+            val basis = commandCatalogBasis(provider)
+            when (val plan = commandCatalogs.plan(instanceId, cwd, basis, fresh)) {
+                is ProviderCommandCatalogs.Plan.Cached -> return plan.catalog
+                is ProviderCommandCatalogs.Plan.Hold -> return plan.catalog ?: fallback
+                is ProviderCommandCatalogs.Plan.Join -> plan.request
+                ProviderCommandCatalogs.Plan.Fetch -> {
+                    val epoch = generation
+                    val result = CompletableDeferred<ProviderCommandCatalog?>()
+                    commandCatalogs.started(instanceId, cwd, result)
+                    scope.launch {
+                        val snapshot = try {
+                            commandCatalogSnapshot(rpc("server.refreshProviders", commandCatalogRequest(instanceId, cwd, fresh), epoch, timeoutMillis = providerCatalogTimeoutMillis), instanceId, cwd)
+                        } catch (error: CancellationException) { throw error } catch (_: Exception) { null }
+                        result.complete(synchronized(lifecycleLock) {
+                            // A reply of an ended connection is dropped; the cache was cleared with it.
+                            if (epoch != generation) snapshot?.catalog ?: fallback
+                            else commandCatalogs.finished(instanceId, cwd, result, snapshot) ?: fallback
+                        })
+                    }.invokeOnCompletion {
+                        // Cancelled before answering (the client closed): release the key so it is not joined forever.
+                        if (result.complete(fallback)) synchronized(lifecycleLock) { commandCatalogs.finished(instanceId, cwd, result, null) }
+                    }
+                    result
+                }
+            }
+        }
+        return request.await()
     }
 
     override suspend fun refreshUsageLimits(automatic: Boolean): Boolean {

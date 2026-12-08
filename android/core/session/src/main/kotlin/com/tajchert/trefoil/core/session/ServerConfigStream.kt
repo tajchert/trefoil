@@ -24,8 +24,8 @@ import kotlinx.serialization.json.put
 
 /**
  * `subscribeServerConfig` opt-ins of T3 mobile (#35072): providers without per-cwd `workspaceSnapshots`, a
- * `catalogDigest` in place of machine slash commands and skills (Trefoil reads neither), and provider changes as
- * `providerStatusDeltas`. All are `Schema.optional`; older servers drop the keys and send the full shape.
+ * `catalogDigest` in place of machine slash commands and skills (the composer menu fetches those per cwd on demand,
+ * see [ProviderCommandCatalogs]), and provider changes as `providerStatusDeltas`. All are `Schema.optional`; older servers drop the keys and send the full shape.
  *
  * Also `omitKeybindings` (Trefoil has no keybinding UI, so the rules and their updates are dead weight) and
  * `hostPressure` (the server then streams `hostPressureUpdated`). The `hostPressure` capability is only advertised in
@@ -75,7 +75,8 @@ private val PROVIDER_DELTA_LISTS = listOf("models", "slashCommands", "skills")
 /**
  * T3 `applyServerProviderDeltas`: each delta (every provider, in order) takes the lists it leaves out from the provider
  * with its `instanceId` in [previous]. A provider whose `models` neither the delta nor [previous] holds cannot be
- * rebuilt and is dropped, like an unreadable one; Trefoil reads no slash commands or skills, so their absence is kept.
+ * rebuilt and is dropped, like an unreadable one; slash commands and skills come per cwd from [ProviderCommandCatalogs],
+ * so their absence is kept.
  */
 internal fun applyProviderDeltas(previous: List<JsonObject>, deltas: List<JsonObject>): List<JsonObject> {
     val held = previous.associateBy { it.string("instanceId") }
