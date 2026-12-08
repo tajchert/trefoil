@@ -10,6 +10,7 @@ import com.tajchert.trefoil.core.model.AwarenessPhase.Starting
 import com.tajchert.trefoil.core.model.AwarenessPhase.WaitingForApproval
 import com.tajchert.trefoil.core.model.AwarenessPhase.WaitingForInput
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -486,8 +487,12 @@ class AgentAwarenessTest {
         assertEquals(Running, phase(parent))
         val waiting = parent.copy(backgroundWorkNeedsUserAction = true, backgroundWorkUserWaitId = "background:login")
         assertEquals(WaitingForInput, phase(waiting))
-        // Own approval outranks background work; background work outranks a child's approval.
-        assertEquals(WaitingForApproval, phase(waiting.copy(pendingRequestKind = "approval")))
+        // Own approval (including V2 kinds) outranks background work; own user_input and auth_refresh yield Input.
+        for (kind in listOf("approval", "command", "file-read", "file-change", "mcp-elicitation", "permission", "dynamic_tool_call")) {
+            assertEquals(kind, WaitingForApproval, phase(waiting.copy(pendingRequestKind = kind)))
+        }
+        assertEquals(WaitingForInput, phase(waiting.copy(pendingRequestKind = "user_input")))
+        assertEquals(WaitingForInput, phase(waiting.copy(pendingRequestKind = "auth_refresh")))
         assertEquals(WaitingForInput, phase(waiting, listOf(child("c", "parent"))))
     }
 
@@ -499,6 +504,16 @@ class AgentAwarenessTest {
             backgroundWorkNeedsUserAction = true, backgroundWorkUserWaitId = "background:login",
         )
         assertEquals(WaitingForInput, phase(parent, listOf(finishedSubagent)))
+        // Live subagent with a non-userOnly user_input card still reaches its parent via its background wait.
+        assertEquals(
+            WaitingForInput,
+            phase(parent, listOf(finishedSubagent.copy(activityRunStatus = "running", pendingRequestKind = "user_input", pendingRequestUserOnly = false))),
+        )
+        // Multi-hop subagent and side-chat chains roll up background waits to the top-level parent.
+        val midSubagent = child("mid", "parent", kind = null)
+        assertEquals(WaitingForInput, phase(parent, listOf(midSubagent, finishedSubagent.copy(parentThreadId = "mid"))))
+        val sideMid = ThreadSummary("side-mid", "p", "side", parentThreadId = "parent", relationshipToParent = "fork", sideChat = true)
+        assertEquals(WaitingForInput, phase(parent, listOf(sideMid, finishedSubagent.copy(parentThreadId = "side-mid"))))
         // Provider-native subagents ask on their parent directly and remain skipped.
         assertEquals(Running, phase(parent, listOf(finishedSubagent.copy(creationSource = "provider"))))
         // Side-chat background waits reach their parent even without a live run, but side-chat cards do not.
@@ -602,5 +617,16 @@ class AgentAwarenessTest {
         assertEquals("2026-09-04T12:00:20.000Z", backgroundWorkUserActionAt(listOf(undated, older, newer, ignored)))
         assertNull(backgroundWorkUserActionAt(listOf(undated, ignored)))
         assertNull(backgroundWorkUserWaitId(listOf(ignored)))
+
+        // Blank taskId is ignored, and an unparseable timestamp loses to any valid ISO time regardless of order.
+        val blank = PendingBackgroundTask("   ", "command", needsUserAction = true, needsUserActionAt = "2026-09-04T12:05:00.000Z")
+        assertFalse(backgroundWorkNeedsUserAction(listOf(blank)))
+        assertNull(backgroundWorkUserActionAt(listOf(blank)))
+        assertNull(backgroundWorkUserWaitId(listOf(blank)))
+        val unparseable = PendingBackgroundTask("bad", "command", needsUserAction = true, needsUserActionAt = "not-a-date")
+        assertEquals("background:dev@2026-09-04T12:00:10.000Z", backgroundWorkUserWaitId(listOf(unparseable, older)))
+        assertEquals("background:dev@2026-09-04T12:00:10.000Z", backgroundWorkUserWaitId(listOf(older, unparseable)))
+        assertEquals("2026-09-04T12:00:10.000Z", backgroundWorkUserActionAt(listOf(unparseable, older)))
+        assertEquals("2026-09-04T12:00:10.000Z", backgroundWorkUserActionAt(listOf(older, unparseable)))
     }
 }

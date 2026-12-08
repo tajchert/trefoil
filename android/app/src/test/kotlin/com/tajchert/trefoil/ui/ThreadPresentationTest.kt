@@ -340,5 +340,35 @@ class ThreadPresentationTest {
         assertEquals("Working", threadSections(threadShelves(listOf(parent, child.copy(creationSource = "provider")))).single().title)
         val sideChat = child.copy(relationshipToParent = "fork", sideChat = true, creationSource = "web")
         assertEquals("Needs you", threadSections(threadShelves(listOf(parent, sideChat))).single().title)
+
+        // Live subagent with non-userOnly user_input plus background wait still rolls up to parent.
+        val liveWithCard = child.copy(
+            status = "running", activityRunStatus = "running",
+            pendingRequestKind = "user_input", pendingRequestUserOnly = false,
+            backgroundWorkNeedsUserAction = true,
+        )
+        assertEquals("user_input", threadListRows(listOf(parent, liveWithCard)).single().pendingChildRequestKind)
+        assertEquals("Needs you", threadSections(threadShelves(listOf(parent, liveWithCard))).single().title)
+
+        // Multi-hop subagent and side-chat background waits roll up to the top-level parent.
+        val midSubagent = ThreadSummary("mid", "p", "Mid", "running", parentThreadId = "parent", relationshipToParent = "subagent")
+        val deepLeaf = child.copy(id = "leaf", parentThreadId = "mid")
+        assertEquals(listOf("parent"), threadListRows(listOf(parent, midSubagent, deepLeaf)).map { it.id })
+        assertEquals("user_input", threadListRows(listOf(parent, midSubagent, deepLeaf)).single().pendingChildRequestKind)
+        val midSide = ThreadSummary("side-mid", "p", "Side", "completed", parentThreadId = "parent", relationshipToParent = "fork", sideChat = true)
+        assertEquals("user_input", threadListRows(listOf(parent, midSide, child.copy(id = "leaf-2", parentThreadId = "side-mid"))).single().pendingChildRequestKind)
+    }
+
+    @Test fun indicatorPrecedenceAndV2ApprovalKindsMatchAgentAwareness() {
+        val waitingBg = ThreadSummary("t", "p", "Login", "completed", completionHeldBackgroundWork = true, backgroundWorkNeedsUserAction = true)
+        for (kind in listOf("approval", "command", "file-read", "file-change", "mcp-elicitation", "permission", "dynamic_tool_call")) {
+            assertEquals(kind, ThreadIndicator("Needs approval", "attention"), threadIndicator(ThreadSummary("t", "p", "T", pendingRequestKind = kind)))
+            assertEquals(kind, ThreadIndicator("Needs approval", "attention"), threadIndicator(waitingBg.copy(pendingRequestKind = kind)))
+        }
+        assertEquals(ThreadIndicator("Needs input", "input"), threadIndicator(waitingBg.copy(pendingRequestKind = "user_input")))
+        assertEquals(ThreadIndicator("Needs input", "input"), threadIndicator(waitingBg.copy(pendingRequestKind = "auth_refresh")))
+        assertEquals(ThreadIndicator("Needs attention", "attention"), threadIndicator(ThreadSummary("t", "p", "T", pendingRequestKind = "auth_refresh")))
+        assertEquals(ThreadIndicator("Needs input", "input"), threadIndicator(waitingBg.copy(pendingChildRequestKind = "approval")))
+        assertEquals(ThreadIndicator("Needs input", "input"), threadIndicator(ThreadSummary("t", "p", "T", pendingRequestKind = "user_input", pendingChildRequestKind = "approval")))
     }
 }

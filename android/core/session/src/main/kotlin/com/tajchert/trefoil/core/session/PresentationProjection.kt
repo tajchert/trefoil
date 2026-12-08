@@ -177,8 +177,9 @@ internal fun JsonObject.trimmedString(key: String): String? =
 
 private fun pendingBackgroundUserActionTasks(tasks: List<JsonObject>): List<PendingBackgroundTask> = tasks.mapNotNull { task ->
     if (!task.jsonLiteralTrue("needsUserAction")) return@mapNotNull null
+    val taskId = task.trimmedString("taskId") ?: return@mapNotNull null
     PendingBackgroundTask(
-        taskId = task.trimmedString("taskId").orEmpty(),
+        taskId = taskId,
         needsUserAction = true,
         needsUserActionAt = task.trimmedString("needsUserActionAt"),
     )

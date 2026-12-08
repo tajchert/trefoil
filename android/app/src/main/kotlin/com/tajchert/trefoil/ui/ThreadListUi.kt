@@ -59,13 +59,19 @@ internal fun threadConnectionIndicator(thread: ThreadSummary, connection: Connec
 
 /** [connection] defaults to live, which leaves the indicator on the thread's own status. */
 internal fun threadIndicator(thread: ThreadSummary, connection: ConnectionStatus = ConnectionStatus.Connected): ThreadIndicator {
-    val requests = listOfNotNull(thread.pendingRequestKind, thread.pendingChildRequestKind).map { it.lowercase(Locale.ROOT) }
+    val own = thread.pendingRequestKind?.lowercase(Locale.ROOT)
+    val child = thread.pendingChildRequestKind?.lowercase(Locale.ROOT)
     val status = (if (thread.completionHeldBackgroundWork && thread.status != "failed") "idle" else thread.activityRunStatus ?: thread.status).lowercase(Locale.ROOT)
     val offline = threadConnectionIndicator(thread, connection)
     return when {
-        requests.any { it.contains("approval") } || status.contains("approval") -> ThreadIndicator("Needs approval", "attention")
-        requests.any { it.contains("input") } || thread.backgroundWorkNeedsUserAction || status in setOf("waiting_for_input", "awaiting_input") -> ThreadIndicator("Needs input", "input")
-        requests.isNotEmpty() -> ThreadIndicator("Needs attention", "attention")
+        own == "user_input" -> ThreadIndicator("Needs input", "input")
+        own != null && own != "auth_refresh" -> ThreadIndicator("Needs approval", "attention")
+        thread.backgroundWorkNeedsUserAction -> ThreadIndicator("Needs input", "input")
+        child == "user_input" -> ThreadIndicator("Needs input", "input")
+        child != null && child != "auth_refresh" -> ThreadIndicator("Needs approval", "attention")
+        own != null || child != null -> ThreadIndicator("Needs attention", "attention")
+        status.contains("approval") -> ThreadIndicator("Needs approval", "attention")
+        status in setOf("waiting_for_input", "awaiting_input") -> ThreadIndicator("Needs input", "input")
         offline != null -> offline
         thread.blockedOnThreadWait == true -> ThreadIndicator("Waiting", "waiting")
         status in setOf("preparing", "queued", "starting", "running", "waiting", "working", "streaming") -> ThreadIndicator(if (status == "queued") "Queued" else "Working", "working")
@@ -107,7 +113,7 @@ internal fun threadListRows(threads: List<ThreadSummary>, environmentId: String?
         val request = liveRequest ?: if (child.backgroundWorkNeedsUserAction) "user_input" else null
         val rollsUp = when (request) {
             "approval" -> true
-            "user_input" -> (liveRequest == null && child.backgroundWorkNeedsUserAction) || child.pendingRequestUserOnly
+            "user_input" -> child.pendingRequestUserOnly || child.backgroundWorkNeedsUserAction
             else -> false
         }
         if (request == null || !rollsUp) return@forEach

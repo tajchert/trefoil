@@ -37,7 +37,7 @@ fun backgroundWorkHoldsCompletion(tasks: List<PendingBackgroundTask>): Boolean =
 
 /** T3 `backgroundWorkNeedsUserAction`: the agent waits on work only a person can finish, so the thread asks for input. */
 fun backgroundWorkNeedsUserAction(tasks: List<PendingBackgroundTask>): Boolean =
-    tasks.any { it.needsUserAction }
+    tasks.any { it.needsUserAction && it.taskId.isNotBlank() }
 
 /**
  * T3 `subagentUserWait` background-task selection: among tasks with [PendingBackgroundTask.needsUserAction], the newest
@@ -64,7 +64,7 @@ fun backgroundWorkUserWaitId(tasks: List<PendingBackgroundTask>): String? {
 fun backgroundWorkUserActionAt(tasks: List<PendingBackgroundTask>): String? {
     var bestAt: String? = null
     for (task in tasks) {
-        if (!task.needsUserAction) continue
+        if (!task.needsUserAction || task.taskId.isBlank()) continue
         val at = task.needsUserActionAt?.takeIf { it.isNotBlank() } ?: continue
         if (bestAt == null || compareUserActionTimes(at, bestAt) > 0) bestAt = at
     }
@@ -72,10 +72,15 @@ fun backgroundWorkUserActionAt(tasks: List<PendingBackgroundTask>): String? {
 }
 
 private fun compareUserActionTimes(a: String?, b: String?): Int {
-    if (a == null && b == null) return 0
-    if (a == null) return -1
-    if (b == null) return 1
-    val aMs = runCatching { java.time.Instant.parse(a).toEpochMilli() }.getOrNull()
-    val bMs = runCatching { java.time.Instant.parse(b).toEpochMilli() }.getOrNull()
-    return if (aMs != null && bMs != null) aMs.compareTo(bMs) else a.compareTo(b)
+    val aMs = a?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
+    val bMs = b?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
+    return when {
+        aMs != null && bMs != null -> aMs.compareTo(bMs)
+        aMs != null -> 1
+        bMs != null -> -1
+        a == null && b == null -> 0
+        a == null -> -1
+        b == null -> 1
+        else -> a.compareTo(b)
+    }
 }

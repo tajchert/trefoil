@@ -472,5 +472,20 @@ class PresentationProjectionTest {
             {"taskId":"zeta","kind":"command","needsUserAction":true,"needsUserActionAt":"2026-12-07T12:00:20.000Z"}
         ]}"""))
         assertEquals("background:zeta@2026-12-07T12:00:20.000Z", tied.backgroundWorkUserWaitId)
+
+        val blankTaskId = threadSummary(fixture("""{"pendingBackgroundTasks":[
+            {"kind":"command","needsUserAction":true,"needsUserActionAt":"2026-12-07T12:00:20.000Z"},
+            {"taskId":"   ","kind":"command","needsUserAction":true,"needsUserActionAt":"2026-12-07T12:00:20.000Z"}
+        ]}"""))
+        assertFalse(blankTaskId.backgroundWorkNeedsUserAction)
+        assertNull(blankTaskId.backgroundWorkUserActionAt)
+        assertNull(blankTaskId.backgroundWorkUserWaitId)
+
+        val unparseable = threadSummary(fixture("""{"pendingBackgroundTasks":[
+            {"taskId":"bad","kind":"command","needsUserAction":true,"needsUserActionAt":"not-a-date"},
+            {"taskId":"good","kind":"command","needsUserAction":true,"needsUserActionAt":"2026-12-07T12:00:10.000Z"}
+        ]}"""))
+        assertEquals("2026-12-07T12:00:10.000Z", unparseable.backgroundWorkUserActionAt)
+        assertEquals("background:good@2026-12-07T12:00:10.000Z", unparseable.backgroundWorkUserWaitId)
     }
 }

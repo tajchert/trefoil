@@ -51,6 +51,7 @@ class ThreadActionsTest {
         val row = ThreadSummary("row", "p", "T")
         assertTrue(canSnoozeThread(row))
         assertTrue(canSnoozeThread(row.copy(pendingRequestKind = "user_input")))
+        assertTrue(canSnoozeThread(row.copy(backgroundWorkNeedsUserAction = true)))
         assertFalse(canSnoozeThread(row.copy(pendingRequestKind = "approval")))
         assertFalse(canSnoozeThread(row.copy(pendingChildRequestKind = "user_input")))
         assertFalse(canSnoozeThread(row.copy(status = "starting")))
