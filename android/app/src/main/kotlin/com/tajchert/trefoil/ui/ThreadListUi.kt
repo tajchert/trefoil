@@ -174,6 +174,47 @@ internal fun threadIsWorking(thread: ThreadSummary): Boolean {
     return !(thread.interactionMode == "plan" && thread.hasActionableProposedPlan && terminalRun)
 }
 
+private fun threadNeedsGroupAttention(thread: ThreadSummary): Boolean =
+    threadNeedsYou(thread) ||
+        thread.pendingGuestMessageCount > 0 ||
+        threadIndicator(thread).kind == "error" ||
+        (thread.interactionMode == "plan" && thread.hasActionableProposedPlan)
+
+/**
+ * Keeps each inbox group in one shelf (T3 `placeInboxGroups`): a pinned member keeps the group in
+ * Pinned; otherwise a working member puts it in Working until any member needs attention. Snoozed,
+ * settled and archived decisions stay per thread.
+ */
+private fun placeInboxGroups(groups: MutableMap<String, MutableList<ThreadSummary>>) {
+    val pinned = groups["Pinned"] ?: mutableListOf()
+    val active = groups["Threads"] ?: mutableListOf()
+    val working = groups["Working"] ?: mutableListOf()
+    val pinnedGroups = pinned.mapNotNullTo(HashSet()) { it.group?.id }
+    val workingGroups = working.mapNotNullTo(HashSet()) { it.group?.id?.takeIf { id -> id !in pinnedGroups } }
+    if (pinnedGroups.isEmpty() && workingGroups.isEmpty()) return
+    for (thread in active + working) {
+        val groupId = thread.group?.id ?: continue
+        if (threadNeedsGroupAttention(thread)) workingGroups.remove(groupId)
+    }
+    val buckets = listOf(pinned, active, working)
+    val snapshot = buckets.map { it.toList().also { _ -> it.clear() } }
+    snapshot.forEachIndexed { index, rows ->
+        for (thread in rows) {
+            val id = thread.group?.id
+            val target = when {
+                id == null -> buckets[index]
+                id in pinnedGroups -> pinned
+                id in workingGroups -> working
+                else -> active
+            }
+            target.add(thread)
+        }
+    }
+    if (pinned.isNotEmpty()) groups["Pinned"] = pinned else groups.remove("Pinned")
+    if (active.isNotEmpty()) groups["Threads"] = active else groups.remove("Threads")
+    if (working.isNotEmpty()) groups["Working"] = working else groups.remove("Working")
+}
+
 internal fun threadShelves(threads: List<ThreadSummary>, now: Long = System.currentTimeMillis()): List<ThreadShelf> {
     val groups = threadListRows(threads).groupBy {
         when {
@@ -184,7 +225,8 @@ internal fun threadShelves(threads: List<ThreadSummary>, now: Long = System.curr
             threadIsWorking(it) -> "Working"
             else -> "Threads"
         }
-    }
+    }.mapValuesTo(LinkedHashMap()) { it.value.toMutableList() }
+    placeInboxGroups(groups)
     return listOf("Pinned", "Threads", "Working", "Snoozed", "Settled", "Archived").mapNotNull { title ->
         val rows = groups[title] ?: return@mapNotNull null
         val sorted = if (title == "Pinned") rows.sortedWith(compareBy<ThreadSummary> { it.pinOrderKey == null }.thenBy { it.pinOrderKey.orEmpty() }.thenByDescending { timestamp(it.createdAt) }.thenBy { it.id })
@@ -197,7 +239,7 @@ internal fun threadShelves(threads: List<ThreadSummary>, now: Long = System.curr
                 else -> timestamp(it.updatedAt)
             }
         }.thenBy { it.id })
-        ThreadShelf(title, sorted)
+        ThreadShelf(title, adjacentGroupMembers(sorted))
     }
 }
 
@@ -220,15 +262,18 @@ internal fun threadSections(shelves: List<ThreadShelf>, filter: ThreadFilter = T
     val pinned = shelf["Pinned"].orEmpty()
     val working = shelf["Working"].orEmpty()
     val inbox = shelf["Threads"].orEmpty()
-    val needs = (pinned + inbox + working).filter(::threadNeedsYou)
+    val needs = adjacentGroupMembers((pinned + inbox + working).filter(::threadNeedsYou))
     val needIds = needs.mapTo(HashSet()) { it.id }
-    fun open(rows: List<ThreadSummary>) = rows.filter { it.id !in needIds }
+    val needsGroupIds = needs.mapNotNullTo(HashSet()) { it.group?.id }
+    val allNeeds = if (needsGroupIds.isEmpty()) needs else adjacentGroupMembers((pinned + inbox + working).filter { it.id in needIds || it.group?.id in needsGroupIds })
+    val allNeedIds = allNeeds.mapTo(HashSet()) { it.id }
+    fun open(rows: List<ThreadSummary>, excludedIds: Set<String>) = adjacentGroupMembers(rows.filter { it.id !in excludedIds })
     val sections = when (filter) {
         ThreadFilter.NeedsYou -> listOf(ThreadSection("Needs you", needs))
-        ThreadFilter.Working -> listOf(ThreadSection("Working", open(pinned).filter(::threadIsWorking) + open(working)))
+        ThreadFilter.Working -> listOf(ThreadSection("Working", adjacentGroupMembers(open(pinned, needIds).filter(::threadIsWorking) + open(working, needIds))))
         ThreadFilter.All -> listOf(
-            ThreadSection("Needs you", needs), ThreadSection("Pinned", open(pinned)), ThreadSection("Working", open(working)),
-            ThreadSection("Recent", open(inbox)), ThreadSection("Snoozed", shelf["Snoozed"].orEmpty()),
+            ThreadSection("Needs you", allNeeds), ThreadSection("Pinned", open(pinned, allNeedIds)), ThreadSection("Working", open(working, allNeedIds)),
+            ThreadSection("Recent", open(inbox, allNeedIds)), ThreadSection("Snoozed", shelf["Snoozed"].orEmpty()),
             ThreadSection("Settled", shelf["Settled"].orEmpty(), folded = true), ThreadSection("Archived", shelf["Archived"].orEmpty(), folded = true))
     }
     return sections.filter { it.threads.isNotEmpty() }
@@ -375,10 +420,13 @@ internal fun ThreadList(
                         if (section.folded) FoldedShelfRow(section.title, section.threads.size, open, toggle)
                         else ShelfLabel(section.title, section.threads.size, open, dot = if (section.title == "Needs you") c.amber else null, toggle = toggle)
                     }
-                    if (open) items(section.threads, key = { "thread:${section.title}:${it.id}" }, contentType = { "thread" }) { thread ->
-                        ThreadRow(state, thread, projects[thread.projectId], now, selected = thread.id == selectedId, onAction = onAction,
-                            replyDraft = composerDrafts.drafts[ComposerDraftKey.Reply(state.environment?.id.orEmpty(), thread.id)]?.takeIf { it.hasContent() },
-                            tabletChrome = chrome != ThreadListChrome()) { select(thread.id) }
+                    if (open) {
+                        val outlines = threadGroupRows(section.threads)
+                        items(section.threads, key = { "thread:${section.title}:${it.id}" }, contentType = { "thread" }) { thread ->
+                            ThreadRow(state, thread, projects[thread.projectId], now, selected = thread.id == selectedId, onAction = onAction,
+                                replyDraft = composerDrafts.drafts[ComposerDraftKey.Reply(state.environment?.id.orEmpty(), thread.id)]?.takeIf { it.hasContent() },
+                                tabletChrome = chrome != ThreadListChrome(), outline = outlines[thread]) { select(thread.id) }
+                        }
                     }
                 }
             }

@@ -20,6 +20,7 @@ import com.tajchert.trefoil.core.model.HostPressureKind
 import com.tajchert.trefoil.core.model.HostPressureLevel
 import com.tajchert.trefoil.core.model.ProviderInstance
 import com.tajchert.trefoil.core.model.ProviderUsageLimits
+import com.tajchert.trefoil.core.model.ThreadGroup
 import com.tajchert.trefoil.core.model.UsageLimitWindow
 import com.tajchert.trefoil.core.session.ComposerDraft
 import com.tajchert.trefoil.core.session.ComposerDraftKey
@@ -266,4 +267,29 @@ fun HostPressurePill_Expanded_Light() {
             HostPressurePill(pressure, pressure.severeKinds, activeThreads(), onHide = {}, onOpenThread = {}, startExpanded = true)
         }
     }
+}
+
+private fun groupedThreads(): List<com.tajchert.trefoil.core.model.ThreadSummary> {
+    val launch = ThreadGroup("launch", "Launch week")
+    val cleanup = ThreadGroup("cleanup", "Release polish")
+    return listOf(
+        ScreenshotFixtures.thread("g-1", "Prepare release notes", updatedMinutesAgo = 4, latestMessage = "Drafting highlights for v0.32.", branch = "docs/release").copy(group = launch),
+        ScreenshotFixtures.thread("g-2", "Check Android thread grouping", project = ScreenshotFixtures.website, updatedMinutesAgo = 18, latestMessage = "Connector outline looks crisp.", branch = "feat/groups").copy(group = launch),
+        ScreenshotFixtures.thread("solo", "Investigate background sync", updatedMinutesAgo = 11, latestMessage = "No regressions in resume tests."),
+        ScreenshotFixtures.thread("c-1", "Trim unused fixtures", updatedMinutesAgo = 45, latestMessage = "Removed two stale snapshots.").copy(group = cleanup),
+    )
+}
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 360, heightDp = 640)
+@Composable
+fun ThreadList_Grouped_Light() {
+    PinnedTheme(darkTheme = false) { ThreadList(ScreenshotFixtures.connectedState(groupedThreads()), select = {}, create = {}, selectedId = "g-2") }
+}
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 360, heightDp = 640, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun ThreadList_Grouped_Dark() {
+    PinnedTheme(darkTheme = true) { ThreadList(ScreenshotFixtures.connectedState(groupedThreads()), select = {}, create = {}, selectedId = "g-2") }
 }

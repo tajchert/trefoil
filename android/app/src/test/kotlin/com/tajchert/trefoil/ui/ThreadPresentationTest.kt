@@ -1,6 +1,7 @@
 package com.tajchert.trefoil.ui
 
 import com.tajchert.trefoil.core.model.ConnectionStatus
+import com.tajchert.trefoil.core.model.ThreadGroup
 import com.tajchert.trefoil.core.model.ThreadSummary
 import org.junit.Assert.*
 import org.junit.Test
@@ -370,5 +371,30 @@ class ThreadPresentationTest {
         assertEquals(ThreadIndicator("Needs attention", "attention"), threadIndicator(ThreadSummary("t", "p", "T", pendingRequestKind = "auth_refresh")))
         assertEquals(ThreadIndicator("Needs input", "input"), threadIndicator(waitingBg.copy(pendingChildRequestKind = "approval")))
         assertEquals(ThreadIndicator("Needs input", "input"), threadIndicator(ThreadSummary("t", "p", "T", pendingRequestKind = "user_input", pendingChildRequestKind = "approval")))
+    }
+
+    @Test fun threadGroupsStayTogetherAcrossInboxShelvesAndKeepMembersAdjacent() {
+        val gPin = ThreadGroup("g-pin", "Pinned group")
+        val gWork = ThreadGroup("g-work", "Working group")
+        val gAlert = ThreadGroup("g-alert", "Alert group")
+        val rows = listOf(
+            ThreadSummary("p1", "p", "Pinned member", "completed", pinnedAt = "2026-11-06T08:00:00Z", createdAt = "2026-11-06T09:00:00Z", group = gPin),
+            ThreadSummary("p2", "p", "Recent member of pinned", "completed", createdAt = "2026-11-06T08:30:00Z", group = gPin),
+            ThreadSummary("w1", "p", "Working member", "running", createdAt = "2026-11-06T09:00:00Z", group = gWork),
+            ThreadSummary("w2", "p", "Idle member of working", "completed", createdAt = "2026-11-06T08:00:00Z", group = gWork),
+            ThreadSummary("a1", "p", "Working in alert group", "running", createdAt = "2026-11-06T09:00:00Z", group = gAlert),
+            ThreadSummary("a2", "p", "Approval in alert group", "running", pendingRequestKind = "approval", createdAt = "2026-11-06T08:00:00Z", group = gAlert),
+            ThreadSummary("solo", "p", "Ungrouped recent", "completed", createdAt = "2026-11-06T09:30:00Z"),
+            ThreadSummary("snoozed", "p", "Snoozed member", "completed", snoozedUntil = "2099-01-01T00:00:00Z", group = gPin),
+        )
+        val shelves = threadShelves(rows, now = 0L)
+        val sections = threadSections(shelves, ThreadFilter.All).associate { it.title to it.threads.map { t -> t.id } }
+        assertEquals(listOf("a1", "a2"), sections["Needs you"])
+        assertEquals(listOf("p1", "p2"), sections["Pinned"])
+        assertEquals(listOf("w1", "w2"), sections["Working"])
+        assertEquals(listOf("solo"), sections["Recent"])
+        assertEquals(listOf("snoozed"), sections["Snoozed"])
+        // Needs you filter & notifications only see the thread actually needing attention.
+        assertEquals(listOf("a2"), threadSections(shelves, ThreadFilter.NeedsYou).single().threads.map { it.id })
     }
 }

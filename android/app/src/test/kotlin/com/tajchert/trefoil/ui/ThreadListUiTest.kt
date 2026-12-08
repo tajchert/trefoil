@@ -17,6 +17,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import com.tajchert.trefoil.core.model.*
+import com.tajchert.trefoil.core.model.ThreadGroup
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -112,6 +113,20 @@ class ThreadListUiTest {
         compose.onNodeWithText("Needs input").assertExists()
         compose.onNodeWithText("All green.").assertExists()
         compose.onNodeWithText("Failed").assertExists()
+    }
+    @Test fun groupedThreadsRenderHeadingAndRemainSelectable() {
+        val group = ThreadGroup("launch", "Launch week")
+        val threads = listOf(
+            ThreadSummary("g-1", "trefoil", "Prepare release notes", "completed", updatedAt = ago(5), latestMessage = "Drafting notes", group = group),
+            ThreadSummary("solo", "t3", "Unrelated middle thread", "completed", updatedAt = ago(10), latestMessage = "Mid"),
+            ThreadSummary("g-2", "t3", "Verify wire protocol", "completed", updatedAt = ago(20), latestMessage = "All checks green", group = group),
+        )
+        var opened: String? = null
+        compose.setContent { TrefoilTheme { ThreadList(fixture.copy(threads = threads), { opened = it }, {}) } }
+        compose.onNodeWithText("Launch week  ·  2").assertExists()
+        assertTrue(compose.onNodeWithText("Verify wire protocol").getBoundsInRoot().top.value < compose.onNodeWithText("Unrelated middle thread").getBoundsInRoot().top.value)
+        compose.onNodeWithText("Verify wire protocol").performClick()
+        assertEquals("g-2", opened)
     }
     @Test fun snackbarAnnouncesOnlyThreadsThatEnterNeedsYouAndOpensThem() {
         val env = SavedEnvironment("fixture", "Fixture", "https://fixture.invalid", "fixture-token")

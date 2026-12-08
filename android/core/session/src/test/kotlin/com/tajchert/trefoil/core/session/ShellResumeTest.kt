@@ -1004,4 +1004,26 @@ class ShellResumeTest {
             assertFalse(f.client.state.value.canWrite)
         }
     }
+
+    @Test fun resumedPatchedChunkWithSynchronizedThroughSequenceAdvancesCachedCursorAndNextReconnect() = runBlocking {
+        Fixture().use { f ->
+            val first = f.connect()
+            f.chunk(first, """${Fixture.shell(10, Fixture.project, Fixture.thread("a", "Original"))}, {"kind":"synchronized"}""")
+            assertTrue(f.client.state.value.canWrite)
+            f.client.disconnect()
+
+            val resumed = f.connect()
+            assertEquals(10L, resumed.afterSequence)
+            f.chunk(
+                resumed,
+                """{"kind":"thread.patched","sequence":11,"location":"active","threadId":"a","patch":{"title":"Patched title"}},{"kind":"synchronized","throughSequence":15}""",
+            )
+            assertTrue(f.client.state.value.canWrite)
+            assertEquals("Patched title", f.client.state.value.threads.single().title)
+            assertEquals(15L, f.client.shellCacheEntry("env")?.cursor?.sequence)
+
+            f.client.disconnect()
+            assertEquals(15L, f.connect().afterSequence)
+        }
+    }
 }

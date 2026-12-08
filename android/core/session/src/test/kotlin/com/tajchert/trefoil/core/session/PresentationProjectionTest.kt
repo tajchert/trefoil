@@ -563,4 +563,28 @@ class PresentationProjectionTest {
         assertTrue(summary.activityRunStatusPresent)
         assertTrue(summary.latestUserAuthoredMessageAtPresent)
     }
+
+    @Test fun parsesAndPatchesThreadGroupAccordingToContract() {
+        val parsed = threadSummary(fixture("""{
+            "id":"t1","projectId":"p1","title":"Grouped",
+            "group":{"id":" group_1-a ","name":" Launch week "}
+        }"""))
+        assertEquals(ThreadGroup("group_1-a", "Launch week"), parsed.group)
+
+        // Malformed id/name values are ignored.
+        assertNull(threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"Bad id","group":{"id":"bad space","name":"Ok"}}""")).group)
+        assertNull(threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"Ctrl","group":{"id":"ok","name":"Bad\nName"}}""")).group)
+        assertNull(threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"Long","group":{"id":"${"a".repeat(65)}","name":"Ok"}}""")).group)
+        assertNull(threadSummary(fixture("""{"id":"t1","projectId":"p1","title":"Null","group":null}""")).group)
+
+        // Sparse patch keeps omitted group, replaces when set, and clears on null.
+        val kept = applyThreadSummaryPatch(parsed, fixture("""{"title":"Still grouped"}"""))
+        assertEquals(ThreadGroup("group_1-a", "Launch week"), kept.group)
+
+        val updated = applyThreadSummaryPatch(kept, fixture("""{"group":{"id":"g2","name":"Follow-up"}}"""))
+        assertEquals(ThreadGroup("g2", "Follow-up"), updated.group)
+
+        val cleared = applyThreadSummaryPatch(updated, fixture("""{"group":null}"""))
+        assertNull(cleared.group)
+    }
 }

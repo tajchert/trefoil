@@ -168,6 +168,7 @@ internal fun threadSummary(value: JsonObject, archived: Boolean = false): Thread
         backgroundWorkUserActionAt = backgroundWorkUserActionAt(userActionTasks),
         backgroundWorkUserWaitId = backgroundWorkUserWaitId(userActionTasks),
         hasPendingMonitor = hasPendingMonitor,
+        group = threadGroup(value["group"]),
     )
 }
 
@@ -258,8 +259,19 @@ internal fun applyThreadSummaryPatch(existing: ThreadSummary, patch: JsonObject)
         backgroundWorkUserActionAt = if (userActionTasks != null) backgroundWorkUserActionAt(userActionTasks) else existing.backgroundWorkUserActionAt,
         backgroundWorkUserWaitId = if (userActionTasks != null) backgroundWorkUserWaitId(userActionTasks) else existing.backgroundWorkUserWaitId,
         hasPendingMonitor = hasPendingMonitor,
+        group = if ("group" in patch) threadGroup(patch["group"]) else existing.group,
     )
     return if (next == existing) existing else next
+}
+
+private val THREAD_GROUP_ID = Regex("^[a-zA-Z0-9_-]+$")
+
+/** T3 `ThreadGroup` (`{id, name}`); null when absent, null, or outside the contract's bounds. */
+internal fun threadGroup(value: JsonElement?): ThreadGroup? {
+    val group = value as? JsonObject ?: return null
+    val id = group.trimmedString("id")?.takeIf { it.length <= 64 && THREAD_GROUP_ID.matches(it) } ?: return null
+    val name = group.trimmedString("name")?.takeIf { it.length <= 80 && it.none(Char::isISOControl) } ?: return null
+    return ThreadGroup(id, name)
 }
 
 /** Only a JSON `true` literal; a quoted "true" or any other type reads as absent. */

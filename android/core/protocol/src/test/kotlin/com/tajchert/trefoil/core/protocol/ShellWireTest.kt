@@ -128,6 +128,59 @@ class ShellWireTest {
         assertEquals("proj-1", countProjectId)
     }
 
+    @Test fun expandsCompactSnapshotWithArchivedThreadsAndDistinctProviderInstanceId() {
+        val wire = obj(
+            """{
+                "kind":"snapshot",
+                "compactShell":true,
+                "ids":["proj-1","/work/repo","codex-1","claude-1","gpt-5.4","t-active","t-archived","run-arch"],
+                "snapshot":{
+                    "schemaVersion":2,
+                    "snapshotSequence":55,
+                    "projects":[{"id":0,"title":"Repo","workspaceRoot":1,"createdAt":"2026-10-01T00:00:00.000Z"}],
+                    "threads":[{
+                        "id":5,
+                        "projectId":0,
+                        "title":"Active",
+                        "providerInstanceId":3,
+                        "modelSelection":{"instanceId":2,"model":4},
+                        "group":{"id":"g-1","name":"Launch"},
+                        "createdAt":"2026-10-01T00:00:00.000Z"
+                    }],
+                    "archivedThreads":[{
+                        "id":6,
+                        "projectId":0,
+                        "title":"Archived",
+                        "modelSelection":{"instanceId":2,"model":4},
+                        "latestRunId":7,
+                        "providerInstanceHistory":[3,2],
+                        "archivedAt":"2026-10-02T00:00:00.000Z",
+                        "createdAt":"2026-10-01T00:00:00.000Z"
+                    }]
+                }
+            }""",
+        )
+
+        val expanded = ShellWire.expandStreamItem(wire).obj("snapshot")
+        val active = expanded.objects("threads").single()
+        assertEquals("t-active", active.string("id"))
+        assertEquals("claude-1", active.string("providerInstanceId"))
+        assertEquals("codex-1", active.obj("modelSelection").string("instanceId"))
+        assertEquals("g-1", active.obj("group").string("id"))
+        assertEquals("Launch", active.obj("group").string("name"))
+
+        val archived = expanded.objects("archivedThreads").single()
+        assertEquals("t-archived", archived.string("id"))
+        assertEquals("proj-1", archived.string("projectId"))
+        assertEquals("codex-1", archived.string("providerInstanceId"))
+        assertEquals("run-arch", archived.string("latestRunId"))
+        assertEquals(listOf("claude-1", "codex-1"), archived["providerInstanceHistory"]!!.jsonArray.map { (it as JsonPrimitive).content })
+        assertEquals("idle", archived.string("status"))
+        assertEquals("2026-10-01T00:00:00.000Z", archived.string("updatedAt"))
+        assertEquals("t-archived", archived.obj("lineage").string("rootThreadId"))
+        assertFalse("group is kept as omitted when absent", "group" in archived)
+    }
+
     @Test fun expandsCompactThreadUpdatedAndProjectUpdated() {
         val threadUpdated = ShellWire.expandStreamItem(
             obj("""{"kind":"thread.updated","sequence":13,"location":"active","compactShell":true,"thread":{"id":"t1","projectId":"p1","title":"T1","modelSelection":{"instanceId":"c1","model":"m1"},"createdAt":"2026-10-01T00:00:00.000Z"}}"""),
