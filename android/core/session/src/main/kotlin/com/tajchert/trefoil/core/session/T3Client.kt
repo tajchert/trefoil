@@ -2449,9 +2449,10 @@ class T3Client(
     }
     /** Drops [port] after a `PortRefused` handshake until the next discovery snapshot lists it again. Caller holds [lifecycleLock]. */
     private fun dropRefusedServer(port: Int) {
-        val current = state.value.localServers
-        if (current.servers.none { it.port == port }) return
-        update { it.copy(localServers = current.copy(servers = current.servers.filterNot { server -> server.port == port })) }
+        update { state ->
+            if (state.localServers.servers.none { it.port == port }) state
+            else state.copy(localServers = state.localServers.copy(servers = state.localServers.servers.filterNot { server -> server.port == port }))
+        }
     }
     /** A failed Exit is a rejection; an interrupted or successful one ends the live stream and clears stale rows. Caller holds [lifecycleLock]. */
     private fun discoveryEnded(exit: JsonObject) {

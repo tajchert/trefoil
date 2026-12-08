@@ -57,22 +57,26 @@ internal fun isLoopbackDiscoveryHost(host: String): Boolean {
 }
 
 /**
- * Trefoil's tunnel URL (`http://localhost:N/`) and in-app WebView speak plaintext HTTP only, so a discovered entry
- * must carry an `http://` URL on a loopback/wildcard host without credentials whose port matches [port].
+ * T3 Code (`PortScanner.ts` / `contracts/src/preview.ts`) emits `http://` and `https://` loopback/wildcard URLs
+ * without credentials whose port matches [port].
  */
-private fun isValidDiscoveryHttpUrl(rawUrl: String, port: Int): Boolean {
+private fun isValidDiscoveryUrl(rawUrl: String, port: Int): Boolean {
     val uri = runCatching { URI(rawUrl) }.getOrNull() ?: return false
-    if (!uri.scheme.equals("http", ignoreCase = true)) return false
+    val defaultPort = when {
+        uri.scheme.equals("http", ignoreCase = true) -> 80
+        uri.scheme.equals("https", ignoreCase = true) -> 443
+        else -> return false
+    }
     if (uri.rawUserInfo != null) return false
     val urlHost = uri.host?.takeIf { it.isNotBlank() } ?: return false
     if (!isLoopbackDiscoveryHost(urlHost)) return false
-    val urlPort = if (uri.port != -1) uri.port else 80
+    val urlPort = if (uri.port != -1) uri.port else defaultPort
     return urlPort == port
 }
 
 /**
  * One `DiscoveredLocalServerList` snapshot (T3 v0.1.11 `packages/contracts/src/preview.ts`). Entries without a
- * loopback/wildcard host, a valid `http://` loopback URL or a port in 1..65535 are skipped; optional fields of the
+ * loopback/wildcard host, a valid `http(s)://` loopback URL or a port in 1..65535 are skipped; optional fields of the
  * wrong type read as absent; additive fields are ignored. One row per port (the tunnel dials by port only),
  * preferring a row that names its thread. Null when the value has no `servers` array, so a malformed snapshot
  * keeps the previous list.
@@ -85,7 +89,7 @@ internal fun discoveredLocalServers(value: JsonObject): LocalServerCatalog? {
         val server = entry as? JsonObject ?: return@mapNotNull null
         val host = server.text("host")?.takeIf(::isLoopbackDiscoveryHost) ?: return@mapNotNull null
         val port = server.int("port")?.takeIf { it in 1..65535 } ?: return@mapNotNull null
-        val url = server.text("url")?.takeIf { isValidDiscoveryHttpUrl(it, port) } ?: return@mapNotNull null
+        val url = server.text("url")?.takeIf { isValidDiscoveryUrl(it, port) } ?: return@mapNotNull null
         val terminal = server["terminal"] as? JsonObject
         val terminalThreadId = terminal?.text("threadId")
         val terminalId = terminal?.text("terminalId")

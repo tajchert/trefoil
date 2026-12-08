@@ -58,13 +58,14 @@ class PortForwardingTest {
         assertEquals(emptyList<DiscoveredLocalServer>(), discoveredLocalServers(Json.parseToJsonElement("""{"servers":[],"scannedAt":"x"}""").jsonObject)!!.servers)
     }
 
-    @Test fun discoveryDropsNonHttpUrlsNonLoopbackHostsAndPortMismatches() {
+    @Test fun discoveryAcceptsHttpAndHttpsLoopbackUrlsAndDropsInvalidEntries() {
         val snapshot = Json.parseToJsonElement("""{
             "servers":[
               {"host":"localhost","port":5173,"url":"http://localhost:5173/","terminal":{"threadId":"t1","terminalId":"term1"}},
               {"host":"[::1]","port":3000,"url":"http://[::1]:3000/app","agent":{"threadId":"t2"}},
               {"host":"::","port":80,"url":"http://localhost/","agent":{"threadId":"t2"}},
               {"host":"127.0.0.1","port":5174,"url":"https://127.0.0.1:5174/","agent":{"threadId":"t2"}},
+              {"host":"localhost","port":443,"url":"https://localhost/","agent":{"threadId":"t2"}},
               {"host":"127.0.0.1","port":5175,"url":"ws://127.0.0.1:5175/","agent":{"threadId":"t2"}},
               {"host":"192.168.1.20","port":5176,"url":"http://192.168.1.20:5176/","agent":{"threadId":"t2"}},
               {"host":"127.0.0.1","port":5177,"url":"http://example.com:5177/","agent":{"threadId":"t2"}},
@@ -75,7 +76,7 @@ class PortForwardingTest {
             "scannedAt":"2026-11-20T10:00:00.000Z"
         }""").jsonObject
         val catalog = discoveredLocalServers(snapshot)!!
-        assertEquals(listOf(5173, 3000, 80), catalog.servers.map { it.port })
+        assertEquals(listOf(5173, 3000, 80, 5174, 443), catalog.servers.map { it.port })
     }
 
     @Test fun handshakeClassificationKeysOnTheTunnelHeaders() {
