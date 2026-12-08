@@ -1,5 +1,13 @@
 # Android releases
 
+Release `0.33.0` (`versionCode = 53`) adds composer autocomplete for slash commands and skills, as T3 Code does.
+Typing `/` offers `/model` (opens the model picker), `/side` and `/btw` (side chats, at the message start), the
+provider's own slash commands (at the message start) and its skills; `$` (or another currency sign) offers skills only.
+Picking a row inserts plain text (`/name ` or `$name `), which the server translates per provider. The per-folder
+command and skill lists come from `server.refreshProviders`, cached for 5 minutes per provider and folder, and reload
+on reconnect or when the server's catalog changes. Check the menu against a real Claude and Codex thread on a device;
+this was not exercised on a device against a live T3 server.
+
 Release `0.32.0` (`versionCode = 52`) catches up with T3 Code 0.1.16 nightly. The shell subscription opts into
 compact rows, id tables and sparse `thread.patched` deltas, cutting list traffic; older servers keep sending full
 rows. Background tasks that need the user show "Needs input" and alert like other input requests. Thread groups
