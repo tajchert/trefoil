@@ -183,9 +183,10 @@ internal fun PullRequestFiles(
                     modifier = Modifier.fillMaxWidth().background(c.s1).padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
-            if (shown.files.isEmpty() && shown.rows.isEmpty()) {
-                val title = if (files.nextCursor != null) "No unviewed files loaded yet" else "All files viewed"
-                val body = if (files.nextCursor != null) "Viewed files are hidden. Load more files or turn off Hide viewed." else "Viewed files are hidden from this review."
+            if (shown.files.isEmpty()) {
+                val canLoadMore = files.nextCursor != null && !files.rowCapHit
+                val title = if (canLoadMore) "No unviewed files loaded yet" else "All files viewed"
+                val body = if (canLoadMore) "Viewed files are hidden. Load more files or turn off Hide viewed." else "Viewed files are hidden from this review."
                 Message(title, body, Modifier.weight(1f), action = { TextButton(onClick = { onHideViewedChange(false) }) { Text("Show viewed files") } })
             } else {
                 DiffViewer(shown, Modifier.weight(1f).fillMaxWidth(), wrap = wrap, onWrapChange = onWrapChange)

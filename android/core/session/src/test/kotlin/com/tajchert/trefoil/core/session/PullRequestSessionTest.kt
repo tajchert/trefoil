@@ -465,6 +465,10 @@ class PullRequestSessionTest {
                     add(buildJsonObject { put("path", "c.txt"); put("state", "unviewed") })
                     add(buildJsonObject { put("path", "d.txt"); put("state", "viewed") })
                     add(buildJsonObject { put("path", "d.txt"); put("state", "dismissed") })
+                    add(buildJsonObject { put("path", "e.txt"); put("state", "viewed") })
+                    add(buildJsonObject { put("path", "e.txt"); put("state", "future_unknown_state") })
+                    add(buildJsonObject { put("path", "f.txt"); put("state", "dismissed") })
+                    add(buildJsonObject { put("path", "f.txt"); put("state", "future_unknown_state") })
                     add(buildJsonObject { put("path", ""); put("state", "viewed") })
                     add(JsonPrimitive("junk"))
                 }

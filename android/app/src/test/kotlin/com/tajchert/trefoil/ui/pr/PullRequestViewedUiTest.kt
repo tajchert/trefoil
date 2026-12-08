@@ -11,17 +11,22 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.viewModelScope
 import com.tajchert.trefoil.TrefoilViewModel
+import com.tajchert.trefoil.core.model.ClientState
+import com.tajchert.trefoil.core.model.ConnectionStatus
 import com.tajchert.trefoil.core.model.DiffChange
 import com.tajchert.trefoil.core.model.DiffDocument
 import com.tajchert.trefoil.core.model.DiffFile
 import com.tajchert.trefoil.core.model.DiffLineKind
 import com.tajchert.trefoil.core.model.DiffRow
 import com.tajchert.trefoil.core.model.PrDetail
+import com.tajchert.trefoil.core.model.PrDiffPage
+import com.tajchert.trefoil.core.model.PrFilesViewed
 import com.tajchert.trefoil.core.model.PrPanelState
 import com.tajchert.trefoil.core.model.PrState
 import com.tajchert.trefoil.core.model.PullRequestKey
 import com.tajchert.trefoil.core.model.ThreadPullRequest
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -213,5 +218,64 @@ class PullRequestViewedUiTest {
         } finally {
             second.viewModelScope.cancel()
         }
+    }
+
+    @Test fun cappedDiffWithDocumentNoticeShowsEmptyStateAndOmitsLoadMoreWhenRowCapHit() {
+        val base = twoFilesDoc()
+        val cappedDoc = base.copy(
+            rows = listOf(DiffRow.Notice(99L, -1, "Only the first rows are shown.")) + base.rows,
+            rowCapHit = true,
+        )
+        val viewed = PrViewedState(supported = true, loaded = true, viewed = setOf("src/Viewed.kt", "src/Changed.kt"))
+        compose.setContent {
+            MaterialTheme {
+                PullRequestFiles(
+                    files = PrFilesState(document = cappedDoc, nextCursor = "page-2", started = true, rowCapHit = true),
+                    live = true, available = true, wrap = false, onWrapChange = {}, onLoadMore = {}, onRetry = {},
+                    viewed = viewed, hideViewed = true,
+                )
+            }
+        }
+        compose.onNodeWithText("All files viewed").assertIsDisplayed()
+        compose.onNodeWithText("Show viewed files").assertIsDisplayed()
+        compose.onNodeWithText("No unviewed files loaded yet").assertDoesNotExist()
+        compose.onNodeWithText("Load more files").assertDoesNotExist()
+    }
+
+    @Test fun togglingHideViewedInPanelPreservesActionErrorWithoutRecreatingUi() {
+        val key = PullRequestKey("p", "github.com", "demo/repo", 7)
+        val link = ThreadPullRequest(key, "https://example.test/pr/7", "created")
+        val detail = PrDetail(
+            title = "PR", url = "https://example.test/pr/7", state = PrState.Open, isDraft = false,
+            headRef = "feat", baseRef = "main", canViewDiff = true, viewedFilesStore = "host",
+        )
+        val panelFlow = MutableStateFlow(PrPanelState(snapshot = link.snapshot, detail = detail, answered = true))
+        val errorsFlow = MutableStateFlow(mapOf(key to "Merge rejected"))
+        val hideViewedFlow = MutableStateFlow(false)
+        var dismissed = 0
+        val ui = PullRequestUi(
+            panel = { panelFlow },
+            loadDiff = { _, _ -> PrDiffPage(twoFilesDoc(), nextCursor = null, truncated = false) },
+            errors = errorsFlow,
+            dismissError = { dismissed++ },
+            loadFilesViewed = { PrFilesViewed(setOf("src/Viewed.kt")) },
+            hideViewed = hideViewedFlow,
+            onHideViewedChange = { hideViewedFlow.value = it },
+        )
+        val client = ClientState(
+            connection = ConnectionStatus.Connected, canWrite = true, canWriteSourceControl = true,
+            pullRequestsSupported = true, threadPullRequests = listOf(link), selectedThreadId = "t1",
+        )
+        compose.setContent {
+            MaterialTheme { PullRequestPanel(state = client, ui = ui, onClose = null) }
+        }
+        compose.onNodeWithText("Files").performClick()
+        compose.onNodeWithText("Hide viewed").performClick()
+        compose.waitForIdle()
+        assertEquals(0, dismissed)
+        compose.onNodeWithText("src/Viewed.kt").assertDoesNotExist()
+        compose.onNodeWithText("src/Changed.kt").assertIsDisplayed()
+        compose.onNodeWithText("Actions").performClick()
+        compose.onNodeWithText("Merge rejected").assertIsDisplayed()
     }
 }

@@ -9,6 +9,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -182,10 +183,108 @@ class PullRequestViewedTest {
         val f = fixture()
         f.loader.ensure(); advanceUntilIdle()
         f.readGate = CompletableDeferred()
-        f.loader.refresh(); advanceUntilIdle() // refresh in flight with stale f.viewed = setOf("a")
+        f.loader.refresh(); runCurrent() // refresh in flight with stale f.viewed = setOf("a")
         f.loader.toggle("b"); advanceUntilIdle()
         assertTrue(f.loader.state.isViewed("b"))
         f.readGate!!.complete(Unit); advanceUntilIdle()
         assertTrue(f.loader.state.isViewed("b"))
+    }
+
+    @Test fun toggleFailingDuringRefreshTriggersPostFailureRecoveryRead() = runTest {
+        val f = fixture()
+        f.loader.ensure(); advanceUntilIdle()
+        val refreshGate = CompletableDeferred<Unit>()
+        f.readGate = refreshGate
+        f.loader.refresh(); runCurrent()
+        assertEquals(2, f.reads)
+
+        // Toggle fails while the pre-toggle refresh is in flight; the server actually persisted the mark.
+        f.setFailure = IllegalStateException("timeout")
+        f.loader.toggle("b"); advanceUntilIdle()
+        assertFalse(f.loader.state.isViewed("b"))
+        assertEquals("timeout", f.loader.state.error)
+        assertEquals(2, f.reads)
+
+        // Unblock the pre-toggle refresh with pre-toggle data; the chained recovery read starts afterwards and fetches post-failure state.
+        val recoveryGate = CompletableDeferred<Unit>()
+        f.readGate = recoveryGate
+        refreshGate.complete(Unit)
+        runCurrent()
+        assertEquals(3, f.reads)
+        assertFalse(f.loader.state.isViewed("b"))
+
+        f.viewed = setOf("a", "b")
+        recoveryGate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(f.loader.state.isViewed("b"))
+        assertEquals("timeout", f.loader.state.error)
+    }
+
+    @Test fun recoveryReadRacingAConcurrentTogglePreservesTheConcurrentToggleAndReconcilesTheFailedPath() = runTest {
+        val f = fixture()
+        f.dismissed = setOf("d")
+        f.loader.ensure(); advanceUntilIdle()
+
+        // Fail "b" to start a recovery read that suspends before seeing the concurrent toggles on "c" and "d".
+        val recoveryGate = CompletableDeferred<Unit>()
+        f.setFailure = IllegalStateException("timeout")
+        f.readGate = recoveryGate
+        f.loader.toggle("b"); runCurrent()
+        assertEquals(2, f.reads)
+
+        // Concurrent toggles on "c" and dismissed "d" succeed while the recovery read is still in flight.
+        f.setFailure = null
+        f.loader.toggle("c"); f.loader.toggle("d"); advanceUntilIdle()
+        assertTrue(f.loader.state.isViewed("c"))
+        assertTrue(f.loader.state.isViewed("d"))
+        assertFalse(f.loader.state.isDismissed("d"))
+
+        // Recovery read finishes with host state that knows "b" landed, but predates "c" and "d".
+        f.viewed = setOf("a", "b")
+        f.dismissed = setOf("d")
+        recoveryGate.complete(Unit); advanceUntilIdle()
+        assertTrue(f.loader.state.isViewed("b"))
+        assertTrue(f.loader.state.isViewed("c"))
+        assertTrue(f.loader.state.isViewed("d"))
+        assertFalse(f.loader.state.isDismissed("d"))
+    }
+
+    @Test fun failedToggleOnDismissedPathRevertsToDismissedAndReconciles() = runTest {
+        val f = fixture()
+        f.viewed = emptySet()
+        f.dismissed = setOf("b")
+        f.loader.ensure(); advanceUntilIdle()
+        assertTrue(f.loader.state.isDismissed("b"))
+
+        val writeGate = CompletableDeferred<Unit>()
+        val recoveryGate = CompletableDeferred<Unit>()
+        f.gate = writeGate
+        f.loader.toggle("b"); runCurrent()
+        assertTrue(f.loader.state.isViewed("b"))
+        assertFalse(f.loader.state.isDismissed("b"))
+
+        f.setFailure = IllegalStateException("rejected")
+        f.readGate = recoveryGate
+        writeGate.complete(Unit); runCurrent()
+        assertFalse(f.loader.state.isViewed("b"))
+        assertTrue(f.loader.state.isDismissed("b"))
+        assertEquals("rejected", f.loader.state.error)
+
+        recoveryGate.complete(Unit); advanceUntilIdle()
+        assertFalse(f.loader.state.isViewed("b"))
+        assertTrue(f.loader.state.isDismissed("b"))
+    }
+
+    @Test fun cancelStopsStaleToggleFailureFromReading() = runTest {
+        val f = fixture()
+        f.loader.ensure(); advanceUntilIdle()
+        val writeGate = CompletableDeferred<Unit>()
+        f.gate = writeGate
+        f.loader.toggle("b"); runCurrent()
+
+        f.loader.cancel()
+        f.setFailure = IllegalStateException("late failure")
+        writeGate.complete(Unit); advanceUntilIdle()
+        assertEquals(1, f.reads)
     }
 }

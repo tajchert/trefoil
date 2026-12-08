@@ -34,6 +34,8 @@ import com.tajchert.trefoil.ui.TfChip
 import com.tajchert.trefoil.ui.TrefoilType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /*
@@ -71,7 +73,7 @@ internal data class PrViewedState(
     val available: Boolean get() = supported && loaded
 }
 
-/** Reads and writes the viewed marks of one pull request head. Created with the files loader; the screen cancels its scope when it leaves. */
+/** Reads and writes the viewed marks of one pull request head. Created with the files loader; the screen cancels it when it leaves. */
 internal class PrViewedLoader(
     private val scope: CoroutineScope,
     private val supported: Boolean,
@@ -80,48 +82,81 @@ internal class PrViewedLoader(
 ) {
     var state by mutableStateOf(PrViewedState(supported = supported))
         private set
-    private var reading = false
-    private var writeSeq = 0L
+    private var readJob: Job? = null
+    private val writeJobs = HashSet<Job>()
+    private var cancelled = false
+    private var eventSeq = 0L
+    private val writtenSeqByPath = HashMap<String, Long>()
+    private var needsReconcileAfterRead = false
 
     /** Reads the marks once; a failed read is repeated by [ensure] on the next call. */
-    fun ensure() { if (supported && !state.loaded && !reading) read() }
+    fun ensure() { if (!cancelled && supported && !state.loaded && readJob?.isActive != true) read() }
 
     /** Reads the marks again after a reconnect, since another client may have changed them; a failure keeps the marks shown. */
-    fun refresh() { if (supported && state.loaded && !reading) read(keepNotice = true) }
+    fun refresh() { if (!cancelled && supported && state.loaded && readJob?.isActive != true) read(keepNotice = true) }
+
+    fun cancel() {
+        cancelled = true
+        needsReconcileAfterRead = false
+        readJob?.cancel()
+        readJob = null
+        writeJobs.toList().forEach { it.cancel() }
+        writeJobs.clear()
+    }
 
     private fun read(keepNotice: Boolean = false) {
-        reading = true
-        val seqAtStart = writeSeq
-        scope.launch {
+        if (cancelled) return
+        val seqAtStart = ++eventSeq
+        lateinit var currentJob: Job
+        currentJob = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val answer = load()
-                // A write that landed while this read was in flight may not be in the reply yet.
-                if (seqAtStart == writeSeq) {
-                    state = state.copy(
-                        loaded = true, viewed = answer.viewed, dismissed = answer.dismissed,
-                        truncated = answer.truncated, error = state.error.takeIf { keepNotice },
-                    )
-                }
+                mergeReadAnswer(answer, seqAtStart, keepNotice)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (!keepNotice) state = state.copy(error = PR_VIEWED_READ_ERROR)
             } finally {
-                reading = false
+                if (readJob === currentJob) readJob = null
+                if (!cancelled && needsReconcileAfterRead) {
+                    needsReconcileAfterRead = false
+                    read(keepNotice = true)
+                }
             }
         }
+        readJob = currentJob
+        currentJob.start()
+    }
+
+    private fun mergeReadAnswer(answer: PrFilesViewed, seqAtStart: Long, keepNotice: Boolean) {
+        val current = state
+        val nextViewed = answer.viewed.toMutableSet()
+        val nextDismissed = answer.dismissed.toMutableSet()
+        val protectedPaths = current.pending.keys + writtenSeqByPath.filterValues { it > seqAtStart }.keys
+        for (path in protectedPaths) {
+            if (path in current.viewed) nextViewed += path else nextViewed -= path
+            if (path in current.dismissed) nextDismissed += path else nextDismissed -= path
+        }
+        writtenSeqByPath.entries.removeAll { it.value <= seqAtStart }
+        state = current.copy(
+            loaded = true,
+            viewed = nextViewed,
+            dismissed = nextDismissed,
+            truncated = answer.truncated,
+            error = current.error.takeIf { keepNotice },
+        )
     }
 
     /** Flips [path]. Sent once; a second tap on a path still in flight is dropped, never queued or resent. */
     fun toggle(path: String) {
         val current = state
-        if (!current.available || path in current.pending) return
+        if (cancelled || !current.available || path in current.pending) return
         val wanted = !current.isViewed(path)
         state = current.copy(pending = current.pending + (path to wanted), error = null)
-        scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 set(path, wanted)
-                writeSeq++
+                writtenSeqByPath[path] = ++eventSeq
                 state = state.copy(
                     viewed = if (wanted) state.viewed + path else state.viewed - path,
                     dismissed = state.dismissed - path,
@@ -131,10 +166,16 @@ internal class PrViewedLoader(
                 throw e
             } catch (e: Exception) {
                 state = state.copy(pending = state.pending - path, error = e.message?.takeIf { it.isNotBlank() } ?: PR_VIEWED_FALLBACK_ERROR)
-                // The outcome may be unknown: read the host's answer again instead of resending.
-                if (!reading) read(keepNotice = true)
+                // The outcome may be unknown: reconcile with a read that starts after this failure, never resending.
+                if (!cancelled) {
+                    if (readJob?.isActive == true) needsReconcileAfterRead = true
+                    else read(keepNotice = true)
+                }
             }
         }
+        writeJobs += job
+        job.invokeOnCompletion { writeJobs -= job }
+        job.start()
     }
 }
 

@@ -102,7 +102,7 @@ class PullRequestUi(
     /** `pullRequests.setFilesViewed` for one file, sent once. */
     val setFileViewed: suspend (PullRequestKey, String, Boolean) -> Unit = { _, _, _ -> },
     /** Device-local preference: hide viewed files when `capabilities.viewedFiles` is present. */
-    val hideViewed: Boolean = false,
+    val hideViewed: StateFlow<Boolean> = MutableStateFlow(false),
     val onHideViewedChange: (Boolean) -> Unit = {},
 )
 
@@ -167,7 +167,9 @@ internal fun PullRequestPanel(state: ClientState, ui: PullRequestUi, onClose: ((
     val viewedLoader = remember(environmentId, key, headSha, viewedSupported) {
         PrViewedLoader(scope, viewedSupported, { loadViewed.value(key) }, { path, viewed -> setViewed.value(key, path, viewed) })
     }
-    val hideViewed = viewedSupported && ui.hideViewed
+    DisposableEffect(viewedLoader) { onDispose { viewedLoader.cancel() } }
+    val hideViewedPref by ui.hideViewed.collectAsStateWithLifecycle()
+    val hideViewed = viewedSupported && hideViewedPref
     var section by rememberSaveable { mutableStateOf(PrSection.Overview.name) }
     val current = PrSection.entries.firstOrNull { it.name == section } ?: PrSection.Overview
     val wantsFiles = current == PrSection.Files && panel.detail?.canViewDiff == true
