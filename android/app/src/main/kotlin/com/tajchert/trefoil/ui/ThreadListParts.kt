@@ -109,7 +109,10 @@ internal fun ThreadListHeader(
             else -> Row(Modifier.fillMaxWidth().height(minHeight).padding(start = 14.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 Box(Modifier.weight(1f)) { MachinePill(state, onClick = { shell?.onMachines?.invoke() }) }
-                shell?.onUsage?.let { openUsage -> LimitChip(rememberLimitArcs(state.providers, shell.limitOrder), limitNumber, openUsage) }
+                shell?.onUsage?.let { openUsage ->
+                    val arcs = rememberLimitArcs(state.providers, shell.limitOrder)
+                    TfTooltip(limitArcsTooltip(arcs)) { LimitChip(arcs, limitNumber, openUsage) }
+                }
                 TfIconButton(TfIcons.Search, "Search", onSearch, iconSize = 22.dp, tint = c.text, tooltip = tooltipWithShortcut("Search threads", ShortcutId.SearchThreads))
                 if (shell != null) ShellMenuButton(state, shell, c.text)
             }

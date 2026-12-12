@@ -39,7 +39,7 @@ class ConnectionNavigationTest {
     @Test fun limitChipShowsTightestLimitAndOpensTheScreen() {
         var opened = 0
         setApp(limited) { opened++ }
-        compose.onNodeWithContentDescription("Limits and usage, lowest limit 38% left").assertHasClickAction()
+        compose.onNode(hasContentDescription("38% left", substring = true) and hasClickAction()).assertExists()
         compose.onNodeWithText("38%").assertExists()
         limitChip().performClick()
         compose.onNodeWithText("Limits & usage").assertExists()
@@ -48,7 +48,7 @@ class ConnectionNavigationTest {
 
     @Test @Config(sdk = [35], qualifiers = "w320dp-h800dp") fun limitChipDropsItsNumberOnNarrowHeaders() {
         setApp(limited) {}
-        compose.onNodeWithContentDescription("Limits and usage, lowest limit 38% left").assertHasClickAction()
+        compose.onNode(hasContentDescription("38% left", substring = true) and hasClickAction()).assertExists()
         compose.onNodeWithText("38%").assertDoesNotExist()
     }
 

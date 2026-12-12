@@ -53,10 +53,11 @@ import com.tajchert.trefoil.ui.adaptive.TfIconButton
 import com.tajchert.trefoil.ui.adaptive.TfTooltip
 import com.tajchert.trefoil.ui.backDescription
 import com.tajchert.trefoil.ui.color
-import com.tajchert.trefoil.ui.limitChipDescription
-import com.tajchert.trefoil.ui.limitSeverity
+import com.tajchert.trefoil.ui.LimitArc
+import com.tajchert.trefoil.ui.limitArcsDescription
+import com.tajchert.trefoil.ui.rememberLimitArcs
+import com.tajchert.trefoil.ui.tightestLimitArc
 import com.tajchert.trefoil.ui.machineStatus
-import com.tajchert.trefoil.ui.tightestLimitPercent
 import com.tajchert.trefoil.ui.adaptive.handPointer
 import com.tajchert.trefoil.ui.adaptive.focusRing
 
@@ -70,7 +71,6 @@ internal class ShellNavModel(
 ) {
     val entries = navEntries(state, actions)
     val forwards = forwardCount(state)
-    val limitPercent = tightestLimitPercent(state.providers)
     fun selected(d: ShellDestination) = when (d) {
         ShellDestination.Threads -> destination == d && !portBrowserOpen
         ShellDestination.Servers -> destination == d || (portBrowserOpen && destination != ShellDestination.Usage && destination != ShellDestination.Machines && destination != ShellDestination.Issues)
@@ -129,9 +129,12 @@ internal fun ShellNavigationRail(model: ShellNavModel, modifier: Modifier = Modi
                     modifier = Modifier.semantics { if (model.forwards > 0) stateDescription = "${model.forwards} forwarded" })
                 if (entries.issues) NavigationRailItem(model.selected(ShellDestination.Issues), { model.actions.onIssues?.invoke() }, enabled = entries.issuesEnabled,
                     colors = colors, icon = { Icon(TfIcons.Issues, null, Modifier.size(22.dp)) }, label = { RailLabel("Issues") })
-                if (entries.usage) NavigationRailItem(model.selected(ShellDestination.Usage), { model.actions.onUsage?.invoke() }, colors = colors,
-                    icon = { UsageIcon(model.limitPercent, model.selected(ShellDestination.Usage)) }, label = { RailLabel("Usage") },
-                    modifier = Modifier.semantics { stateDescription = limitChipDescription(model.limitPercent) })
+                if (entries.usage) {
+                    val arcs = rememberLimitArcs(model.state.providers, model.actions.limitOrder)
+                    NavigationRailItem(model.selected(ShellDestination.Usage), { model.actions.onUsage?.invoke() }, colors = colors,
+                        icon = { UsageIcon(tightestLimitArc(arcs), model.selected(ShellDestination.Usage)) }, label = { RailLabel("Usage") },
+                        modifier = Modifier.semantics { stateDescription = limitArcsDescription(arcs) })
+                }
             }
             HorizontalDivider(Modifier.width(32.dp).padding(bottom = 4.dp), color = c.line)
             MachineSwitcher(model)
@@ -179,12 +182,13 @@ private fun NewThreadRailButton(enabled: Boolean, onClick: () -> Unit, modifier:
     }
 }
 
-/** Usage pill content: gauge icon without limit data, otherwise a ring in the severity colour plus "NN%" (ring only at large font scales). */
+/** Usage pill content: gauge icon without limit data, otherwise the tightest limit as a ring in its pace colour plus "NN%" (ring only at large font scales). */
 @Composable
-private fun UsageIcon(percent: Int?, selected: Boolean) {
+private fun UsageIcon(arc: LimitArc?, selected: Boolean) {
     val c = Tf.colors
-    if (percent == null) { Icon(TfIcons.Gauge, null, Modifier.size(22.dp)); return }
-    val color = limitSeverity(percent).color(c)
+    if (arc == null) { Icon(TfIcons.Gauge, null, Modifier.size(22.dp)); return }
+    val percent = arc.remainingPercent
+    val color = arc.pace.color(c)
     val large = LocalDensity.current.fontScale >= 1.3f
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
         UsageRing(percent, color, c.line, if (large) 22.dp else 16.dp)
@@ -305,8 +309,11 @@ internal fun ShellDrawerSheet(model: ShellNavModel, drawerState: DrawerState, cl
             if (entries.servers) DrawerItem("Servers", TfIcons.Globe, model.selected(ShellDestination.Servers), entries.serversEnabled, colors, go(model.actions.onDevServers),
                 badge = model.forwards.takeIf { it > 0 }?.let { n -> { DrawerCount(n, c.accent) } }, state = model.forwards.takeIf { it > 0 }?.let { "$it forwarded" })
             if (entries.issues) DrawerItem("Issues", TfIcons.Issues, model.selected(ShellDestination.Issues), entries.issuesEnabled, colors, go(model.actions.onIssues))
-            if (entries.usage) DrawerItem("Usage", TfIcons.Gauge, model.selected(ShellDestination.Usage), true, colors, go(model.actions.onUsage),
-                badge = model.limitPercent?.let { p -> { Text("$p%", style = TrefoilType.meta, color = limitSeverity(p).color(c)) } }, state = limitChipDescription(model.limitPercent))
+            if (entries.usage) {
+                val arcs = rememberLimitArcs(model.state.providers, model.actions.limitOrder)
+                DrawerItem("Usage", TfIcons.Gauge, model.selected(ShellDestination.Usage), true, colors, go(model.actions.onUsage),
+                    badge = tightestLimitArc(arcs)?.let { arc -> { Text("${arc.remainingPercent}%", style = TrefoilType.meta, color = arc.pace.color(c)) } }, state = limitArcsDescription(arcs))
+            }
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = c.line)
             Text("Machines", style = TrefoilType.meta, color = c.muted, modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp).semantics { heading() })
             MachineMenuItems(model, close)
