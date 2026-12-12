@@ -354,6 +354,8 @@ data class ClientState(
      * rows retained or restored from the local cache wait for their catch-up, and whenever not connected.
      */
     val shellLive: Boolean = false,
+    /** Older settled threads a slim shell left out ([OlderSettledThreads]); null when [threads] holds every settled thread. */
+    val olderSettled: OlderSettledThreads? = null,
     /** Dev servers T3 discovered on the environment host; see PortModels.kt. */
     val localServers: LocalServerCatalog = LocalServerCatalog(),
     /**
@@ -494,6 +496,11 @@ interface TrefoilClient {
      * arrive, or a full snapshot when there is no valid cursor. Same completion and failure rules as [refreshThreads].
      */
     suspend fun resyncThreads() { refreshThreads() }
+    /**
+     * Reads the next page of older settled threads a slim shell left out ([ClientState.olderSettled]) for [projectId]'s
+     * scope (null: every project) and lists them; retries a failed page. Read-only; a no-op without a slim shell.
+     */
+    suspend fun loadOlderSettledThreads(projectId: String?) {}
     suspend fun refreshScreens() { error("Remote screens are unavailable") }
     suspend fun screenAccess(target: ScreenTarget): ScreenAccess { error("Remote screens are unavailable") }
     fun isScreenAccessCurrent(access: ScreenAccess): Boolean = false

@@ -1092,6 +1092,16 @@ class TrefoilViewModel internal constructor(
     }
 
     /**
+     * "Load older threads" on a slim shell ([TrefoilClient.loadOlderSettledThreads]): read-only; a failure shows as Retry
+     * on the row itself, never as a notice.
+     */
+    fun loadOlderSettledThreads(projectId: String?) {
+        viewModelScope.launch {
+            try { shellReads.loadOlderSettledThreads(projectId) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+        }
+    }
+
+    /**
      * Resuming on a retained live session catches the shell up ([TrefoilClient.resyncThreads]: only the changes missed
      * while in the background, or a full snapshot without a valid cursor), so rows never show statuses from before the
      * background. Pull-to-refresh stays a full snapshot ([refresh]).

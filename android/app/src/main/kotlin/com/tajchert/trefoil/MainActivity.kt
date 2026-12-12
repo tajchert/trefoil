@@ -344,6 +344,7 @@ class MainActivity : ComponentActivity() {
                 onOpenInspector = model::openInspector,
                 onCloseInspector = model::closeInspector,
                 onThreadAction = model::threadAction,
+                onLoadOlderThreads = model::loadOlderSettledThreads,
                 isRefreshing = refreshing,
                 onRefresh = model::refresh,
                 composerDrafts = composerDraftUi,

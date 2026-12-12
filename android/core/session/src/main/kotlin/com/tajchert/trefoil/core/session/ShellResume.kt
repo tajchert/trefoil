@@ -15,7 +15,12 @@ internal const val SHELL_RESUME_MAX_AGE_MS = 12L * 60 * 60 * 1000
  * same rows on the same environment, build and database migration: migrations rewrite projections without
  * events, so a migrated or updated server answers with a fresh snapshot.
  */
-internal data class ShellOrigin(val environmentId: String, val serverVersion: String, val databaseMigration: Long?)
+internal data class ShellOrigin(val environmentId: String, val serverVersion: String, val databaseMigration: Long?,
+    /**
+     * The subscription left rows out (`omitIdleSubagents`/`omitOlderSettled`, T3 `sameShellIdentity`): slim and complete
+     * rows never resume each other. Cached cursors are complete, so a slim shell reloads instead of resuming them.
+     */
+    val slim: Boolean = false)
 
 /** `server.getConfig` `environment` descriptor; null when it does not name its build or names another environment. */
 internal fun shellOrigin(environmentId: String, config: JsonObject): ShellOrigin? {
@@ -47,12 +52,15 @@ internal class ShellRows(val projects: List<*>, val threads: List<*>) {
  */
 internal data class ShellCursor(val origin: ShellOrigin?, val sequence: Long, val snapshotAtMillis: Long, val rows: ShellRows)
 
-/** `OrchestrationV2SubscribeShellInput`. Without `httpSnapshotFallback`, a gap the server cannot replay answers a socket snapshot. */
-internal fun shellSubscribeInput(afterSequence: Long?): JsonObject = buildJsonObject {
+/**
+ * `OrchestrationV2SubscribeShellInput`. Without `httpSnapshotFallback`, a gap the server cannot replay answers a socket
+ * snapshot. [slim] ([slimShellSupported]) leaves idle subagents and older settled threads to on-demand reads
+ * (ShellOlderSettled.kt); otherwise the complete shell is asked for, exactly as before.
+ */
+internal fun shellSubscribeInput(afterSequence: Long?, slim: Boolean = false): JsonObject = buildJsonObject {
     afterSequence?.let { put("afterSequence", it) }
     put("requestCompletionMarker", true)
-    // Native grouping needs complete lineage and all settled rows for exact counts.
-    put("omitIdleSubagents", false); put("omitOlderSettled", false)
+    put("omitIdleSubagents", slim); put("omitOlderSettled", slim)
     put("compactShell", true); put("compactIds", true); put("acceptShellDeltas", true)
 }
 

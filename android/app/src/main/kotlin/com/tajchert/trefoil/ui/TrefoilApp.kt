@@ -193,6 +193,7 @@ fun TrefoilApp(
     fileDownloadUi: FileDownloadUi = FileDownloadUi(),
     sendFailed: Flow<Unit> = emptyFlow(),
     onThreadAction: (ThreadTarget, ThreadAction, String?) -> Unit = { _, _, _ -> },
+    onLoadOlderThreads: (String?) -> Unit = {},
     onUndoSettlement: (SettlementUndo) -> Unit = {},
     machineProbes: Map<String, MachineProbe> = emptyMap(),
     onStopSubagent: (String) -> Unit = {},
@@ -743,7 +744,7 @@ fun TrefoilApp(
                             ThreadList(state, listSelect, { creatingProject = null; creating = true }, onThreadAction,
                                 selectedId = if (twoPane && draft == null) state.selectedThreadId else null,
                                 shell = shell,
-                                isRefreshing = isRefreshing, onRefresh = onRefresh,
+                                isRefreshing = isRefreshing, onRefresh = onRefresh, onLoadOlder = onLoadOlderThreads,
                                 composerDrafts = composerDrafts, onOpenDraft = { creatingProject = it; creating = true }, onDiscardDraft = discardDraft,
                                 // Two panes show one banner above both panes (ShellPanes); the phone keeps it in the list.
                                 banner = { if (!twoPane) ConnectionBanner(state, onReconnect) }, chrome = listChrome)

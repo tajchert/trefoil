@@ -27,6 +27,10 @@ import com.tajchert.trefoil.core.session.ComposerDraftKey
 import com.tajchert.trefoil.ui.ComposerDraftUi
 import com.tajchert.trefoil.ui.HostPressurePill
 import com.tajchert.trefoil.ui.ThreadList
+import com.tajchert.trefoil.ui.FoldedShelfRow
+import com.tajchert.trefoil.ui.LoadOlderThreadsRow
+import com.tajchert.trefoil.core.model.OlderSettledStatus
+import androidx.compose.foundation.background
 import com.tajchert.trefoil.ui.adaptive.LocalCompactHeight
 import com.tajchert.trefoil.ui.adaptive.ThreadListChrome
 
@@ -292,4 +296,30 @@ fun ThreadList_Grouped_Light() {
 @Composable
 fun ThreadList_Grouped_Dark() {
     PinnedTheme(darkTheme = true) { ThreadList(ScreenshotFixtures.connectedState(groupedThreads()), select = {}, create = {}, selectedId = "g-2") }
+}
+
+/** A slim shell's Settled shelf, open: a held row, then "Load older threads" ready, loading, and after a failed page. */
+@Composable
+private fun OlderSettledShelf() {
+    androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().background(com.tajchert.trefoil.ui.Tf.colors.bg)) {
+        FoldedShelfRow("Settled", 31, open = true) {}
+        LoadOlderThreadsRow(30, OlderSettledStatus.Ready, enabled = true) {}
+        LoadOlderThreadsRow(30, OlderSettledStatus.Loading, enabled = true) {}
+        LoadOlderThreadsRow(30, OlderSettledStatus.Failed, enabled = true) {}
+        LoadOlderThreadsRow(30, OlderSettledStatus.Ready, enabled = false) {}
+    }
+}
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 360, heightDp = 320)
+@Composable
+fun ThreadList_OlderSettled_Light() {
+    PinnedTheme(darkTheme = false) { OlderSettledShelf() }
+}
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 360, heightDp = 320, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun ThreadList_OlderSettled_Dark() {
+    PinnedTheme(darkTheme = true) { OlderSettledShelf() }
 }

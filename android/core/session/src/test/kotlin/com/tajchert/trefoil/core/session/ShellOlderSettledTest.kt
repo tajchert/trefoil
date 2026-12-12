@@ -1,0 +1,177 @@
+package com.tajchert.trefoil.core.session
+
+import com.tajchert.trefoil.core.model.*
+import com.tajchert.trefoil.core.protocol.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.serialization.json.*
+import okhttp3.*
+import okhttp3.mockwebserver.*
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.Timeout
+
+class ShellOlderSettledTest {
+    @get:Rule val timeout: Timeout = Timeout.seconds(30)
+    private fun obj(text: String) = Json.parseToJsonElement(text).jsonObject
+    private val cut = "2026-11-01T00:00:00Z"
+
+    @Test fun slimShellNeedsBothLiteralCapabilities() {
+        assertTrue(slimShellSupported(obj("""{"shellThreadFamilies":true,"shellOlderSettled":true,"wsAckWindow":8}""")))
+        assertFalse(slimShellSupported(obj("""{"shellOlderSettled":true}""")))
+        assertFalse(slimShellSupported(obj("""{"shellThreadFamilies":true,"shellOlderSettled":"true"}""")))
+        assertFalse(slimShellSupported(obj("""{"shellThreadFamilies":1,"shellOlderSettled":true}""")))
+        assertFalse(slimShellSupported(null))
+        assertEquals(false, shellSubscribeInput(null)["omitOlderSettled"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(true, shellSubscribeInput(null, slim = true)["omitOlderSettled"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(true, shellSubscribeInput(7, slim = true)["omitIdleSubagents"]?.jsonPrimitive?.booleanOrNull)
+    }
+
+    @Test fun cutParsesCountsAndRejectsMalformedSnapshots() {
+        val older = olderSettledCut(obj("""{"olderSettled":{"before":"$cut","asOfSequence":4,"counts":[{"projectId":"p","count":3},{"projectId":"q","count":0},{"count":2},{"projectId":"r","count":"9"}]}}"""))!!
+        assertEquals(cut, older.before)
+        assertEquals(mapOf("p" to 3), older.counts)
+        assertNull(olderSettledCut(obj("""{"olderSettled":{"before":"yesterday","counts":[]}}""")))
+        assertNull(olderSettledCut(obj("""{"threads":[]}""")))
+    }
+
+    @Test fun pageInputsFollowTheScopeFrontier() {
+        val first = olderSettledPageInput(OlderSettledCursor(cut, olderSettledMillis(cut)!!), "p")
+        assertEquals(cut, first["before"]!!.jsonObject["settledAt"]!!.jsonPrimitive.content)
+        assertNull(first["before"]!!.jsonObject["threadId"])
+        assertEquals(listOf("p"), first["projectIds"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(OLDER_SETTLED_PAGE_SIZE, first["limit"]!!.jsonPrimitive.int)
+        val next = olderSettledPageInput(OlderSettledCursor(cut, 0, "t-9"), null)
+        assertEquals("t-9", next["before"]!!.jsonObject["threadId"]!!.jsonPrimitive.content)
+        assertNull(next["projectIds"])
+        assertEquals(0, olderSettledCountInput(cut)["limit"]!!.jsonPrimitive.int)
+        assertEquals("t", threadFamilyInput("t")["threadId"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun compactRepliesExpandTheirIdTable() {
+        val reply = expandShellReply(obj("""{"snapshotSequence":9,"ids":["t-old","p"],"threads":[{"id":0,"projectId":1,"title":"Old"}],"counts":[{"projectId":1,"count":3}]}"""))
+        assertEquals("t-old", reply["threads"]!!.jsonArray[0].jsonObject["id"]!!.jsonPrimitive.content)
+        assertEquals(9L, reply.replySequence())
+        assertFalse("ids" in reply)
+        val plain = obj("""{"snapshotSequence":2,"threads":[]}""")
+        assertSame(plain, expandShellReply(plain))
+    }
+
+    @Test fun pagesAdvanceTheFrontierAndEndOnAShortPage() {
+        val older = OlderSettledThreads(cut, olderSettledMillis(cut)!!, mapOf("p" to 30))
+        val full = (0 until OLDER_SETTLED_PAGE_SIZE).map { ThreadSummary("t-$it", "p", "t", settledOverride = "settled", settledAt = "2026-10-01T00:00:00Z") }
+        val paged = older.withPage("p", full)
+        assertEquals("t-24", paged.frontier("p")!!.threadId)
+        assertEquals(5, paged.unloaded("p", full))
+        val done = paged.withPage("p", full.take(5))
+        assertNull(done.frontier("p"))
+        assertEquals(30, done.pages["p"]!!.loaded)
+        assertFalse(done.canLoadMore("p", full))
+        assertEquals(OlderSettledStatus.Loading, older.withStatus(null, OlderSettledStatus.Loading).pages[null]!!.status)
+        assertEquals(cut, older.withStatus(null, OlderSettledStatus.Loading).frontier(null)!!.settledAt)
+    }
+
+    @Test fun extraRowsListBehindTheShellAndDropAfterRemoval() {
+        val extras = ShellExtraRows()
+        val shell = listOf(ThreadSummary("a", "p", "shell a"))
+        assertTrue(extras.add(listOf(ThreadSummary("a", "p", "stale a"), ThreadSummary("b", "p", "b")), readSequence = 5))
+        assertEquals(listOf("shell a", "b"), extras.merge(shell).map { it.title })
+        assertFalse(extras.add(listOf(ThreadSummary("b", "p", "b")), readSequence = 5))
+        extras.removed("b", sequence = 6)
+        assertEquals(listOf("a"), extras.merge(shell).map { it.id })
+        // A read that started before the removal brings nothing back; a later one does.
+        assertFalse(extras.add(listOf(ThreadSummary("b", "p", "b")), readSequence = 5))
+        assertTrue(extras.add(listOf(ThreadSummary("b", "p", "b")), readSequence = 7))
+        extras.clear()
+        assertTrue(extras.isEmpty)
+    }
+
+    @Test fun slimServerOptsInPagesOlderThreadsAndReadsFamilies() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val client = T3Client(scope)
+        val server = MockWebServer()
+        val shells = Channel<Pair<WebSocket, String>>(Channel.UNLIMITED)
+        val acks = Channel<String>(Channel.UNLIMITED)
+        val reads = Channel<Triple<WebSocket, String, JsonObject>>(Channel.UNLIMITED)
+        val families = Channel<Triple<WebSocket, String, JsonObject>>(Channel.UNLIMITED)
+        val shellPayload = java.util.concurrent.atomic.AtomicReference(JsonObject(emptyMap()))
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.path == "/.well-known/t3/environment" -> json("""{"environmentId":"env","orchestrationProtocolVersion":2,"capabilities":{"shellThreadFamilies":true,"shellOlderSettled":true}}""")
+                request.path == "/api/auth/session" -> json("""{"authenticated":true,"permissions":["orchestration:read","orchestration:operate"]}""")
+                request.path.orEmpty().startsWith("/api/auth/websocket-ticket") -> json("""{"ticket":"fixture"}""")
+                request.path.orEmpty().startsWith("/ws?") -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null) }
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val frame = EffectRpc.decode(text).single()
+                        val id = frame.string("id")
+                        if (frame.string("_tag") == "Ack") { acks.trySend(frame.string("requestId")); return }
+                        if (frame.string("_tag") != "Request") return
+                        when (frame.string("tag")) {
+                            "subscribeServerConfig" -> webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"version":1,"type":"snapshot","config":{"providers":[]}}]}""")
+                            "orchestration.subscribeShell" -> { shellPayload.set(frame.obj("payload")); shells.trySend(webSocket to id) }
+                            "orchestration.getOlderSettledThreads" -> {
+                                val payload = frame.obj("payload")
+                                if (payload["limit"]?.jsonPrimitive?.int == 0) webSocket.send("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Success","value":{"snapshotSequence":12,"threads":[],"counts":[{"projectId":"p","count":2}]}}}""")
+                                else reads.trySend(Triple(webSocket, id, payload))
+                            }
+                            "orchestration.getThreadFamily" -> families.trySend(Triple(webSocket, id, frame.obj("payload")))
+                            else -> Unit
+                        }
+                    }
+                })
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        try {
+            client.connect(SavedEnvironment("env", "Fixture", server.url("/").toString(), "fixture-token"))
+            val shell = withTimeout(5000) { shells.receive() }
+            assertEquals(true, shellPayload.get()["omitOlderSettled"]?.jsonPrimitive?.booleanOrNull)
+            assertEquals(true, shellPayload.get()["omitIdleSubagents"]?.jsonPrimitive?.booleanOrNull)
+            suspend fun chunk(values: String) {
+                shell.first.send("""{"_tag":"Chunk","requestId":"${shell.second}","values":[$values]}""")
+                withTimeout(5000) { while (acks.receive() != shell.second) {} }
+            }
+            chunk("""{"kind":"snapshot","snapshot":{"snapshotSequence":10,"projects":[{"id":"p","title":"Project"}],"threads":[{"id":"recent","projectId":"p","title":"Recent","settledOverride":"settled","settledAt":"2026-11-05T00:00:00Z"}],
+                "olderSettled":{"before":"$cut","asOfSequence":10,"counts":[{"projectId":"p","count":3}]}}}, {"kind":"synchronized"}""")
+            withTimeout(5000) { while (client.state.value.olderSettled == null) delay(10) }
+            assertEquals(mapOf("p" to 3), client.state.value.olderSettled!!.counts)
+
+            val load = launch { client.loadOlderSettledThreads("p") }
+            val (socket, id, payload) = withTimeout(5000) { reads.receive() }
+            assertEquals(OlderSettledStatus.Loading, client.state.value.olderSettled!!.pages["p"]!!.status)
+            assertEquals(cut, payload["before"]!!.jsonObject["settledAt"]!!.jsonPrimitive.content)
+            assertEquals(listOf("p"), payload["projectIds"]!!.jsonArray.map { it.jsonPrimitive.content })
+            val olderRows = (1..3).joinToString(",") { """{"id":"old-$it","projectId":"p","title":"Old $it","settledOverride":"settled","settledAt":"2026-10-0${it}T00:00:00Z"}""" }
+            socket.send("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Success","value":{"snapshotSequence":11,"threads":[$olderRows],"counts":[{"projectId":"p","count":3}]}}}""")
+            load.join()
+            val loaded = client.state.value
+            assertEquals(setOf("recent", "old-1", "old-2", "old-3"), loaded.threads.map { it.id }.toSet())
+            assertNull(loaded.olderSettled!!.frontier("p"))
+            assertEquals(0, loaded.olderSettled!!.unloaded("p", loaded.threads))
+
+            // A removal delta drops the on-demand row; the counts are read again afterwards.
+            chunk("""{"kind":"thread.removed","sequence":12,"location":"active","threadId":"old-2"}""")
+            assertFalse(client.state.value.threads.any { it.id == "old-2" })
+            withTimeout(5000) { while (client.state.value.olderSettled!!.counts["p"] != 2) delay(20) }
+
+            // Selecting a thread the slim shell left out reads its family once and lists the rows.
+            client.selectThread("child")
+            val (familySocket, familyId, familyPayload) = withTimeout(5000) { families.receive() }
+            assertEquals("child", familyPayload["threadId"]!!.jsonPrimitive.content)
+            familySocket.send("""{"_tag":"Exit","requestId":"$familyId","exit":{"_tag":"Success","value":{"snapshotSequence":13,"threads":[{"id":"child","projectId":"p","title":"Child","lineage":{"parentThreadId":"recent","relationshipToParent":"subagent","rootThreadId":"recent"}}]}}}""")
+            withTimeout(5000) { while (client.state.value.threads.none { it.id == "child" }) delay(10) }
+
+            // On-demand rows and slim cursors are never handed to the on-device cache.
+            val cached = client.shellCacheEntry("env")!!
+            assertTrue(cached.threads.none { it.id.startsWith("old-") || it.id == "child" })
+            assertNull(cached.cursor)
+        } finally {
+            client.close(); scope.cancel(); server.shutdown()
+        }
+    }
+
+    private fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
+}

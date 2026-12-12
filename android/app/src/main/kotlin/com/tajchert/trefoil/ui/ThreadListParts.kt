@@ -233,6 +233,30 @@ internal fun FoldedShelfRow(title: String, count: Int, open: Boolean, toggle: ()
     }
 }
 
+/**
+ * End of the Settled shelf when a slim shell left older settled threads out: reads the next page, shows progress
+ * while it loads and offers a retry after a failure. [unloaded] older threads are still on the server.
+ */
+@Composable
+internal fun LoadOlderThreadsRow(unloaded: Int, status: OlderSettledStatus, enabled: Boolean, load: () -> Unit) {
+    val c = Tf.colors
+    val loading = status == OlderSettledStatus.Loading
+    val label = when {
+        status == OlderSettledStatus.Failed -> "Couldn't load older threads. Retry"
+        loading -> "Loading older threads"
+        else -> "Load older threads"
+    }
+    Row(Modifier.fillMaxWidth().focusRing().handPointer().clickable(enabled = enabled && !loading, role = Role.Button, onClick = load)
+        .semantics { contentDescription = if (unloaded > 0 && !loading) "$label, $unloaded more" else label }
+        .padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (loading) CircularProgressIndicator(Modifier.size(16.dp), color = c.muted, strokeWidth = 2.dp)
+        else Icon(TfIcons.ChevronRight, null, Modifier.size(16.dp).rotate(90f), tint = if (enabled) c.accent else c.muted)
+        Text(label, fontFamily = InterFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp,
+            color = if (status == OlderSettledStatus.Failed) c.red else if (enabled && !loading) c.accent else c.muted, modifier = Modifier.weight(1f))
+        if (unloaded > 0 && !loading) Text(unloaded.toString(), fontFamily = InterFamily, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, color = c.muted.copy(alpha = .72f))
+    }
+}
+
 /* ---------- Rows ---------- */
 
 /**

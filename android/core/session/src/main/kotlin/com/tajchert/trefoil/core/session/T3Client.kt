@@ -175,6 +175,16 @@ class T3Client(
     @Volatile internal var beforeConnectPublished: (() -> Unit)? = null
     /** Shell origin of the live connection from its first server config; what [resyncThreads] resumes against. */
     private var liveShellOrigin: ShellOrigin? = null
+    /** The live connection's shell is slim ([slimShellSupported], from the route's descriptor). Guarded by [lifecycleLock]. */
+    private var slimShell = false
+    /** Rows a slim shell left out and were read on demand (ShellOlderSettled.kt); environment [shellExtrasEnvironment]. */
+    private val shellExtras = ShellExtraRows()
+    private var shellExtrasEnvironment: String? = null
+    /** Threads whose family was read since the last authoritative snapshot. Guarded by [lifecycleLock]. */
+    private val familiesRead = mutableSetOf<String>()
+    private var olderCountJob: Job? = null
+    /** Counts authoritative shell snapshots: on-demand reads of an earlier one are dropped. Guarded by [lifecycleLock]. */
+    private var shellSnapshots = 0L
     private var threadReady = false
     private var authorized = false
     private var previewAuthorized = false
@@ -340,6 +350,9 @@ class T3Client(
     private val turnDiffs = TurnDiffCache()
     /** Whether [projection] came from the selected thread's own stream since it was selected, not from [threadProjections]. */
     private var projectionLive = false
+    /** The shell rows plus the slim shell's on-demand rows ([shellExtras]), as [visibleShellThreads] shows them. */
+    private fun shownShellThreads(threads: List<ThreadSummary>, groupsEnabled: Boolean = threadGroupsEnabled): List<ThreadSummary> =
+        visibleShellThreads(shellExtras.merge(threads), groupsEnabled)
     private fun visibleShellThreads(threads: List<ThreadSummary>, groupsEnabled: Boolean = threadGroupsEnabled): List<ThreadSummary> {
         if (groupsEnabled || threads.none { it.group != null }) return threads
         return threads.map { if (it.group == null) it else it.copy(group = null) }
@@ -351,7 +364,7 @@ class T3Client(
             retainedRawThreads.remove(id)
             retainedRawThreads[id] = rawShellThreads
             environmentStates.remove(id)
-            environmentStates[id] = current.copy(canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, pullRequestsSupported = false, pullRequestChecksSupported = false, canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = null, screens = ScreenCatalog(), localServers = LocalServerCatalog(), portForwards = emptyList(), promptSuggestion = null, inspector = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, canManageProviders = false, usageAccessAnswers = null, threads = visibleShellThreads(rawShellThreads, false), threadGroupsSupported = false, threadGroupsEnabled = false)
+            environmentStates[id] = current.copy(canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, pullRequestsSupported = false, pullRequestChecksSupported = false, canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = null, screens = ScreenCatalog(), localServers = LocalServerCatalog(), portForwards = emptyList(), promptSuggestion = null, inspector = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, canManageProviders = false, usageAccessAnswers = null, threads = visibleShellThreads(rawShellThreads, false), olderSettled = current.olderSettled?.copy(pages = emptyMap()), threadGroupsSupported = false, threadGroupsEnabled = false)
             evictRetained()
         }
     }
@@ -562,7 +575,7 @@ class T3Client(
     }
 
     /** [ackWindow]: the route's descriptor `capabilities.wsAckWindow`, resolved by [ChunkAcks.resolve] (1 when absent). */
-    private data class SelectedRoute(val route: EnvironmentRoute, val base: HttpUrl, val session: JsonObject, val ackWindow: Int)
+    private data class SelectedRoute(val route: EnvironmentRoute, val base: HttpUrl, val session: JsonObject, val ackWindow: Int, val slimShell: Boolean = false)
     /** A route's preflight that did not verify, with why ([ConnectFailure]). */
     private class RouteFailure(val kind: ConnectFailure, val error: Exception, val incompatible: Boolean = false)
     /** [selectRoute] found no usable route; [error] is the one reported (its message is kept), [kind] the typed reason. */
@@ -593,6 +606,8 @@ class T3Client(
         val preflights = java.util.concurrent.atomic.AtomicReferenceArray<Any?>(routes.size)
         // Per verified route: the Ack window its descriptor advertises; written before its preflight settles.
         val ackWindows = java.util.concurrent.atomic.AtomicIntegerArray(routes.size)
+        // Per verified route: 1 when its descriptor allows a slim shell ([slimShellSupported]).
+        val slimShells = java.util.concurrent.atomic.AtomicIntegerArray(routes.size)
         val settled = MutableStateFlow(0)
         routes.forEachIndexed { index, route ->
             launch {
@@ -606,6 +621,7 @@ class T3Client(
                     // The saved machine itself answered: an incompatible server is the same server on every route (T3 `unsupported`).
                     if (!supportsProtocol(answer)) throw RouteSelectionFailed(ConnectFailure.Identity, PairingException(UNSUPPORTED_PROTOCOL), incompatible = true)
                     ackWindows.set(index, ChunkAcks.resolve(answer.obj("capabilities")["wsAckWindow"]))
+                    slimShells.set(index, if (slimShellSupported(answer["capabilities"] as? JsonObject)) 1 else 0)
                     base
                 } catch (error: CancellationException) { throw error }
                 catch (error: RouteSelectionFailed) { RouteFailure(error.kind, error.error, error.incompatible) }
@@ -640,7 +656,7 @@ class T3Client(
                 catch (error: Exception) { failures[index] = error; kinds[index] = ConnectFailure.Unreachable; answered[index] = true; continue }
                 if (session["authenticated"]?.jsonPrimitive?.booleanOrNull != true)
                     throw RouteSelectionFailed(ConnectFailure.AuthRejected, IllegalArgumentException("Authorization expired; pair again"))
-                return@coroutineScope SelectedRoute(routes[index], base, session, ackWindows.get(index))
+                return@coroutineScope SelectedRoute(routes[index], base, session, ackWindows.get(index), slimShells.get(index) == 1)
             }
             routes.indices.forEach { index ->
                 if (failures[index] == null) (preflights.get(index) as? RouteFailure)?.let { failures[index] = it.error; kinds[index] = it.kind; incompatible[index] = it.incompatible }
@@ -692,17 +708,20 @@ class T3Client(
             turnDiffs.retainOnly(environment.id)
             val retained = environmentStates[environment.id] ?: ClientState()
             rawShellThreads = retainedRawThreads[environment.id] ?: retained.threads
+            olderCountJob?.cancel()
+            if (shellExtrasEnvironment != environment.id) { shellExtras.clear(); familiesRead.clear(); shellExtrasEnvironment = environment.id }
+            slimShell = false
             threadGroupsEnabled = false
             projection = JsonObject(emptyMap())
             // The inspector's stream ended with the old connection; a reconnect to the same environment keeps its stale rows.
             val staleInspector = state.value.inspector?.takeIf { state.value.environment?.id == environment.id }?.copy(ready = false)
             update { retained.copy(inspector = staleInspector, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, canManageProviders = false, usageAccessAnswers = null, environment = environment, connection = ConnectionStatus.Connecting, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = null, settlementUndo = null, threadActionsConfigured = false, activeRoute = null,
-                localServers = LocalServerCatalog(), previewTunnelSetting = null, previewTunnelDisabled = false, portForwards = emptyList(), promptSuggestion = null, threads = visibleShellThreads(rawShellThreads, false), threadGroupsSupported = false, threadGroupsEnabled = false) }
+                localServers = LocalServerCatalog(), previewTunnelSetting = null, previewTunnelDisabled = false, portForwards = emptyList(), promptSuggestion = null, threads = shownShellThreads(rawShellThreads, false), olderSettled = retained.olderSettled?.copy(pages = emptyMap()), threadGroupsSupported = false, threadGroupsEnabled = false) }
         }
         // Set once the session check succeeded: any later failure is [ConnectFailure.AfterSession].
         var sessionChecked = false
         try {
-            val (route, base, session, ackWindow) = selectRoute(environment, routes, epoch)
+            val (route, base, session, ackWindow, slim) = selectRoute(environment, routes, epoch)
             sessionChecked = true
             suspend fun ticketRequest(path: String) = authorizedFetch(environment, "POST", base.resolve(path)!!)
             val permissions = (session["permissions"] ?: session["scopes"]) as? JsonArray
@@ -718,7 +737,7 @@ class T3Client(
                 ticketRequest("/api/auth/websocket-ticket")
             }
             require(ticket.string("ticket").isNotBlank()) { "Missing WebSocket ticket" }
-            synchronized(lifecycleLock) { check(epoch == generation) { "Connection was cancelled" }; activeBase = base; chunkAcks = ChunkAcks(ackWindow) }
+            synchronized(lifecycleLock) { check(epoch == generation) { "Connection was cancelled" }; activeBase = base; chunkAcks = ChunkAcks(ackWindow); slimShell = slim }
             val socketBase = base.newBuilder().encodedPath("/ws").query(null).build()
             // A DPoP session's RPC ticket is bound to the key; the upgrade cannot carry headers, so its proof (GET, the
             // http(s) /ws URL, `ath` over the ticket) travels in the `dpop` query parameter.
@@ -798,7 +817,7 @@ class T3Client(
             val defaultEnvMode = ThreadEnvMode.fromWire(config.obj("settings").string("defaultThreadEnvMode"))
             val (defaultModel, projectDefaults) = newThreadDefaults(config["settings"] as? JsonObject)
             val preferences = modelPreferences(config["settings"] as? JsonObject, ModelPreferences())
-            val origin = shellOrigin(environment.id, config)
+            val origin = shellOrigin(environment.id, config)?.copy(slim = synchronized(lifecycleLock) { slimShell })
             val providers = providerInstances(config)
             val endpoints = directEndpointHints(config)
             val suggestions = promptSuggestionsSetting(config["settings"] as? JsonObject)
@@ -820,7 +839,7 @@ class T3Client(
                 // An early shell synchronized before its origin was known has a checkpoint without its cursor.
                 if (shellSynced) checkpointShell(marker = false)
                 update { it.copy(connection = ConnectionStatus.Connected, threadActionsConfigured = true, activeRoute = route, canReadUsage = mayReadUsage, models = models, providers = providers, defaultRuntimeMode = defaultMode, defaultThreadEnvMode = defaultEnvMode, defaultModelSelection = defaultModel, projectDefaults = projectDefaults, modelPreferences = preferences, threadStopSupported = threadStop, sideChatsSupported = sideChats, threadWorkspaceMovesSupported = workspaceMoves, issuesSupported = issues, issueLinkedThreadsSupported = issueLinkedThreads, pullRequestsSupported = pullRequestsCapable, pullRequestChecksSupported = pullRequestChecksCapable, threadHandoffSupported = handoffSupported, canWriteSourceControl = mayWriteSourceControl, previewTunnelSetting = tunnel.capability, previewTunnelDisabled = tunnel.disabled,
-                    threadGroupsSupported = threadGroupsSupported, threadGroupsEnabled = groupsEnabled, threads = visibleShellThreads(rawShellThreads, groupsEnabled),
+                    threadGroupsSupported = threadGroupsSupported, threadGroupsEnabled = groupsEnabled, threads = shownShellThreads(rawShellThreads, groupsEnabled),
                     selectedModel = it.selectedModel?.let { selected -> models.firstOrNull { m -> m.instanceId == selected.instanceId && m.model == selected.model } ?: selected }) }
                 // Route hints (a second config snapshot and the link-state read) would compete with the snapshot on a slow
                 // link; they wait for the shell's synchronized marker.
@@ -842,7 +861,7 @@ class T3Client(
             synchronized(lifecycleLock) {
                 if (epoch != generation) return@synchronized
                 // An early shell is already synchronized: a selected thread it no longer lists is dropped, never subscribed.
-                state.value.selectedThreadId?.let { id -> if (shellReady && state.value.threads.none { it.id == id }) clearThreadSelection() else selectThreadNow(id) }
+                state.value.selectedThreadId?.let { id -> if (shellReady) settleSelection(id) else selectThreadNow(id) }
             }
         } catch (error: CancellationException) {
             if (error is TimeoutCancellationException && currentCoroutineContext().isActive) {
@@ -1013,7 +1032,7 @@ class T3Client(
         val enabled = threadGroupsSetting(config["settings"] as? JsonObject)
         val prevEnabled = threadGroupsEnabled
         threadGroupsEnabled = enabled
-        val shown = if (prevEnabled != enabled) visibleShellThreads(rawShellThreads, enabled) else state.value.threads
+        val shown = if (prevEnabled != enabled) shownShellThreads(rawShellThreads, enabled) else state.value.threads
         if (state.value.threadGroupsSupported != supported || state.value.threadGroupsEnabled != enabled || shown !== state.value.threads) {
             update { it.copy(threadGroupsSupported = supported, threadGroupsEnabled = enabled, threads = shown) }
         }
@@ -1023,7 +1042,7 @@ class T3Client(
     private fun applyThreadGroupsSetting(enabled: Boolean) {
         if (threadGroupsEnabled == enabled) return
         threadGroupsEnabled = enabled
-        update { it.copy(threadGroupsEnabled = enabled, threads = visibleShellThreads(rawShellThreads, enabled)) }
+        update { it.copy(threadGroupsEnabled = enabled, threads = shownShellThreads(rawShellThreads, enabled)) }
     }
 
     /**
@@ -1353,7 +1372,7 @@ class T3Client(
         stopPortForwards()
         undoPlan = null; pendingModelSelections = null; serverPreferences = ModelPreferences(); pendingFavorites.clear()
         threadGroupsEnabled = false
-        update { it.copy(connection =ConnectionStatus.Disconnected, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = reason ?: it.error, threadActionsConfigured = false, settlementUndo = null, activeRoute = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, issuesSupported = false, issueLinkedThreadsSupported = false, canManageProviders = false, usageAccessAnswers = null, threadGroupsSupported = false, threadGroupsEnabled = false, threads = visibleShellThreads(rawShellThreads, false)) }
+        update { it.copy(connection =ConnectionStatus.Disconnected, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = reason ?: it.error, threadActionsConfigured = false, settlementUndo = null, activeRoute = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, issuesSupported = false, issueLinkedThreadsSupported = false, canManageProviders = false, usageAccessAnswers = null, threadGroupsSupported = false, threadGroupsEnabled = false, threads = shownShellThreads(rawShellThreads, false), olderSettled = it.olderSettled?.copy(pages = emptyMap())) }
     }
 
     private fun usageEnvironment(): SavedEnvironment {
@@ -1647,6 +1666,8 @@ class T3Client(
         refreshSignals?.close(); refreshJob?.cancel()
         if (!shellReady) { deferredThread = threadId; return@synchronized }
         deferredThread = null
+        // A slim shell leaves out idle subagents and side threads the open thread may show (Agents sheet, grouping).
+        if (slimShell) readThreadFamily(threadId)
         val signals = Channel<Unit>(Channel.CONFLATED)
         val live = ThreadLiveApply()
         var revision = 0L
@@ -2006,6 +2027,87 @@ class T3Client(
         shellRefresh?.completeExceptionally(IllegalStateException(message)); shellRefresh = null; shellReplaying = false; shellFullWanted = false
     }
     override suspend fun refreshThreads() = refreshShell(resume = false)
+    /**
+     * Next page of older settled threads (`orchestration.getOlderSettledThreads`, T3 client-runtime olderSettledThreads.ts)
+     * below [projectId]'s frontier on a slim shell. Read-only and memory-only: a failure marks the scope for Retry, and a
+     * reply from an earlier connection or snapshot is dropped.
+     */
+    override suspend fun loadOlderSettledThreads(projectId: String?) {
+        val (epoch, snapshots, cursor) = synchronized(lifecycleLock) {
+            val current = state.value
+            val older = current.olderSettled ?: return
+            if (!slimShell || socket == null || current.connection != ConnectionStatus.Connected || !shellReady) return
+            if (older.pages[projectId]?.status == OlderSettledStatus.Loading) return
+            val cursor = older.frontier(projectId) ?: return
+            update { it.copy(olderSettled = it.olderSettled?.withStatus(projectId, OlderSettledStatus.Loading)) }
+            Triple(generation, shellSnapshots, cursor)
+        }
+        fun current() = epoch == generation && snapshots == shellSnapshots
+        val reply = try { expandShellReply(rpc("orchestration.getOlderSettledThreads", olderSettledPageInput(cursor, projectId), epoch).jsonObject) }
+        catch (error: CancellationException) {
+            synchronized(lifecycleLock) { if (current()) update { it.copy(olderSettled = it.olderSettled?.withStatus(projectId, OlderSettledStatus.Ready)) } }
+            throw error
+        } catch (_: Exception) { null }
+        synchronized(lifecycleLock) {
+            if (!current()) return
+            if (reply == null) { update { it.copy(olderSettled = it.olderSettled?.withStatus(projectId, OlderSettledStatus.Failed)) }; return }
+            val rows = reply.objects("threads").map { threadSummary(it) }
+            shellExtras.add(rows, reply.replySequence())
+            update { it.copy(olderSettled = it.olderSettled?.withPage(projectId, rows), threads = shownShellThreads(rawShellThreads)) }
+        }
+    }
+    /**
+     * Re-reads the older counts (`limit: 0`) after a burst of shell changes that can move them (removals, rows that arrive),
+     * as T3 `olderSettledAtom` does. Caller holds [lifecycleLock].
+     */
+    private fun rereadOlderSettledCounts() {
+        val older = state.value.olderSettled ?: return
+        if (!slimShell || socket == null) return
+        val epoch = generation
+        val snapshots = shellSnapshots
+        olderCountJob?.cancel()
+        olderCountJob = scope.launch {
+            delay(OLDER_SETTLED_COUNT_REREAD_MS)
+            val reply = try { expandShellReply(rpc("orchestration.getOlderSettledThreads", olderSettledCountInput(older.before), epoch).jsonObject) }
+                catch (error: CancellationException) { throw error } catch (_: Exception) { return@launch }
+            synchronized(lifecycleLock) {
+                if (epoch != generation || snapshots != shellSnapshots) return@synchronized
+                update { it.copy(olderSettled = it.olderSettled?.let { o -> if (o.before == older.before) o.copy(counts = olderSettledCounts(reply["counts"])) else o }) }
+            }
+        }
+    }
+    /** Selects [threadId] when listed; a slim shell may have left it out, so its family is read first. Caller holds [lifecycleLock]. */
+    private fun settleSelection(threadId: String) = when {
+        state.value.threads.any { it.id == threadId } -> selectThreadNow(threadId)
+        slimShell -> readThreadFamily(threadId, select = true)
+        else -> clearThreadSelection()
+    }
+    /**
+     * Reads [threadId]'s family on a slim shell (`orchestration.getThreadFamily`: the root, its forks and their subagent
+     * trees, in any run state), once per authoritative snapshot, and lists the rows the shell left out. With [select] the
+     * selection that waited for it is subscribed when the family lists the thread, and cleared otherwise (also when the read
+     * fails: a thread that cannot be confirmed is never subscribed). Read-only. Caller holds [lifecycleLock].
+     */
+    private fun readThreadFamily(threadId: String, select: Boolean = false) {
+        if (!slimShell || socket == null) { if (select) clearThreadSelection(); return }
+        if (!familiesRead.add(threadId) && !select) return
+        val epoch = generation
+        val snapshots = shellSnapshots
+        scope.launch {
+            val reply = try { expandShellReply(rpc("orchestration.getThreadFamily", threadFamilyInput(threadId), epoch).jsonObject) }
+                catch (error: CancellationException) { throw error } catch (_: Exception) { null }
+            synchronized(lifecycleLock) {
+                if (epoch != generation) return@synchronized
+                if (snapshots == shellSnapshots) {
+                    if (reply == null) familiesRead.remove(threadId)
+                    else if (shellExtras.add(reply.objects("threads").map { threadSummary(it) }, reply.replySequence())) update { it.copy(threads = shownShellThreads(rawShellThreads)) }
+                }
+                if (select && state.value.selectedThreadId == threadId && state.value.connection == ConnectionStatus.Connected) {
+                    if (state.value.threads.any { it.id == threadId }) selectThreadNow(threadId) else clearThreadSelection()
+                }
+            }
+        }
+    }
     override suspend fun resyncThreads() = refreshShell(resume = true)
     /**
      * [refreshThreads] (full snapshot, cursor dropped) and [resyncThreads] (resume from the cursor) share one pending
@@ -2090,7 +2192,7 @@ class T3Client(
     /** Every shell stream starts unsynchronized: its rows become a checkpoint only from its own marker on. */
     private fun subscribeShellStream(afterSequence: Long?): String {
         shellSynced = false
-        return subscribe("orchestration.subscribeShell", shellSubscribeInput(afterSequence)) {}
+        return subscribe("orchestration.subscribeShell", shellSubscribeInput(afterSequence, slimShell)) {}
     }
     /**
      * Records the shown rows and cursor as the environment's checkpoint ([shellCacheEntry]) and emits
@@ -2104,7 +2206,8 @@ class T3Client(
         val rawThreads = rawShellThreads
         val cursor = shellResume.cursor(id)?.takeIf { it.rows.sameAs(ShellRows(current.projects, rawThreads)) }
         val origin = cursor?.origin
-        val stored = if (cursor != null && origin != null) CachedShellCursor(origin.serverVersion, origin.databaseMigration, cursor.sequence, cursor.snapshotAtMillis) else null
+        // A slim shell's cursor resumes only in memory, with its cut ([ClientState.olderSettled]); the cache keeps complete cursors.
+        val stored = if (cursor != null && origin != null && !origin.slim) CachedShellCursor(origin.serverVersion, origin.databaseMigration, cursor.sequence, cursor.snapshotAtMillis) else null
         val previous = shellCheckpoints[id]
         if (!marker && previous != null && previous.projects === current.projects && previous.threads === rawThreads && previous.cursor == stored) return
         shellCheckpoints[id] = ShellCheckpoint(current.projects, rawThreads, stored)
@@ -2137,7 +2240,10 @@ class T3Client(
                         // An authoritative snapshot: from here on an empty list means "no threads", not "loading".
                         val parsedThreads = snapshot.objects("threads").map { threadSummary(it) } + snapshot.objects("archivedThreads").map { threadSummary(it, archived = true) }
                         rawShellThreads = parsedThreads
-                        update { it.copy(projects = projects, threads = visibleShellThreads(parsedThreads), shellLoaded = true) }
+                        // On-demand rows are read again for this snapshot; a complete shell has no cut.
+                        shellExtras.clear(); familiesRead.clear(); olderCountJob?.cancel(); shellSnapshots++
+                        val cut = if (slimShell) olderSettledCut(snapshot) else null
+                        update { it.copy(projects = projects, threads = visibleShellThreads(parsedThreads), shellLoaded = true, olderSettled = cut) }
                     }
                     shellResume.applied(item, ShellRows(state.value.projects, rawShellThreads))
                     if (shellSynced) { checkpointShell(marker = false); inspector.shellChanged(state.value.threads) }
@@ -2148,12 +2254,13 @@ class T3Client(
                     shellReady = true; shellSynced = true; writable()
                     shellRefresh?.complete(Unit); shellRefresh = null; shellReplaying = false
                     shellLive()
+                    val deferred = deferredThread
                     deferredThread?.let { id ->
                         deferredThread = null
-                        if (state.value.selectedThreadId == id && state.value.connection == ConnectionStatus.Connected) {
-                            if (state.value.threads.any { it.id == id }) selectThreadNow(id) else clearThreadSelection()
-                        }
+                        if (state.value.selectedThreadId == id && state.value.connection == ConnectionStatus.Connected) settleSelection(id)
                     }
+                    // A slim snapshot may leave out the open thread (an older settled one, an idle subagent): read it back.
+                    state.value.selectedThreadId?.takeIf { id -> id != deferred && slimShell && state.value.threads.none { it.id == id } }?.let { readThreadFamily(it) }
                     shellResume.applied(item, ShellRows(state.value.projects, rawShellThreads))
                     if (shellSynced) { checkpointShell(marker = true); inspector.shellChanged(state.value.threads) }
                 }
@@ -2174,6 +2281,7 @@ class T3Client(
         var projects = state.value.projects
         var threads = rawShellThreads
         val applied = mutableListOf<JsonObject>()
+        var olderCountsStale = false
         for (delta in deltas) {
             val deltaSeq = (delta["sequence"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull?.takeIf { it >= 0 }
             if (deltaSeq != null && sequence != null && deltaSeq <= sequence) continue
@@ -2181,7 +2289,11 @@ class T3Client(
                 "cursor" -> Unit
                 "project.updated" -> { val value = project(delta.obj("project")); projects = projects.filterNot { it.id == value.id } + value }
                 "project.removed" -> projects = projects.filterNot { it.id == delta.string("projectId") }
-                "thread.updated" -> { val value = threadSummary(delta.obj("thread"), archived = delta.string("location") == "archive"); threads = threads.filterNot { it.id == value.id } + value }
+                "thread.updated" -> {
+                    val value = threadSummary(delta.obj("thread"), archived = delta.string("location") == "archive")
+                    if (threads.none { it.id == value.id }) olderCountsStale = true
+                    threads = threads.filterNot { it.id == value.id } + value
+                }
                 "thread.patched" -> {
                     val threadId = delta.string("threadId")
                     if (delta.string("location") == "active") {
@@ -2192,21 +2304,25 @@ class T3Client(
                         if (patched !== existing) threads = threads.toMutableList().apply { set(index, patched) }
                     } else {
                         threads = threads.filterNot { it.id == threadId }
+                        shellExtras.removed(threadId, deltaSeq); olderCountsStale = true
                     }
                 }
                 // Archive moves send `thread.removed` for the old location; it must not drop the row now in the other one.
                 "thread.removed" -> {
                     val archived = when (delta.string("location")) { "archive" -> true; "active" -> false; else -> null }
                     threads = threads.filterNot { it.id == delta.string("threadId") && (archived == null || (it.archived || it.archivedAt != null) == archived) }
+                    if (archived != true) shellExtras.removed(delta.string("threadId"), deltaSeq)
+                    olderCountsStale = true
                 }
             }
             sequence = if (deltaSeq != null && sequence != null) maxOf(deltaSeq, sequence) else if (deltaSeq == null) null else sequence
             applied += delta
         }
-        if (projects !== state.value.projects || threads !== rawShellThreads) {
+        if (projects !== state.value.projects || threads !== rawShellThreads || olderCountsStale) {
             rawShellThreads = threads
-            update { it.copy(projects = projects, threads = visibleShellThreads(threads)) }
+            update { it.copy(projects = projects, threads = shownShellThreads(threads)) }
         }
+        if (olderCountsStale) rereadOlderSettledCounts()
         val rows = ShellRows(state.value.projects, rawShellThreads)
         applied.forEach { shellResume.applied(it, rows) }
         if (shellSynced && applied.isNotEmpty()) { checkpointShell(marker = false); inspector.shellChanged(state.value.threads) }
