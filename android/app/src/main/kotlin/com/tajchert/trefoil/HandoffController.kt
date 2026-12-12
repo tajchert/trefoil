@@ -278,12 +278,19 @@ class HandoffController(
         }
     }
 
-    /** Keeping a pending move here stops following it. */
-    fun cancel(threadId: String, turnItemId: String?) =
+    /**
+     * Keeping a pending move here stops following it. The move or request answer the user saw is named, so a stale tap
+     * cannot end a newer move: keeping here names the thread's move, a request its accepted move.
+     */
+    fun cancel(threadId: String, turnItemId: String?) {
+        val shown = client.state.value
+        val handoffId = if (turnItemId == null) handoffOf(shown, threadId)?.handoffId
+            else shown.activities.firstNotNullOfOrNull { a -> a.handoffRequest?.takeIf { it.itemId == turnItemId && it.threadId == threadId } }?.acceptedHandoffId
         send(threadId, turnItemId, if (turnItemId == null) "Could not keep the thread here." else "Could not decline the move.", fromSheet = false,
             settle = { s, here, outcome -> if (outcome == SendOutcome.Sent && turnItemId == null) s.copy(moves = s.moves.filterNot { it.environmentId == here && it.threadId == threadId }.toSet()) else s }) {
-            client.cancelHandoff(threadId, turnItemId)
+            client.cancelHandoff(threadId, turnItemId, handoffId)
         }
+    }
 
     private enum class SendOutcome { Sent, Uncertain, Failed }
 

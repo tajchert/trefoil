@@ -22,7 +22,7 @@ class HandoffControllerTest {
         override suspend fun startHandoff(threadId: String, environmentId: String, projectId: String?, turnItemId: String?) {
             starts += listOf(threadId, environmentId, projectId, turnItemId); gate.await(); failure?.let { throw it }
         }
-        override suspend fun cancelHandoff(threadId: String, turnItemId: String?) { cancels += threadId to turnItemId; gate.await(); failure?.let { throw it } }
+        override suspend fun cancelHandoff(threadId: String, turnItemId: String?, handoffId: String?) { cancels += threadId to turnItemId; gate.await(); failure?.let { throw it } }
         val adopts = mutableListOf<Pair<String, String>>()
         var adoptGate = CompletableDeferred<Unit>().apply { complete(Unit) }
         var adoptFailure: Exception? = null

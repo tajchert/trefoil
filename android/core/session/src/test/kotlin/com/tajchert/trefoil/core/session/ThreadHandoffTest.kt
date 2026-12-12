@@ -242,8 +242,9 @@ class ThreadHandoffTest {
             f.client.startHandoff("t", "b", "p", "i")
             f.client.cancelHandoff("t", null)
             f.client.cancelHandoff("t", "i")
+            f.client.cancelHandoff("t", null, "h")
             assertEquals(listOf(json("""{"threadId":"t","environmentId":"b","projectId":"p","turnItemId":"i"}""")), f.calls("threadHandoff.start"))
-            assertEquals(listOf(json("""{"threadId":"t"}"""), json("""{"threadId":"t","turnItemId":"i"}""")), f.calls("threadHandoff.cancel"))
+            assertEquals(listOf(json("""{"threadId":"t"}"""), json("""{"threadId":"t","turnItemId":"i"}"""), json("""{"threadId":"t","handoffId":"h"}""")), f.calls("threadHandoff.cancel"))
         }
     }
 

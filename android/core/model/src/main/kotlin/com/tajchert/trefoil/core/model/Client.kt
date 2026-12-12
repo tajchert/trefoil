@@ -610,8 +610,11 @@ interface TrefoilClient {
     suspend fun handoffOptions(threadId: String): List<ThreadHandoffOption> { error("Moving threads is unavailable") }
     /** Moves [threadId] to [environmentId] (`threadHandoff.start`), answering the request [turnItemId] when set. Sent once. */
     suspend fun startHandoff(threadId: String, environmentId: String, projectId: String?, turnItemId: String?) { error("Moving threads is unavailable") }
-    /** Keeps a pending move of [threadId] here, or declines its request [turnItemId] (`threadHandoff.cancel`). Sent once. */
-    suspend fun cancelHandoff(threadId: String, turnItemId: String?) { error("Moving threads is unavailable") }
+    /**
+     * Keeps a pending move of [threadId] here, or declines its request [turnItemId] (`threadHandoff.cancel`). Sent once.
+     * [handoffId], when known, limits it to that move, so a stale dismiss cannot end a newer one.
+     */
+    suspend fun cancelHandoff(threadId: String, turnItemId: String?, handoffId: String? = null) { error("Moving threads is unavailable") }
     /**
      * Makes [threadId], moved here over a limited link, an ordinary thread of this environment (`threadHandoff.adopt`).
      * Only on the connected [environmentId]. Sent once, never replayed; a rejection throws [ThreadHandoffRefused] with the

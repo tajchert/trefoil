@@ -395,7 +395,12 @@ class T3Client(
         } finally { response.close() }
     }
     private fun parseFetched(response: Response): JsonObject {
-        if (!response.isSuccessful) throw HttpFailure(response.code, authorizer.shouldRetry(response), if (response.code in ERROR_BODY_STATUSES) errorBody(response) else null)
+        if (!response.isSuccessful) {
+            val body = if (response.code in ERROR_BODY_STATUSES || response.code == 401) errorBody(response) else null
+            // A 401 may say why the credential failed (`credentialFailureReason`); only that word is kept, never the body.
+            throw HttpFailure(response.code, authorizer.shouldRetry(response), body.takeIf { response.code in ERROR_BODY_STATUSES },
+                credentialFailureReason(body.takeIf { response.code == 401 }))
+        }
         return EffectRpc.json.parseToJsonElement(response.body?.string() ?: error("Empty server response")).jsonObject
     }
     private suspend fun execute(call: Call): JsonObject = withContext(Dispatchers.IO) {
@@ -475,8 +480,15 @@ class T3Client(
     /** A small JSON error body (T3 HttpApi errors), or null; it may hold host text, so it is never logged. */
     private fun errorBody(response: Response): JsonObject? =
         runCatching { EffectRpc.json.parseToJsonElement(response.peekBody(65_536).string()) as? JsonObject }.getOrNull()
-    /** [body]: the parsed error object of a 400, 404, 500 or 503 (T3 HttpApi errors; PR endpoints answer their typed errors with a 503). */
-    private class HttpFailure(val status: Int, val dpopRetry: Boolean = false, val body: JsonObject? = null) : IllegalStateException(if (status == 401 || status == 403) "Authorization expired or denied; pair again" else "Server HTTP error $status")
+    /**
+     * [body]: the parsed error object of a 400, 404, 500 or 503 (T3 HttpApi errors; PR endpoints answer their typed errors with a 503).
+     * [credentialFailureReason]: why a 401 rejected the credential; a known reason replaces the generic text.
+     */
+    private class HttpFailure(val status: Int, val dpopRetry: Boolean = false, val body: JsonObject? = null, val credentialFailureReason: String? = null) : IllegalStateException(when {
+        status == 401 && credentialFailureReason in KNOWN_CREDENTIAL_FAILURES -> credentialFailureMessage(credentialFailureReason)
+        status == 401 || status == 403 -> "Authorization expired or denied; pair again"
+        else -> "Server HTTP error $status"
+    })
     /** The server answered with a failure Exit: a definite answer, not a lost reply. */
     /**
      * A definite rejection: [error] is the first typed `Fail` error as sent (PR failures map it), [reason] the same error reduced to
@@ -2784,8 +2796,8 @@ class T3Client(
         handoffMutation("thread move", handoffStartTimeoutMillis, startedThreadId = threadId) {
             threadHandoffStartPayload(threadId, environmentId, projectId, turnItemId) to "threadHandoff.start"
         }
-    override suspend fun cancelHandoff(threadId: String, turnItemId: String?) =
-        handoffMutation(if (turnItemId == null) "keep-here request" else "move decline", requestTimeoutMillis) { threadHandoffCancelPayload(threadId, turnItemId) to "threadHandoff.cancel" }
+    override suspend fun cancelHandoff(threadId: String, turnItemId: String?, handoffId: String?) =
+        handoffMutation(if (turnItemId == null) "keep-here request" else "move decline", requestTimeoutMillis) { threadHandoffCancelPayload(threadId, turnItemId, handoffId) to "threadHandoff.cancel" }
     override suspend fun adoptHandoff(environmentId: String, threadId: String) {
         refusableMutation(environmentId, "take-over", "threadHandoff.adopt", threadHandoffAdoptPayload(threadId), HANDOFF_ADOPT_ERROR_TAGS,
             "T3 did not let this thread be taken over.", ::ThreadHandoffRefused)
@@ -3656,6 +3668,8 @@ private const val PULL_REQUEST_DIFF_PATH = "/api/pull-requests/diff"
 private const val PR_DIFF_FAILED = "Couldn't load the pull request diff"
 /** Error statuses whose small JSON body ([HttpFailure.body]) is read: T3 HttpApi errors carry `{_tag, code, reason}`. */
 private val ERROR_BODY_STATUSES = setOf(400, 404, 500, 503)
+/** T3 `EnvironmentAuthCredentialFailureReason` values with their own message; others keep the generic 401 text. */
+private val KNOWN_CREDENTIAL_FAILURES = setOf("session_expired", "session_revoked")
 /** T3 `ORCHESTRATION_PROTOCOL_HEADER`; a required literal on `/api/orchestration` routes (missing: 400). */
 internal const val ORCHESTRATION_PROTOCOL_HEADER = "x-t3-orchestration-protocol"
 private val ORCHESTRATION_HEADERS = mapOf(ORCHESTRATION_PROTOCOL_HEADER to "2")

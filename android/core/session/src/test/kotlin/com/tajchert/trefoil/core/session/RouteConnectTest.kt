@@ -267,6 +267,21 @@ class RouteConnectTest {
         catch (error: PairingException) { assertTrue(error.message.orEmpty().startsWith("Use HTTPS or SSH")) }
     }
 
+    @Test fun aRejectedSessionSaysWhyTheCredentialFailed() = runBlocking {
+        val client = client(timeout = 300)
+        suspend fun message(session: MockResponse): String? {
+            val host = Host(session = session)
+            return try { client.connect(environment(host.url), listOf(host.route(RouteKind.Lan))); fail("The connect must fail"); null }
+            catch (error: PairingException) { assertEquals(ConnectFailure.AuthRejected, error.failure); error.message }
+        }
+        fun rejected(reason: String) = json("""{"_tag":"EnvironmentAuthInvalidError","code":"auth_invalid","reason":"invalid_credential","credentialFailureReason":"$reason"}""", 401)
+        assertEquals("Session expired; pair again.", message(rejected("session_expired")))
+        assertEquals("This device was revoked; pair again.", message(rejected("session_revoked")))
+        // Unknown reasons and bodies without one keep the generic text.
+        assertEquals("Authorization expired or denied; pair again", message(rejected("something_new")))
+        assertEquals("Authorization expired or denied; pair again", message(json("""{"error":"unauthorized"}""", 401)))
+    }
+
     @Test fun aFailedConnectSaysWhetherTheMachineWasOnlyUnreachable() = runBlocking {
         val client = client(timeout = 300)
         suspend fun failure(environment: SavedEnvironment, routes: List<EnvironmentRoute>): ConnectFailure =
