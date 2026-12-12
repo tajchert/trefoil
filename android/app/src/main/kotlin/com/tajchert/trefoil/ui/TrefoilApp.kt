@@ -174,6 +174,7 @@ fun TrefoilApp(
     keepConnected: Boolean = false, onSetModelOption: (String, Any) -> Unit = { _, _ -> }, onSetModelFavorite: (ModelKey, Boolean) -> Unit = { _, _ -> },
     onKeepConnectedChange: (Boolean) -> Unit = {},
     agentNotifications: Boolean = false, onAgentNotificationsChange: (Boolean) -> Unit = {},
+    agentNotificationsOnlyWhenNeeded: Boolean = false, onAgentNotificationsOnlyWhenNeededChange: (Boolean) -> Unit = {},
     openedThread: OpenThreadRequest? = null, onOpenedThreadShown: () -> Unit = {},
     onSshConnect: (SshConnectionInput) -> Unit = {},
     sshHostKey: SshHostKey? = null,
@@ -445,6 +446,8 @@ fun TrefoilApp(
             onKeepConnectedChange = onKeepConnectedChange,
             agentNotifications = agentNotifications,
             onAgentNotificationsChange = onAgentNotificationsChange,
+            agentNotificationsOnlyWhenNeeded = agentNotificationsOnlyWhenNeeded,
+            onAgentNotificationsOnlyWhenNeededChange = onAgentNotificationsOnlyWhenNeededChange,
             onDockBrowserBesideThread = if (portsAvailable) dockBrowserBesideThread else null,
         )
         val needsYouThreads = remember(state.threads) { needsYouThreads(state.threads) }

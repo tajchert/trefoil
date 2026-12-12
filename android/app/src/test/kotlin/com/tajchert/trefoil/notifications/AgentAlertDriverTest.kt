@@ -37,6 +37,7 @@ class AgentAlertDriverTest {
     private class StepCall(val track: AgentAlertTrack, val environmentId: String?, val connected: Boolean, val fresh: Boolean, val threads: List<ThreadSummary>, val now: Long)
 
     private class Harness(scope: TestScope, enabled: Boolean = true, allowed: Boolean = true) {
+        val onlyWhenNeeded = MutableStateFlow(false)
         val environment = SavedEnvironment("env1", "Machine", "https://fixture.invalid", "fixture")
         val state = MutableStateFlow(ClientState(environment = environment, connection = ConnectionStatus.Connected, canRead = true, shellLive = true))
         val setting = MutableStateFlow(enabled)
@@ -44,7 +45,7 @@ class AgentAlertDriverTest {
         val calls = mutableListOf<StepCall>()
         /** What the next step returns; reads the call so a test can vary by input. */
         var respond: (StepCall) -> AgentAlertStep = { AgentAlertStep(it.track) }
-        val driver = AgentAlertDriver(scope.backgroundScope, state, sink, setting, clock = { scope.testScheduler.currentTime }) { track, env, connected, fresh, threads, now ->
+        val driver = AgentAlertDriver(scope.backgroundScope, state, sink, setting, onlyWhenNeeded, clock = { scope.testScheduler.currentTime }) { track, env, connected, fresh, threads, now ->
             StepCall(track, env, connected, fresh, threads, now).also { calls += it }.let(respond)
         }
         init { scope.runCurrent() }
@@ -65,6 +66,26 @@ class AgentAlertDriverTest {
         h.state.value = h.state.value.copy(projects = listOf(Project("p1", "Trefoil")), threads = listOf(ThreadSummary("t1", "p1", "x")))
         runCurrent()
         assertEquals(listOf(alert() to "Trefoil"), h.sink.posts.distinct())
+    }
+
+    @Test fun onlyWhenNeededDropsFinishedAlertsButKeepsInputApprovalAndFailure() = runTest(UnconfinedTestDispatcher()) {
+        val h = harness()
+        h.onlyWhenNeeded.value = true
+        h.driver.setForeground(false)
+        val all = listOf(AgentAlertKind.Finished, AgentAlertKind.Approval, AgentAlertKind.Input, AgentAlertKind.Failed).mapIndexed { i, k -> alert("t$i", k) }
+        h.respond = { AgentAlertStep(it.track, alerts = all) }
+        h.state.value = h.state.value.copy(threads = all.map { ThreadSummary(it.threadId, "p1", "x") })
+        runCurrent()
+        assertEquals(listOf(AgentAlertKind.Approval, AgentAlertKind.Input, AgentAlertKind.Failed), h.sink.posts.map { it.first.kind }.distinct())
+    }
+
+    @Test fun finishedAlertsPostAgainWhenOnlyWhenNeededIsOff() = runTest(UnconfinedTestDispatcher()) {
+        val h = harness()
+        h.driver.setForeground(false)
+        h.respond = { AgentAlertStep(it.track, alerts = listOf(alert("t1", AgentAlertKind.Finished))) }
+        h.state.value = h.state.value.copy(threads = listOf(ThreadSummary("t1", "p1", "x")))
+        runCurrent()
+        assertEquals(listOf(AgentAlertKind.Finished), h.sink.posts.map { it.first.kind }.distinct())
     }
 
     @Test fun unknownProjectPostsWithoutProjectTitle() = runTest(UnconfinedTestDispatcher()) {

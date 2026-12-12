@@ -276,6 +276,7 @@ class MainActivity : ComponentActivity() {
                 )
             }
             val agentNotifications by model.agentNotifications.collectAsStateWithLifecycle()
+            val agentNotificationsOnlyWhenNeeded by model.agentNotificationsOnlyWhenNeeded.collectAsStateWithLifecycle()
             val openedThread by model.openedThread.collectAsStateWithLifecycle()
             val portBrowser by model.portForwards.browser.collectAsStateWithLifecycle()
             val stoppedForwards by model.portForwards.stoppedNotices.collectAsStateWithLifecycle()
@@ -413,6 +414,8 @@ class MainActivity : ComponentActivity() {
                 onKeepConnectedChange = ::onKeepConnectedChange,
                 agentNotifications = agentNotifications,
                 onAgentNotificationsChange = ::onAgentNotificationsChange,
+                agentNotificationsOnlyWhenNeeded = agentNotificationsOnlyWhenNeeded,
+                onAgentNotificationsOnlyWhenNeededChange = model::setAgentNotificationsOnlyWhenNeeded,
                 changes = changesUi,
                 pullRequests = pullRequestUi,
             )

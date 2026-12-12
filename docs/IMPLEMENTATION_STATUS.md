@@ -254,3 +254,7 @@ On servers that advertise `attachmentUploads`, the composer and the New thread p
 ## Queue reorder (unreleased)
 
 Queued messages above the composer have move up and move down buttons, shown when two or more are queued. A move sends `queued-run.reorder {runId, beforeRunId}` as T3 does (`queuedRunMoves`: up inserts before the previous row, down before the row after the next one, or last with `beforeRunId: null`). Both runs must still be in the shown queue, wake deliveries never are, and a run cannot move before itself. The buttons follow the other queue buttons: off while disconnected, stale or while a queue command is in flight, and a move is never replayed.
+
+## Notifications: only when a thread needs me (unreleased)
+
+The overflow menu has **Only when a thread needs me** under Notify about agent activity, shown while notifications are on and mirroring T3 mobile (#53147, `notificationsOnlyWhenNeeded`). It is off by default, so alerts behave as before. When it is on, finished-turn alerts are consumed without posting (read when they would post, so a completion held before the switch turned on stays quiet and nothing fires late), while approval, input and failure alerts still post. Trefoil has no relay registration, so there is no `notifyOnCompletion` payload to send. The preference is device-local in `trefoil.ui` preferences.

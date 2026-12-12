@@ -42,6 +42,9 @@ internal data class ShellActions(
     /** Local notifications about agent activity while in the background; null hides the entry. */
     val agentNotifications: Boolean = false,
     val onAgentNotificationsChange: ((Boolean) -> Unit)? = null,
+    /** "Only when a thread needs me": finished-turn alerts stay quiet. Shown under the notifications entry while that is on. */
+    val agentNotificationsOnlyWhenNeeded: Boolean = false,
+    val onAgentNotificationsOnlyWhenNeededChange: ((Boolean) -> Unit)? = null,
     /**
      * "Dock beside thread": moves the open in-app browser from the Servers destination into the side panel's Preview tab in one state
      * change (destination Threads and tab Preview together), keeping the page. Null without dev servers. Windows too narrow to dock show
@@ -135,6 +138,9 @@ internal fun ColumnScope.ShellMenuItems(state: ClientState, actions: ShellAction
     if (actions.onAgentNotificationsChange != null) DropdownMenuItem(text = { Text("Notify about agent activity") },
         trailingIcon = { Checkbox(checked = actions.agentNotifications, onCheckedChange = null) },
         onClick = { close(); actions.onAgentNotificationsChange.invoke(!actions.agentNotifications) })
+    if (actions.onAgentNotificationsOnlyWhenNeededChange != null && actions.onAgentNotificationsChange != null && actions.agentNotifications) DropdownMenuItem(text = { Text("Only when a thread needs me") },
+        trailingIcon = { Checkbox(checked = actions.agentNotificationsOnlyWhenNeeded, onCheckedChange = null) },
+        onClick = { close(); actions.onAgentNotificationsOnlyWhenNeededChange.invoke(!actions.agentNotificationsOnlyWhenNeeded) })
     if (actions.onDisconnect != null) DropdownMenuItem(text = { Text("Disconnect machine") },
         leadingIcon = { Icon(TfIcons.Disconnect, null, Modifier.size(20.dp)) }, onClick = { close(); actions.onDisconnect.invoke() })
 }

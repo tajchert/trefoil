@@ -322,6 +322,9 @@ internal fun ShellDrawerSheet(model: ShellNavModel, drawerState: DrawerState, cl
             if (actions.onAgentNotificationsChange != null) DropdownMenuItem(text = { Text("Notify about agent activity") },
                 trailingIcon = { Checkbox(checked = actions.agentNotifications, onCheckedChange = null) },
                 onClick = { close(); actions.onAgentNotificationsChange.invoke(!actions.agentNotifications) })
+            if (actions.onAgentNotificationsOnlyWhenNeededChange != null && actions.onAgentNotificationsChange != null && actions.agentNotifications) DropdownMenuItem(text = { Text("Only when a thread needs me") },
+                trailingIcon = { Checkbox(checked = actions.agentNotificationsOnlyWhenNeeded, onCheckedChange = null) },
+                onClick = { close(); actions.onAgentNotificationsOnlyWhenNeededChange.invoke(!actions.agentNotificationsOnlyWhenNeeded) })
             if (actions.onDisconnect != null) DropdownMenuItem(text = { Text("Disconnect machine") },
                 leadingIcon = { Icon(TfIcons.Disconnect, null, Modifier.size(20.dp)) }, onClick = { close(); actions.onDisconnect.invoke() })
         }

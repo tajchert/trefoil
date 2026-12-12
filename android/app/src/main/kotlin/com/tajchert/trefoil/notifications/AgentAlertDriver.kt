@@ -26,6 +26,8 @@ import kotlinx.coroutines.sync.withLock
  * on. Alerts produced in the foreground are dropped (the in-app snackbar covers them) but the track still advances, so nothing
  * fires late on return. Clears always cancel. Titles and ids are conversation content and are never logged.
  *
+ * With "only when a thread needs me" on, finished alerts are consumed like foreground ones; approval, input and failure alerts post.
+ *
  * A completion is held for the confirm window by the step; whether it may post is decided when its hold starts: one first seen in
  * the foreground (or with the setting off) is consumed silently even if the app goes to the background before it is due. Right
  * before a finished or failed alert is acted on, the live client state is read again: when the shell is no longer fresh or the
@@ -39,6 +41,8 @@ internal class AgentAlertDriver(
     private val clientState: StateFlow<ClientState>,
     private val sink: AgentAlertSink,
     private val enabled: StateFlow<Boolean>,
+    /** "Only when a thread needs me" (T3 mobile `notificationsOnlyWhenNeeded`): finished-turn alerts are consumed without posting. */
+    private val onlyWhenNeeded: StateFlow<Boolean> = MutableStateFlow(false),
     private val clock: () -> Long = System::currentTimeMillis,
     private val step: (AgentAlertTrack, String?, Boolean, Boolean, List<ThreadSummary>, Long) -> AgentAlertStep = ::agentAlertStep,
 ) {
@@ -108,6 +112,8 @@ internal class AgentAlertDriver(
         if (!enabled) { if (lastEnabled) sink.cancelAll() }
         else result.alerts.forEach { alert ->
             if (alert.kind == AgentAlertKind.Finished && alert.threadId in silent) return@forEach
+            // Read at post time, so a completion held before the switch turned on stays quiet; approvals, questions and failures still fire.
+            if (alert.kind == AgentAlertKind.Finished && onlyWhenNeeded.value) return@forEach
             // Checked right before each post: the app may have come to the foreground, or notifications been turned off.
             if (!presence.value.foreground && this.enabled.value && sink.canPost()) {
                 sink.post(alert, snapshot.projects.firstOrNull { it.id == alert.projectId }?.title)

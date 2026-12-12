@@ -211,6 +211,24 @@ private fun KeepConnectedMenu(dark: Boolean, checked: Boolean) = Phone(dark) {
 @PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 460, uiMode = NIGHT)
 @Composable fun Shell_KeepConnectedMenu_Off_Dark() = KeepConnectedMenu(dark = true, checked = false)
 
+@Composable
+private fun NotificationMenu(dark: Boolean, onlyWhenNeeded: Boolean) = Phone(dark) {
+    val actions = ShellFixtures.noActions.copy(agentNotifications = true, onAgentNotificationsChange = {},
+        agentNotificationsOnlyWhenNeeded = onlyWhenNeeded, onAgentNotificationsOnlyWhenNeededChange = {})
+    Box(Modifier.fillMaxSize()) { Surface(Modifier.align(Alignment.TopEnd).padding(top = 56.dp, end = 8.dp), color = Tf.colors.sheet,
+        shape = RoundedCornerShape(16.dp), shadowElevation = 3.dp, tonalElevation = 3.dp) {
+        androidx.compose.foundation.layout.Column(Modifier.width(IntrinsicSize.Max).widthIn(min = 112.dp, max = 280.dp).padding(vertical = 8.dp)) {
+            ShellMenuItems(ShellFixtures.connected(), actions, close = {})
+        }
+    } }
+}
+
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 460)
+@Composable fun Shell_NotificationMenu_OnlyWhenNeeded_Light() = NotificationMenu(dark = false, onlyWhenNeeded = true)
+
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 460, uiMode = NIGHT)
+@Composable fun Shell_NotificationMenu_Everything_Dark() = NotificationMenu(dark = true, onlyWhenNeeded = false)
+
 // Whole-app adaptive shell (TrefoilApp at tablet and foldable sizes): rail, drawer, collapsed list, book posture, reconnecting,
 // and a secondary destination beside the rail.
 

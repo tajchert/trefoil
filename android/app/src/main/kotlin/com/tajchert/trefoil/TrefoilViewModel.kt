@@ -326,7 +326,10 @@ class TrefoilViewModel internal constructor(
     /** Local notifications about agent activity while the app is in the background and connected; on by default. */
     val agentNotifications: StateFlow<Boolean> = _agentNotifications.asStateFlow()
     /** Posts those notifications; takes the foreground and shown-thread facts from the lifecycle hooks below. */
-    private val agentAlerts = AgentAlertDriver(viewModelScope, client.state, AgentAlertNotifier(application), _agentNotifications)
+    private val _agentNotificationsOnlyWhenNeeded = MutableStateFlow(prefs.getBoolean(AGENT_NOTIFICATIONS_ONLY_WHEN_NEEDED, false))
+    /** T3 #53147: skip finished-turn alerts and keep approval, input and failure ones; off by default. */
+    val agentNotificationsOnlyWhenNeeded: StateFlow<Boolean> = _agentNotificationsOnlyWhenNeeded.asStateFlow()
+    private val agentAlerts = AgentAlertDriver(viewModelScope, client.state, AgentAlertNotifier(application), _agentNotifications, _agentNotificationsOnlyWhenNeeded)
     /** The notification tap still waiting for its machine and thread; lives here so cold start and rotation keep it. */
     private var pendingOpen: OpenThreadRequest? = null
     private var pendingOpenJob: Job? = null
@@ -1262,6 +1265,10 @@ class TrefoilViewModel internal constructor(
         prefs.edit().putBoolean(AGENT_NOTIFICATIONS, enabled).apply()
         _agentNotifications.value = enabled
     }
+    fun setAgentNotificationsOnlyWhenNeeded(enabled: Boolean) {
+        prefs.edit().putBoolean(AGENT_NOTIFICATIONS_ONLY_WHEN_NEEDED, enabled).apply()
+        _agentNotificationsOnlyWhenNeeded.value = enabled
+    }
     /** Saves per-machine consent for plain HTTP to literal private LAN addresses; applies from the next connect. */
     fun allowLocalNetworkHttp(environmentId: String, allowed: Boolean) = action("Could not save the local network setting.") {
         initialized.await()
@@ -1720,6 +1727,7 @@ class TrefoilViewModel internal constructor(
         const val LAST_ENVIRONMENT = "lastEnvironmentId"
         const val KEEP_CONNECTED = "keepConnectedInBackground"
         const val AGENT_NOTIFICATIONS = "agentNotifications"
+        const val AGENT_NOTIFICATIONS_ONLY_WHEN_NEEDED = "agentNotificationsOnlyWhenNeeded"
         const val HIDE_TEST_FILES = "changesHideTestFiles"
         const val HIDE_VIEWED_FILES = "prHideViewedFiles"
         const val SSH_FAILURE = "SSH connection failed. Check the address, login and running T3 server."
