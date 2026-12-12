@@ -2828,7 +2828,10 @@ class T3Client(
         val minted = try { rpc("attachments.createUploadUrl", attachmentUploadInput(source), captured.epoch, ::current) }
             catch (error: CancellationException) { throw error }
             catch (_: Exception) { throw IllegalStateException(if (current()) "Could not prepare the upload. Try again." else "Connection changed; upload cancelled") }
-        val slot = attachmentUploadSlot(minted, System.currentTimeMillis()) ?: throw IllegalStateException("Server returned an invalid upload address")
+        val slot = attachmentUploadSlot(minted) ?: run {
+            attachmentUploadSlotId(minted)?.let { releaseSlot(captured.epoch, it) }
+            throw IllegalStateException("Server returned an invalid upload address")
+        }
         try {
             var registered: Call? = null
             SignedAttachmentUploader(http).upload(captured.environment, slot.relativeUrl, source, onProgress, ::current) { call ->

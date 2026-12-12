@@ -64,3 +64,9 @@ fun Attachments_Composer_Mixed_Dark() = AttachmentComposer(listOf(failed, upload
 @Preview(showBackground = true, widthDp = 400)
 @Composable
 fun Attachments_Composer_Ready_Light() = AttachmentComposer(listOf(uploaded))
+
+/** A message with this attachment is in flight: Remove is disabled. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400)
+@Composable
+fun Attachments_Composer_Sending_Light() = AttachmentComposer(listOf(uploaded.copy(sending = true)))

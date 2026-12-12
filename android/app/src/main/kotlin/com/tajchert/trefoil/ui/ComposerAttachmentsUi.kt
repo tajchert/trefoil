@@ -134,6 +134,7 @@ private fun ComposerAttachmentChip(item: ComposerAttachment, onRemove: () -> Uni
     val failed = item.error != null
     val status = when {
         failed -> item.error!!
+        item.sending -> "Sending…"
         item.uploaded != null -> item.sizeBytes?.let(::formatAttachmentSize) ?: "Ready"
         item.progress != null -> "Uploading ${(item.progress * 100).toInt()}%"
         else -> "Preparing…"
@@ -149,7 +150,8 @@ private fun ComposerAttachmentChip(item: ComposerAttachment, onRemove: () -> Uni
             }
         }
         if (failed) TfIconButton(Icons.Default.Refresh, "Retry upload", onRetry, Modifier.size(40.dp), iconSize = 16.dp, tint = c.muted)
-        TfIconButton(TfIcons.Close, "Remove attachment", onRemove, Modifier.size(40.dp), iconSize = 14.dp, tint = c.muted)
+        // A message referencing it is in flight: removing would delete an attachment the dispatch names.
+        TfIconButton(TfIcons.Close, "Remove attachment", onRemove, Modifier.size(40.dp), enabled = !item.sending, iconSize = 14.dp, tint = if (item.sending) c.line else c.muted)
     }
 }
 

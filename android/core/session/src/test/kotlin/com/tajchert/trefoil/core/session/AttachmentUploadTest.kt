@@ -40,7 +40,7 @@ class AttachmentUploadTest {
 
     @Test fun slotIsAnExactSameOriginUploadPath() {
         fun slot(id: String = "pending_1", url: String = "/api/attachments/upload/tok.sig", expires: String = "4102444800000") =
-            attachmentUploadSlot(Json.parseToJsonElement("""{"attachmentId":"$id","relativeUrl":"$url","expiresAt":$expires}"""), nowMillis = 1_000)
+            attachmentUploadSlot(Json.parseToJsonElement("""{"attachmentId":"$id","relativeUrl":"$url","expiresAt":$expires}"""))
         assertEquals(AttachmentUploadSlot("pending_1", "/api/attachments/upload/tok.sig"), slot())
         assertNull(slot(url = "https://evil.example/api/attachments/upload/x"))
         assertNull(slot(url = "//evil.example/api/attachments/upload/x"))
@@ -49,9 +49,9 @@ class AttachmentUploadTest {
         assertNull(slot(url = "/api/assets/x"))
         assertNull(slot(id = "../x"))
         assertNull(slot(id = ""))
-        assertNull("Expired slots are not used", slot(expires = "500"))
+        assertEquals("A skewed device clock does not reject the slot; the server enforces expiry", "pending_1", slot(expires = "500")?.attachmentId)
         assertNull(slot(expires = "\"4102444800000\""))
-        assertNull(attachmentUploadSlot(JsonPrimitive("x"), 0))
+        assertNull(attachmentUploadSlot(JsonPrimitive("x")))
     }
 
     @Test fun referencesCarryKindIdNameTypeAndSize() {

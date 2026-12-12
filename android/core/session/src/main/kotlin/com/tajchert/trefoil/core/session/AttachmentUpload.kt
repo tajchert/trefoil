@@ -39,17 +39,18 @@ private val ATTACHMENT_ID = Regex("^[A-Za-z0-9_-]+$")
 
 /**
  * `AttachmentCreateUploadUrlResult`: an attachment id the message can reference (T3 `ChatAttachmentId`), an exact
- * same-origin `/api/attachments/upload/{token}` path (no authority, query, fragment or dot segment) and an
- * `expiresAt` still in the future. Null for anything else.
+ * same-origin `/api/attachments/upload/{token}` path (no authority, query, fragment or dot segment) and a numeric
+ * `expiresAt`. Expiry is not compared with the device clock (it may be skewed); the server enforces it and answers an
+ * expired slot with 404. Null for anything else.
  */
-internal fun attachmentUploadSlot(result: JsonElement, nowMillis: Long): AttachmentUploadSlot? {
+internal fun attachmentUploadSlot(result: JsonElement): AttachmentUploadSlot? {
     val value = result as? JsonObject ?: return null
     val id = (value["attachmentId"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
     val url = (value["relativeUrl"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
     val expires = (value["expiresAt"] as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull ?: return null
     if (id.isEmpty() || id.length > 128 || !ATTACHMENT_ID.matches(id)) return null
     if (url.length > 4096 || !UPLOAD_PATH.matches(url) || url.substringAfterLast('/').let { it == "." || it == ".." }) return null
-    if (!expires.isFinite() || expires <= nowMillis) return null
+    if (!expires.isFinite()) return null
     return AttachmentUploadSlot(id, url)
 }
 
@@ -57,6 +58,11 @@ internal fun attachmentUploadSlot(result: JsonElement, nowMillis: Long): Attachm
  * `ChatImageAttachment` / `ChatFileAttachment` references for `message.dispatch` and `initialMessage`. A file is
  * within the usual cap (see [attachmentUploadSupport]), so `fullSizeBytes` is never needed.
  */
+/** The slot id of a create result rejected by [attachmentUploadSlot], when it is safe to send back for release. */
+internal fun attachmentUploadSlotId(result: JsonElement): String? =
+    ((result as? JsonObject)?.get("attachmentId") as? JsonPrimitive)?.takeIf { it.isString }?.content
+        ?.takeIf { it.isNotEmpty() && it.length <= 128 && ATTACHMENT_ID.matches(it) }
+
 internal fun attachmentReferences(attachments: List<UploadedAttachment>): JsonArray {
     AttachmentLimits.messageRefusal(attachments)?.let { error(it) }
     return JsonArray(attachments.map { attachment ->

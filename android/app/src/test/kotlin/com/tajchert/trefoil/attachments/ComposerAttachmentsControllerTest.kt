@@ -34,7 +34,9 @@ class ComposerAttachmentsControllerTest {
     }
 
     private val key = ComposerDraftKey.Reply("env", "t")
-    private fun pick(name: String) = AttachmentPick(name, true) { AttachmentSource(AttachmentKind.Image, name, "image/png", 4) { ByteArrayInputStream(ByteArray(4)) } }
+    private val discarded = mutableListOf<String>()
+    private fun pick(name: String) = AttachmentPick(name, true, prepare = { AttachmentSource(AttachmentKind.Image, name, "image/png", 4) { ByteArrayInputStream(ByteArray(4)) } },
+        discard = { final -> discarded += "$name:$final" })
 
     @Test fun uploadsHoldTheSendUntilReadyAndSentDropsOnlyThose() = runBlocking {
         val fake = Fake(); fake.gate = CompletableDeferred()
@@ -84,5 +86,59 @@ class ComposerAttachmentsControllerTest {
         fake.gate.complete(Unit); yield(); yield()
         assertNull(controller.state.value[key])
         assertTrue(fake.released.isEmpty())
+    }
+
+    @Test fun placeholdersHoldTheSendUntilFilled() = runBlocking {
+        val fake = Fake()
+        val controller = ComposerAttachmentsController(this, fake)
+        val ids = controller.reserve(key, 2)
+        assertNull("A send right after picking waits for the picks", controller.ready(key))
+        controller.fill(key, ids, listOf(pick("a.png"))); yield(); yield()
+        assertEquals("An unfilled placeholder goes", listOf("a.png"), controller.state.value.getValue(key).map { it.name })
+        assertEquals(listOf("id-a.png"), controller.ready(key)!!.map { it.id })
+        val dropped = controller.reserve(key, 1)
+        controller.drop(key, dropped)
+        assertEquals(1, controller.state.value.getValue(key).size)
+    }
+
+    @Test fun aRemovedPlaceholderDiscardsItsPick() = runBlocking {
+        val fake = Fake()
+        val controller = ComposerAttachmentsController(this, fake)
+        val ids = controller.reserve(key, 1)
+        controller.remove(key, ids.single())
+        controller.fill(key, ids, listOf(pick("a.png"))); yield()
+        assertNull(controller.state.value[key])
+        assertTrue(fake.uploads.isEmpty())
+        assertEquals(listOf("a.png:true"), discarded)
+    }
+
+    @Test fun removeIsRefusedWhileASendIsInFlight() = runBlocking {
+        val fake = Fake()
+        val controller = ComposerAttachmentsController(this, fake)
+        controller.add(key, listOf(pick("a.png"))); yield(); yield()
+        val files = controller.ready(key)!!
+        assertTrue(controller.begin(key, files))
+        assertFalse("A double tap does not send again", controller.begin(key, files))
+        val item = controller.state.value.getValue(key).single()
+        assertTrue(item.sending)
+        controller.remove(key, item.id); yield()
+        assertTrue("Still referenced by the dispatch", fake.released.isEmpty())
+        controller.settle(key, files, accepted = false)
+        assertFalse(controller.state.value.getValue(key).single().sending)
+        assertTrue(controller.begin(key, files))
+        controller.settle(key, files, accepted = true)
+        assertNull(controller.state.value[key])
+        assertTrue(fake.released.isEmpty())
+        assertEquals("Local copies go once sent", listOf("a.png:true"), discarded)
+    }
+
+    @Test fun retryDiscardsCopiesButKeepsTheSource() = runBlocking {
+        val fake = Fake(); fake.failure = IllegalStateException("Upload failed")
+        val controller = ComposerAttachmentsController(this, fake)
+        controller.add(key, listOf(pick("a.png"))); yield(); yield()
+        controller.retry(key, controller.state.value.getValue(key).single().id); yield(); yield()
+        assertEquals(listOf("a.png:false"), discarded)
+        controller.remove(key, controller.state.value.getValue(key).single().id)
+        assertEquals(listOf("a.png:false", "a.png:true"), discarded)
     }
 }

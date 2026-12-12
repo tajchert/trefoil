@@ -51,7 +51,9 @@ claims the larger direct (Tailscale) route, so `fullSizeBytes` is never sent.
    `{type: "file", name, mimeType, sizeBytes}` for a file. Names are trimmed, stripped of
    paths and control characters and cut to 255 characters. Limits are checked locally
    first. The result `{attachmentId, relativeUrl, expiresAt}` must have a `ChatAttachmentId`,
-   an exact `/api/attachments/upload/{token}` path and a future `expiresAt`.
+   an exact `/api/attachments/upload/{token}` path and a numeric `expiresAt`. Expiry is not
+   compared with the device clock, which may be skewed; the server answers an expired slot
+   with `404`. A malformed result with a valid `attachmentId` is released.
 2. `POST` of the raw bytes to that path on the connection's live route, with
    `Content-Type`, an exact `Content-Length` and no bearer token, DPoP proof, cookie or
    redirect: the signed token in the path is the authorization. The shared environment URL
@@ -76,4 +78,10 @@ Framework (no storage permission), and takes photos with the camera app through
 `ACTION_IMAGE_CAPTURE` into a `FileProvider` cache file (no `CAMERA` permission). Like
 T3 mobile, photos are resized by default to a 2000 px longest edge (JPEG quality 85,
 PNG stays PNG; other image types such as HEIC are converted to JPEG), which a setting
-turns off. Attachments live with the composer draft for the ViewModel lifetime.
+turns off. Attachments live with the composer draft for the ViewModel lifetime. Picks show
+as placeholder chips at once, so a send holds until they are read; an attachment cannot be
+removed while a message naming it is in flight. A provider that reports no size is copied
+first (stopping past the 10 MB image or 50 MB file cap), and a retry always copies, since
+cloud providers can misreport sizes. Local copies and captures are deleted when the pick
+leaves the composer; the next start sweeps orphaned copies and day-old captures (a capture
+written just before process death returns to the restored composer).

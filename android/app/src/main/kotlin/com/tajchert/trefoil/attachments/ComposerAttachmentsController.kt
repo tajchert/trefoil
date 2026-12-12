@@ -19,7 +19,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
-/** One attachment chip: preparing (reading/resizing), uploading with [progress], uploaded, or failed with [error]. */
+/**
+ * One attachment chip: preparing (reading/resizing), uploading with [progress], uploaded, or failed with [error].
+ * [sending]: a message referencing it is in flight, so it cannot be removed.
+ */
 data class ComposerAttachment(
     val id: String,
     val name: String,
@@ -28,12 +31,17 @@ data class ComposerAttachment(
     val progress: Float? = null,
     val uploaded: UploadedAttachment? = null,
     val error: String? = null,
+    val sending: Boolean = false,
 ) {
     val pending: Boolean get() = uploaded == null && error == null
 }
 
-/** A picked photo or file; [prepare] reads (and for photos resizes) it into the bytes to upload. Never logged. */
-class AttachmentPick(val name: String, val isImage: Boolean, val prepare: suspend () -> AttachmentSource)
+/**
+ * A picked photo or file; [prepare] reads (and for photos resizes) it into the bytes to upload. Never logged. [discard]
+ * deletes local copies it made: before a retry prepares again (`final` false) and once the pick leaves the composer
+ * (`final` true, which also deletes a camera capture).
+ */
+class AttachmentPick(val name: String, val isImage: Boolean, val prepare: suspend () -> AttachmentSource, val discard: (final: Boolean) -> Unit = {})
 
 /** Why a composer with these attachments cannot send yet, or null when it can. */
 fun attachmentSendHold(attachments: List<ComposerAttachment>): String? = when {
@@ -56,23 +64,52 @@ class ComposerAttachmentsController(private val scope: CoroutineScope, private v
     private val picks = mutableMapOf<String, AttachmentPick>()
     private val uploads = Semaphore(2)
 
-    fun add(key: ComposerDraftKey, picked: List<AttachmentPick>) {
-        if (picked.isEmpty()) return
-        val added = picked.map { pick -> ComposerAttachment(UUID.randomUUID().toString(), pick.name, pick.isImage).also { picks[it.id] = pick } }
+    fun add(key: ComposerDraftKey, picked: List<AttachmentPick>) = fill(key, reserve(key, picked.size), picked)
+
+    /**
+     * [count] placeholder chips, added synchronously while the picks are still being described, so the composer holds
+     * its send until they are [fill]ed (or [drop]ped) rather than sending without them.
+     */
+    fun reserve(key: ComposerDraftKey, count: Int): List<String> {
+        if (count <= 0) return emptyList()
+        val added = List(count) { ComposerAttachment(UUID.randomUUID().toString(), "Reading…", isImage = false) }
         _state.update { it + (key to (it[key].orEmpty() + added)) }
-        added.forEach { start(key, it.id) }
+        return added.map { it.id }
+    }
+
+    /** Replaces the [reserve]d placeholders with [picked] and uploads them; a placeholder removed meanwhile drops its pick. */
+    fun fill(key: ComposerDraftKey, ids: List<String>, picked: List<AttachmentPick>) {
+        val started = mutableListOf<String>()
+        ids.zip(picked).forEach { (id, pick) ->
+            if (find(key, id) == null) { pick.discard(true); return@forEach }
+            picks[id] = pick
+            change(key, id) { it.copy(name = pick.name, isImage = pick.isImage) }
+            started += id
+        }
+        picked.drop(ids.size).forEach { it.discard(true) }
+        drop(key, ids.drop(picked.size))
+        started.forEach { start(key, it) }
+    }
+
+    /** Removes [reserve]d placeholders whose picks could not be read. */
+    fun drop(key: ComposerDraftKey, ids: List<String>) {
+        if (ids.isEmpty()) return
+        val gone = ids.toHashSet()
+        _state.update { current -> current.dropItems(key) { it.id in gone && picks[it.id] == null } }
     }
 
     fun retry(key: ComposerDraftKey, id: String) {
         val item = find(key, id) ?: return
         if (item.error == null || picks[id] == null) return
         change(key, id) { it.copy(error = null, progress = null) }
+        picks[id]?.discard(false)
         start(key, id)
     }
 
     fun remove(key: ComposerDraftKey, id: String) {
         val item = find(key, id) ?: return
-        jobs.remove(id)?.cancel(); picks.remove(id)
+        if (item.sending) return
+        jobs.remove(id)?.cancel(); picks.remove(id)?.discard(true)
         _state.update { current -> current.dropItems(key) { it.id == id } }
         item.uploaded?.let { uploaded -> scope.launch { runCatching { client.releaseAttachment(key.environmentId, uploaded.id) } } }
     }
@@ -84,12 +121,33 @@ class ComposerAttachmentsController(private val scope: CoroutineScope, private v
         return items.mapNotNull { it.uploaded }
     }
 
+    /**
+     * A message carrying [attachments] is being sent: they cannot be removed until [settle]. False when one of them is
+     * already in another send (a double tap), which must not send again.
+     */
+    fun begin(key: ComposerDraftKey, attachments: List<UploadedAttachment>): Boolean {
+        if (attachments.isEmpty()) return true
+        val ids = attachments.mapTo(HashSet()) { it.id }
+        val items = _state.value[key].orEmpty().filter { it.uploaded?.id in ids }
+        if (items.any { it.sending }) return false
+        _state.update { current -> current[key]?.let { list -> current + (key to list.map { if (it.uploaded?.id in ids) it.copy(sending = true) else it }) } ?: current }
+        return true
+    }
+
+    /** The send started by [begin] ended: [accepted] drops the attachments ([sent]); otherwise they stay and can be removed. */
+    fun settle(key: ComposerDraftKey, attachments: List<UploadedAttachment>, accepted: Boolean) {
+        if (attachments.isEmpty()) return
+        if (accepted) return sent(key, attachments)
+        val ids = attachments.mapTo(HashSet()) { it.id }
+        _state.update { current -> current[key]?.let { list -> current + (key to list.map { if (it.uploaded?.id in ids) it.copy(sending = false) else it }) } ?: current }
+    }
+
     /** The message carrying [attachments] was accepted: they are the server's now and leave the composer (others stay). */
     fun sent(key: ComposerDraftKey, attachments: List<UploadedAttachment>) {
         if (attachments.isEmpty()) return
         val ids = attachments.mapTo(HashSet()) { it.id }
         val gone = _state.value[key].orEmpty().filter { it.uploaded?.id in ids }.map { it.id }
-        gone.forEach { picks.remove(it) }
+        gone.forEach { picks.remove(it)?.discard(true) }
         _state.update { current -> current.dropItems(key) { it.id in gone } }
     }
 

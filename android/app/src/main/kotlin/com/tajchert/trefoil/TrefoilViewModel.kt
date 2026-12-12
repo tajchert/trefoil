@@ -211,11 +211,13 @@ class TrefoilViewModel internal constructor(
     fun setResizeImages(on: Boolean) { attachmentReader.resizeImages = on; _resizeImages.value = on }
     /** Picked photos ([photos]) or files for [key]'s draft: described off the main thread, then uploaded by [attachments]. */
     fun addAttachments(key: ComposerDraftKey, uris: List<android.net.Uri>, photos: Boolean) {
+        // Placeholder chips right away, so a send in the gap holds instead of going out without them.
+        val reserved = attachments.reserve(key, uris.size)
         viewModelScope.launch {
             val picks = try { attachmentReader.picks(uris, photos) }
-            catch (e: CancellationException) { throw e }
-            catch (_: Exception) { _notice.value = "Could not read the selected files"; return@launch }
-            attachments.add(key, picks)
+            catch (e: CancellationException) { attachments.drop(key, reserved); throw e }
+            catch (_: Exception) { attachments.drop(key, reserved); _notice.value = "Could not read the selected files"; return@launch }
+            attachments.fill(key, reserved, picks)
         }
     }
     /** A cache file the camera app writes a new photo into, or null when it cannot be created. */
@@ -918,7 +920,8 @@ class TrefoilViewModel internal constructor(
     fun send(text: String) {
         val key = client.state.value.environment?.id?.let { environment -> drafts.draft.value?.let { ComposerDraftKey.NewThread(environment, it.projectId) } }
         val files = if (key == null) emptyList() else attachments.ready(key) ?: run { _notice.value = "Wait for attachments to finish uploading"; return }
-        drafts.send(text, files) { if (key != null) attachments.sent(key, files) }
+        if (key != null && !attachments.begin(key, files)) return
+        drafts.send(text, files) { accepted -> if (key != null) attachments.settle(key, files, accepted) }
     }
     /**
      * A composer message for an existing thread: [mode] null on an idle thread, else the follow-up delivery. Sent once through
@@ -936,15 +939,16 @@ class TrefoilViewModel internal constructor(
             val failure = if (current.environment?.id != submission.environmentId || current.selectedThreadId != submission.threadId) {
                 "The conversation changed before the message was sent. Send it again."
             } else if (key != null && files == null) "Wait for attachments to finish uploading"
+            else if (key != null && !attachments.begin(key, files!!)) "This message is already being sent"
             else try {
                 if (!files.isNullOrEmpty()) composerClient.sendMessage(submission.text, mode, files)
                 else if (mode == null) composerClient.sendMessage(submission.text) else composerClient.sendMessage(submission.text, mode)
-                if (key != null && files != null) attachments.sent(key, files)
+                if (key != null && files != null) attachments.settle(key, files, accepted = true)
                 null
             }
-            catch (e: CancellationException) { coroutineContext.ensureActive(); UNCERTAIN_MESSAGE }
-            catch (_: UncertainOutcomeException) { UNCERTAIN_MESSAGE }
-            catch (e: Exception) { e.message ?: "Could not send the message." }
+            catch (e: CancellationException) { if (key != null && files != null) attachments.settle(key, files, accepted = false); coroutineContext.ensureActive(); UNCERTAIN_MESSAGE }
+            catch (_: UncertainOutcomeException) { if (key != null && files != null) attachments.settle(key, files, accepted = false); UNCERTAIN_MESSAGE }
+            catch (e: Exception) { if (key != null && files != null) attachments.settle(key, files, accepted = false); e.message ?: "Could not send the message." }
             if (failure != null) _notice.value = failure
             // Outcome first, so there is never a moment when the id is in neither set.
             _sendOutcomes.update { it + (submission.id to if (failure == null) SendOutcome.Accepted else SendOutcome.Failed) }
