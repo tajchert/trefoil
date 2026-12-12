@@ -18,7 +18,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.android.tools.screenshot.PreviewTest
+import com.tajchert.trefoil.attachments.ComposerAttachment
+import com.tajchert.trefoil.core.model.AttachmentKind
+import com.tajchert.trefoil.core.model.AttachmentUploadSupport
 import com.tajchert.trefoil.core.model.ClientState
+import com.tajchert.trefoil.core.model.UploadedAttachment
+import com.tajchert.trefoil.core.session.ComposerDraftKey
+import com.tajchert.trefoil.ui.ComposerAttachmentsUi
+import com.tajchert.trefoil.ui.LocalComposerAttachments
 import com.tajchert.trefoil.ui.Conversation
 import com.tajchert.trefoil.ui.LocalFixedClock
 import com.tajchert.trefoil.ui.Tf
@@ -47,8 +54,12 @@ private fun ReadmeFrame(dark: Boolean, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun ReadmeConversation(state: ClientState, showAgentsChip: Boolean = false) {
-    Conversation(state, send = {}, interrupt = {}, respond = { _, _, _ -> }, onBack = {}, onOpenAgents = if (showAgentsChip) ({}) else null, onOpenThread = {})
+private fun ReadmeConversation(state: ClientState, showAgentsChip: Boolean = false, attachments: List<ComposerAttachment> = emptyList()) {
+    val key = ComposerDraftKey.Reply(state.environment!!.id, state.selectedThreadId!!)
+    val ui = ComposerAttachmentsUi(AttachmentUploadSupport(maxFileBytes = 50L * 1024 * 1024), canAttach = true, items = mapOf(key to attachments))
+    CompositionLocalProvider(LocalComposerAttachments provides ui) {
+        Conversation(state, send = {}, interrupt = {}, respond = { _, _, _ -> }, onBack = {}, onOpenAgents = if (showAgentsChip) ({}) else null, onOpenThread = {})
+    }
 }
 
 @PreviewTest
@@ -95,7 +106,7 @@ fun Readme_Agents_Dark() = ReadmeFrame(dark = true) {
 @PreviewTest
 @Preview(showBackground = true, widthDp = 400, heightDp = 880)
 @Composable
-fun Readme_Approval_Light() = ReadmeFrame(dark = false) { ReadmeConversation(rx.approvalState()) }
+fun Readme_Approval_Light() = ReadmeFrame(dark = false) { ReadmeConversation(rx.approvalState(), attachments = listOf(rx.attachedLog)) }
 
 @PreviewTest
 @Preview(showBackground = true, widthDp = 400, heightDp = 880, uiMode = Configuration.UI_MODE_NIGHT_YES)

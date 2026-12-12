@@ -1,6 +1,9 @@
 package com.tajchert.trefoil.screenshots
 
+import com.tajchert.trefoil.attachments.ComposerAttachment
+import com.tajchert.trefoil.core.model.AttachmentKind
 import com.tajchert.trefoil.core.model.ClientState
+import com.tajchert.trefoil.core.model.UploadedAttachment
 import com.tajchert.trefoil.core.model.ConnectionStatus
 import com.tajchert.trefoil.core.model.ConversationMessage
 import com.tajchert.trefoil.core.model.ConversationRun
@@ -10,6 +13,7 @@ import com.tajchert.trefoil.core.model.ModelOptionDescriptor
 import com.tajchert.trefoil.core.model.Project
 import com.tajchert.trefoil.core.model.ProviderInstance
 import com.tajchert.trefoil.core.model.ProviderUsageLimits
+import com.tajchert.trefoil.core.model.QueuedMessage
 import com.tajchert.trefoil.core.model.RuntimeMode
 import com.tajchert.trefoil.core.model.RuntimeRequest
 import com.tajchert.trefoil.core.model.Subagent
@@ -150,6 +154,10 @@ object ReadmeFixtures {
             agentItem("a-tests", "s-tests", "completed", 7),
         ),
         subagents = subagents,
+        queuedMessages = listOf(
+            QueuedMessage("queued-1", "qm-1", "Then bump the version and update the changelog.", canSendNow = true),
+            QueuedMessage("queued-2", "qm-2", "Open the PR once the tests pass.", canSendNow = true),
+        ),
     )
 
     // ---- Approval: Grok asks before running a command ----
@@ -174,6 +182,10 @@ object ReadmeFixtures {
 
         Next I'll run the SSH tests.
     """.trimIndent()
+
+    /** An uploaded log file waiting in the composer. */
+    val attachedLog = ComposerAttachment("att-1", "ssh-test.log", isImage = false, sizeBytes = 48_213,
+        uploaded = UploadedAttachment(AttachmentKind.File, "a1", "ssh-test.log", "text/plain", 48_213), progress = 1f)
 
     fun approvalState(): ClientState = ClientState(
         environment = fx.workstation, connection = ConnectionStatus.Connected, projects = projects,
