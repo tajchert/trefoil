@@ -175,7 +175,7 @@ fun TrefoilApp(
     onKeepConnectedChange: (Boolean) -> Unit = {},
     agentNotifications: Boolean = false, onAgentNotificationsChange: (Boolean) -> Unit = {},
     agentNotificationsOnlyWhenNeeded: Boolean = false, onAgentNotificationsOnlyWhenNeededChange: (Boolean) -> Unit = {},
-    limitOrder: List<String> = emptyList(), onLimitOrderChange: (List<String>) -> Unit = {},
+    limitOrder: List<String> = emptyList(), onLimitOrderChange: ((List<String>) -> Unit)? = null,
     openedThread: OpenThreadRequest? = null, onOpenedThreadShown: () -> Unit = {},
     onSshConnect: (SshConnectionInput) -> Unit = {},
     sshHostKey: SshHostKey? = null,

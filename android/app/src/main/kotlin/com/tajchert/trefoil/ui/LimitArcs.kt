@@ -13,12 +13,18 @@ internal data class LimitArc(val instanceId: String, val driver: String, val lab
     val remainingPercent: Int get() = window.remainingPercent
 }
 
-/** Without a reset time or duration the pace is unknown, and only the share left (30% or less) can warn. */
+/**
+ * Without a reset time or duration the pace is unknown, and only the share left (30% or less) can warn. In the first
+ * [PaceTrustElapsedShare] of a window a little use already reads as ahead of pace, so the share left decides there too.
+ */
 internal fun limitPace(window: UsageLimitWindow, now: Long): LimitPace {
     if (window.remainingPercent == 0) return LimitPace.Reached
-    val tooFast = usagePace(window, now)?.let { it == "ahead of pace" } ?: (window.remainingPercent <= 30)
+    val trusted = usageElapsedShare(window, now)?.takeIf { it >= PaceTrustElapsedShare }?.let { usagePace(window, now) }
+    val tooFast = trusted?.let { it == "ahead of pace" } ?: (window.remainingPercent <= 30)
     return if (tooFast) LimitPace.TooFast else LimitPace.OnPace
 }
+
+private const val PaceTrustElapsedShare = 0.1
 
 internal fun LimitPace.color(c: TrefoilColors): Color = when (this) {
     LimitPace.OnPace -> c.green

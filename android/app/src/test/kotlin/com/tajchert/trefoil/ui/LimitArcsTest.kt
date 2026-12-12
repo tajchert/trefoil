@@ -63,6 +63,12 @@ class LimitArcsTest {
         assertEquals(LimitPace.Reached, limitPace(window("w", 100.0, 150, 300), now))
     }
 
+    @Test fun freshWindowTrustsShareLeftOverPace() {
+        assertEquals(LimitPace.OnPace, limitPace(window("w", 6.0, 299, 300), now))
+        assertEquals(LimitPace.TooFast, limitPace(window("w", 75.0, 299, 300), now))
+        assertEquals(LimitPace.TooFast, limitPace(window("w", 20.0, 260, 300), now))
+    }
+
     @Test fun unknownPaceWarnsFromThirtyPercentLeft() {
         assertEquals(LimitPace.TooFast, limitPace(window("w", 70.0), now))
         assertEquals(LimitPace.OnPace, limitPace(window("w", 69.0, resetsInMins = 100), now))
