@@ -16,7 +16,7 @@ Screenshot tests: `./gradlew :app:testDebugScreenshotTestDefaultTestSuite` valid
 
 Baseline profile: `:baselineprofile` generates `app/src/release/generated/baselineProfiles/` with `./gradlew :app:generateBaselineProfile` on one running API 33+ or rooted emulator; see `docs/BASELINE_PROFILE.md`.
 
-Instrumented tests (`app/src/androidTest`, currently the HTML render WebView) need a running emulator: `./gradlew :app:connectedDebugAndroidTest`.
+Instrumented tests (`app/src/androidTest`: the HTML render WebView and the limit card drag) need a running emulator: `./gradlew :app:connectedDebugAndroidTest`.
 
 Diff parser and review-order tests live in `:core:model:test`, PR and diff session tests in `:core:session:test`, and diff, Changes and PR-panel screenshots in `*DiffScreenshotsKt`, `*ChangesScreenshotsKt`, `*PullRequestScreenshotsKt`.
 
