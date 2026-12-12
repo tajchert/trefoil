@@ -26,6 +26,8 @@ private const val FRESH_THREAD_WAIT_MS = 3_000L
 /** After a route verifies, how long better-ranked routes still in flight may take to answer before it is chosen. */
 internal const val ROUTE_HEAD_START_MS = 500L
 private const val LINK_STATE_TIMEOUT_MS = 5_000L
+/** Shortest gap between two bounded-window refetches of the selected thread while its events stream in. */
+internal const val THREAD_REFRESH_INTERVAL_MS = 400L
 /** T3 `UNANSWERED_REQUEST_CHECK_EVERY`: a request no frame has followed for this long checks the socket ([probeStalledSocket]). */
 internal const val UNANSWERED_REQUEST_MS = 1_000L
 /** T3 `SILENT_SOCKET_CHECK_AFTER`: a socket probe still unanswered this long asks the host over HTTP. */
@@ -118,6 +120,8 @@ class T3Client(
     private val clientActivityIntervalMillis: Long = CLIENT_ACTIVITY_INTERVAL_MS,
     /** Budget of one `server.refreshProviders` workspace snapshot read for the composer command menu. */
     private val providerCatalogTimeoutMillis: Long = COMMAND_CATALOG_TIMEOUT_MS,
+    /** Shortest gap between the starts of two refetches of the selected thread's window during an event burst. */
+    private val threadRefreshIntervalMillis: Long = THREAD_REFRESH_INTERVAL_MS,
 ) : TrefoilClient {
     private val clientActivityId = clientActivityId?.takeIf(::clientActivityIdValid)
     private val authorizer = tokens.authorizer
@@ -1637,7 +1641,13 @@ class T3Client(
         var synchronizedSeen = false
         refreshSignals = signals
         refreshJob = scope.launch {
+            var lastFetchAt = Long.MIN_VALUE / 2
             for (signal in signals) {
+                // A burst of events refetches at most once per interval; events during the wait conflate into this fetch,
+                // and any event after the revision is read below signals again, so the final state is always fetched.
+                val wait = lastFetchAt + threadRefreshIntervalMillis - System.nanoTime() / 1_000_000
+                if (wait > 0) { delay(wait); signals.tryReceive() }
+                lastFetchAt = System.nanoTime() / 1_000_000
                 val startedRevision = synchronized(lifecycleLock) { revision }
                 try {
                     val window = boundedWindow(threadId, epoch)

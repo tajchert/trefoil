@@ -16,9 +16,9 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Server history paging of the selected thread: `/bounded` refetches, `/history` pages and their failure rules. */
 class ThreadHistorySessionTest {
-    private class Fixture(val snapshotCursor: String = "c-1") : AutoCloseable {
+    private class Fixture(val snapshotCursor: String = "c-1", refreshMillis: Long = THREAD_REFRESH_INTERVAL_MS) : AutoCloseable {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val client = T3Client(scope, maxFrameChars = 16_384)
+        val client = T3Client(scope, maxFrameChars = 16_384, threadRefreshIntervalMillis = refreshMillis)
         val server = MockWebServer()
         val historyRequests = CopyOnWriteArrayList<RecordedRequest>()
         val boundedRequests = AtomicInteger()
@@ -318,6 +318,25 @@ class ThreadHistorySessionTest {
             val state = f.client.state.value
             assertEquals((0..4).map { "message-$it" }, ids(state))
             assertEquals(key, state.threadHistory.cursorKey)
+        }
+    }
+
+    @Test fun eventBurstRefetchesAtMostOncePerIntervalAndAlwaysFetchesTheEnd() = runBlocking<Unit> {
+        Fixture(refreshMillis = 2_000).use { f ->
+            f.open()
+            f.pushEvent()
+            withTimeout(5000) { while (f.boundedRequests.get() == 0) delay(20) }
+            withTimeout(5000) { f.client.state.first { it.canWrite } }
+            // A burst right after a refetch waits out the interval, then fetches once for all of it.
+            repeat(5) { f.pushEvent() }
+            withTimeout(5000) { f.client.state.first { !it.canWrite } }
+            delay(300)
+            assertEquals(1, f.boundedRequests.get())
+            assertFalse(f.client.state.value.canWrite)
+            withTimeout(5000) { f.client.state.first { it.canWrite } }
+            delay(2_200)
+            assertEquals(2, f.boundedRequests.get())
+            assertTrue(f.client.state.value.canWrite)
         }
     }
 
