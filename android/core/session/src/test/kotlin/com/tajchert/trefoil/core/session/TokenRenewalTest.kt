@@ -308,6 +308,11 @@ class TokenRenewalTest {
             // Session expired or revoked: T3 answers invalid credential.
             server.enqueue(json("""{"_tag":"EnvironmentAuthInvalidError","code":"auth_invalid","reason":"invalid_credential"}""").setResponseCode(401))
             try { tokens.fresh(expired, server.url("/")); fail("Refused renewal") } catch (_: TokenRenewalRejected) { }
+            for ((reason, text) in listOf("session_expired" to "Session expired", "session_revoked" to "This device was revoked", "future_reason" to "sign-in expired or was revoked")) {
+                server.enqueue(json("""{"_tag":"EnvironmentAuthInvalidError","code":"auth_invalid","reason":"invalid_credential","credentialFailureReason":"$reason"}""").setResponseCode(401))
+                val rejected = try { tokens.fresh(expired, server.url("/")); fail("Refused renewal"); null } catch (error: TokenRenewalRejected) { error }
+                assertTrue(rejected!!.message!!.contains(text))
+            }
             server.enqueue(MockResponse().setResponseCode(503))
             try { tokens.fresh(expired, server.url("/")); fail("Server error") } catch (_: TokenRenewalUnavailable) { }
             // Host unreachable (nothing listens on the port).

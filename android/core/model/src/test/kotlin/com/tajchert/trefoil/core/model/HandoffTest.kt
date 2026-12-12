@@ -70,6 +70,7 @@ class HandoffTest {
         assertEquals(HandoffRequestDisplay.PendingElsewhere("Waiting in the original thread"), request.copy(inherited = true).display())
         assertEquals(HandoffRequestDisplay.Answered(true, "Accepted"), request.copy(status = HandoffRequestStatus.Accepted).display())
         assertEquals(HandoffRequestDisplay.Answered(true, "Accepted for Mac mini"), request.copy(status = HandoffRequestStatus.Accepted, acceptedLabel = "Mac mini").display())
+        assertEquals(HandoffRequestDisplay.Answered(false, "Move failed: Target offline"), request.copy(status = HandoffRequestStatus.Accepted, acceptedLabel = "Mac mini", acceptedHandoffId = "h", failure = "Target offline").display())
         assertEquals(HandoffRequestDisplay.Answered(false, "Declined"), request.copy(status = HandoffRequestStatus.Declined).display())
         assertEquals(HandoffRequestDisplay.Answered(false, "Closed"), request.copy(status = HandoffRequestStatus.Cancelled).display())
     }

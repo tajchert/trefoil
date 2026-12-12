@@ -86,6 +86,10 @@ data class HandoffRequest(
     val projectId: String? = null,
     val acceptedEnvironmentId: String? = null,
     val acceptedLabel: String? = null,
+    /** The move that accepting started; with [failure], so a failed move reaches this card. */
+    val acceptedHandoffId: String? = null,
+    /** Why the accepted move failed. [status] stays Accepted, the user's answer. */
+    val failure: String? = null,
     val inherited: Boolean = false,
 )
 
@@ -99,7 +103,7 @@ sealed interface HandoffRequestDisplay {
 
 fun HandoffRequest.display(): HandoffRequestDisplay = when (status) {
     HandoffRequestStatus.Pending -> if (inherited) HandoffRequestDisplay.PendingElsewhere("Waiting in the original thread") else HandoffRequestDisplay.Pending
-    HandoffRequestStatus.Accepted -> HandoffRequestDisplay.Answered(true, acceptedLabel?.let { "Accepted for $it" } ?: "Accepted")
+    HandoffRequestStatus.Accepted -> if (failure != null) HandoffRequestDisplay.Answered(false, "Move failed: $failure") else HandoffRequestDisplay.Answered(true, acceptedLabel?.let { "Accepted for $it" } ?: "Accepted")
     HandoffRequestStatus.Declined -> HandoffRequestDisplay.Answered(false, "Declined")
     HandoffRequestStatus.Cancelled -> HandoffRequestDisplay.Answered(false, "Closed")
 }
