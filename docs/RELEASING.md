@@ -1,5 +1,17 @@
 # Android releases
 
+Release `0.34.0` (`versionCode = 55`) catches up with T3 Code nightly `v0.1.16-nightly.20261212` and speeds up
+connecting and syncing. The socket asks for split frames (`frameParts`), so the stall check no longer drops a
+connection that is still receiving a large shell or thread snapshot, and it batches stream Acks when the server
+advertises `wsAckWindow`. The open thread applies live events and text deltas locally instead of re-reading its
+window on every event (a throttled re-read remains the fallback). Servers advertising `shellOlderSettled` send a slim
+shell: older settled threads load with **Load older threads**, and omitted threads open through their family. The
+composer and New thread prompt can attach photos (picker or camera) and files on servers that advertise
+`attachmentUploads`. Queued messages can be moved up and down, and **Only when a thread needs me** skips finished-turn
+alerts. Moves that fail after acceptance show the failure, and expired or revoked sessions say so. Check connecting
+over a relay, attaching a camera photo, loading older threads and reordering the queue against a real environment
+on a device; none were exercised on a device against a live T3 server.
+
 Release `0.33.1` (`versionCode = 54`) brings the `/` command and `$` skill menu to the New thread prompt. Commands and
 skills come from the project and model picked in the sheet and reload when either changes; `/side` and `/btw` are not
 offered there, and `/model` opens the sheet's model selector. The conversation composer and the sheet now share one

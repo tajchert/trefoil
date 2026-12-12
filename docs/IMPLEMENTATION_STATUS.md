@@ -239,22 +239,22 @@ The thread list asks the server for compact shell rows (`compactShell`, `compact
 
 The composer opens a command menu on `/` and a skills menu on `$` (or another currency sign), matching T3 Code mobile: `/model`, `/side` and `/btw` (only where side chats can start), provider slash commands at the message start, and user-invocable skills anywhere, ranked like upstream. No trigger inside code, inside paths such as `/usr/bin`, or on money amounts. Selection inserts plain text. Per-cwd lists are fetched on demand with `server.refreshProviders` (5-minute TTL, 10 s retry cooldown up to 3 attempts, reset on reconnect or catalog digest change). Wire details in [SPEC](../protocol/SPEC.md). Covered by JVM, Robolectric and screenshot tests; not yet exercised on a device against a live T3 server. The New thread prompt offers the same menu (0.33.1), using the selected project and model, without side-chat rows.
 
-## Live thread deltas (unreleased)
+## Live thread deltas (0.34.0)
 
 The selected thread subscribes with `acceptTextDeltas` (T3 #48441) and applies its stream locally, as T3's client-runtime does: `text-delta` items extend the streaming message, turn item or plan, and known `event` items update the projection (records, runs, attempts, turn items and their visibility, partial-timeline rules). Nothing is re-downloaded while they apply. Items are ordered by stream sequence. An item that cannot be applied exactly (unknown event type, thread deletion, a delta whose offset does not match, a missing payload) falls back to the 400 ms throttled bounded refetch. Items that arrive during that read are replayed onto the window by its `snapshotSequence`, and writes stay disabled until it is current. Servers that send no sequence, or no deltas, keep the refetch-per-event behaviour. `acceptDedupedBodies`, `acceptCompactIds`, `acceptCompactTurnItems` and `acceptPrunedOffWindowMessages` are not requested. Covered by JVM tests (`ThreadEventApplyTest`, `ThreadHistorySessionTest`); not yet exercised against a live T3 server.
 
-## Slim shell (unreleased)
+## Slim shell (0.34.0)
 
 Servers advertising `shellThreadFamilies` and `shellOlderSettled` get a slim `subscribeShell` (`omitIdleSubagents`, `omitOlderSettled`). The Settled shelf counts older threads left on the server and pages them with "Load older threads" (`getOlderSettledThreads`, 25 per page, Retry after a failure); selecting an omitted thread reads its family (`getThreadFamily`) first. On-demand rows stay in memory only, and slim resume cursors are not cached on disk. Other servers keep the complete shell. Logic: `core/session/ShellOlderSettled.kt`, `core/model/OlderSettled.kt`; see protocol/SPEC.md "Current limits".
 
-## Send photos and files (unreleased)
+## Send photos and files (0.34.0)
 
 On servers that advertise `attachmentUploads`, the composer and the New thread prompt get a paperclip menu: Photos (system Photo Picker), Take photo (camera app through a cache `FileProvider` file, no CAMERA permission) and File (Storage Access Framework, only when the server takes files). Photos are resized to a 2000 px longest edge by default ("Resize photos" in the same menu), and HEIC-style photos are converted to JPEG. Each attachment uploads once through `attachments.createUploadUrl` and a credential-free signed POST, shows progress or its error with Retry and Remove, and holds Send until it is ready. Messages and thread launches reference the uploads by id. A failed upload or send keeps the draft and its attachments, nothing is retried after a disconnect, and servers without the capability are unchanged. Attachments are kept in memory, so they do not survive process death. A message still needs text, and files are capped at 50 MB (no direct-route uploads). Wire details in [FILES](../protocol/FILES.md#uploads). Covered by JVM and screenshot tests; not yet exercised on a device against a live T3 server.
 
-## Queue reorder (unreleased)
+## Queue reorder (0.34.0)
 
 Queued messages above the composer have move up and move down buttons, shown when two or more are queued. A move sends `queued-run.reorder {runId, beforeRunId}` as T3 does (`queuedRunMoves`: up inserts before the previous row, down before the row after the next one, or last with `beforeRunId: null`). Both runs must still be in the shown queue, wake deliveries never are, and a run cannot move before itself. The buttons follow the other queue buttons: off while disconnected, stale or while a queue command is in flight, and a move is never replayed.
 
-## Notifications: only when a thread needs me (unreleased)
+## Notifications: only when a thread needs me (0.34.0)
 
 The overflow menu has **Only when a thread needs me** under Notify about agent activity, shown while notifications are on and mirroring T3 mobile (#53147, `notificationsOnlyWhenNeeded`). It is off by default, so alerts behave as before. When it is on, finished-turn alerts are consumed without posting (read when they would post, so a completion held before the switch turned on stays quiet and nothing fires late), while approval, input and failure alerts still post. Trefoil has no relay registration, so there is no `notifyOnCompletion` payload to send. The preference is device-local in `trefoil.ui` preferences.
