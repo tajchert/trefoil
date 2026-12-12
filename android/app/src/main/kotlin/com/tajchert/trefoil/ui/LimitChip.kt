@@ -8,6 +8,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -52,34 +53,73 @@ internal fun tightestLimitPercent(providers: List<ProviderInstance>): Int? =
 internal fun limitChipDescription(percent: Int?): String =
     if (percent == null) "Limits and usage" else "Limits and usage, lowest limit $percent% left"
 
+/** The header indicator draws at most this many rings; more would not stay apart at 24dp. */
+internal const val MaxLimitRings = 4
+
+/** The rings on screen: the first [MaxLimitRings] arcs in the user's order. */
+internal fun shownLimitArcs(arcs: List<LimitArc>): List<LimitArc> = arcs.take(MaxLimitRings)
+
+/** The arc whose number the chip shows: the least left; equal shares go to the outer ring. */
+internal fun tightestLimitArc(arcs: List<LimitArc>): LimitArc? = shownLimitArcs(arcs).minByOrNull { it.remainingPercent }
+
+/** "Claude 10% left, too fast; Codex 40% left, on pace"; null without arcs. */
+internal fun limitArcsSummary(arcs: List<LimitArc>): String? = shownLimitArcs(arcs).takeIf { it.isNotEmpty() }?.joinToString("; ") { arc ->
+    if (arc.pace == LimitPace.Reached) "${arc.label} ${limitPaceLabel(arc.pace)}"
+    else "${arc.label} ${arc.remainingPercent}% left, ${limitPaceLabel(arc.pace)}"
+}
+
+internal fun limitArcsDescription(arcs: List<LimitArc>): String = limitArcsSummary(arcs)?.let { "Limits and usage, $it" } ?: "Limits and usage"
+
+internal fun limitArcsTooltip(arcs: List<LimitArc>): String = limitArcsSummary(arcs)?.let { "Limits & usage · $it" } ?: "Limits & usage"
+
+/** Arcs for the header chip. The pace is taken when the provider list or the order changes, which is when limits refresh. */
+@Composable
+internal fun rememberLimitArcs(providers: List<ProviderInstance>, order: List<String>): List<LimitArc> =
+    remember(providers, order) { limitArcs(providers, order, System.currentTimeMillis()) }
+
 /**
- * Thread-list header entry to Limits & usage: ring gauge plus the tightest "NN% left", or the gauge icon alone
- * without limit data or when [showNumber] is false (narrow headers). The touch target is at least 48dp.
+ * Thread-list header entry to Limits & usage: one concentric ring per provider (first is outermost) showing the share
+ * left in its pace color, plus the lowest "NN%" when [showNumber] is true. Without limit data it is the gauge icon alone.
+ * The touch target is at least 48dp.
  */
 @Composable
-internal fun LimitChip(percent: Int?, showNumber: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun LimitChip(arcs: List<LimitArc>, showNumber: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val c = Tf.colors
-    Box(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics(mergeDescendants = true) { contentDescription = limitChipDescription(percent) }
+    val shown = shownLimitArcs(arcs)
+    Box(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics(mergeDescendants = true) { contentDescription = limitArcsDescription(arcs) }
         .focusRing().handPointer().clickable(role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
-        Row(Modifier.height(32.dp).background(c.s2, RoundedCornerShape(16.dp)).padding(horizontal = 9.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (percent == null) Icon(TfIcons.Gauge, null, Modifier.size(18.dp), tint = c.muted)
+        Row(Modifier.height(32.dp).background(c.s2, RoundedCornerShape(16.dp)).padding(horizontal = if (shown.isEmpty()) 9.dp else 5.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (shown.isEmpty()) Icon(TfIcons.Gauge, null, Modifier.size(18.dp), tint = c.muted)
             else {
-                val color = limitSeverity(percent).color(c)
-                LimitRing(percent, color, c.line)
-                if (showNumber) Text("$percent%", style = TrefoilType.meta, color = color, maxLines = 1)
+                LimitRings(shown.map { it.remainingPercent to it.pace.color(c) })
+                val tightest = tightestLimitArc(shown)
+                if (showNumber && tightest != null) Text("${tightest.remainingPercent}%", Modifier.padding(end = 4.dp), style = TrefoilType.meta, color = tightest.pace.color(c), maxLines = 1)
             }
         }
     }
 }
 
+/** Stroke and gap (dp) per ring count, so one ring is not hair-thin and four still fit with a hole in the middle. */
+private fun ringStroke(count: Int) = when (count) { 1 -> 3.5f; 2 -> 3f; 3 -> 2.5f; else -> 2f }
+private fun ringGap(count: Int) = if (count <= 2) 1.5f else 1f
+private fun ringsSize(count: Int) = when (count) { 1 -> 20; 2 -> 22; else -> 24 }
+
 @Composable
-private fun LimitRing(percent: Int, color: Color, track: Color) {
-    Canvas(Modifier.size(16.dp)) {
-        val stroke = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
-        val inset = stroke.width / 2
-        val arc = Size(size.width - stroke.width, size.height - stroke.width)
-        drawArc(track, 0f, 360f, false, Offset(inset, inset), arc, style = stroke)
-        if (percent > 0) drawArc(color, -90f, 360f * percent.coerceIn(0, 100) / 100f, false, Offset(inset, inset), arc, style = stroke)
+private fun LimitRings(rings: List<Pair<Int, Color>>) {
+    val count = rings.size
+    Canvas(Modifier.size(ringsSize(count).dp)) {
+        val width = ringStroke(count).dp.toPx()
+        val step = width + ringGap(count).dp.toPx()
+        val stroke = Stroke(width = width, cap = StrokeCap.Round)
+        rings.forEachIndexed { index, (percent, color) ->
+            val inset = width / 2 + index * step
+            val topLeft = Offset(inset, inset)
+            val arc = Size(size.width - inset * 2, size.height - inset * 2)
+            // An empty ring has only its track to carry the color, so that track is stronger.
+            drawArc(color.copy(alpha = if (percent <= 0) 0.5f else 0.24f), 0f, 360f, false, topLeft, arc, style = stroke)
+            // A reached limit keeps a dot at 12 o'clock, so the ring still reads as a ring that ran out.
+            drawArc(color, -90f, (360f * percent.coerceIn(0, 100) / 100f).coerceAtLeast(0.1f), false, topLeft, arc, style = stroke)
+        }
     }
 }

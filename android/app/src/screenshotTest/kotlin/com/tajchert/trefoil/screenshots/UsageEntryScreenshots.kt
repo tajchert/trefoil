@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -22,6 +23,9 @@ import com.tajchert.trefoil.core.model.ConnectionStatus
 import com.tajchert.trefoil.core.model.ProviderInstance
 import com.tajchert.trefoil.core.model.ProviderUsageLimits
 import com.tajchert.trefoil.core.model.UsageLimitWindow
+import com.tajchert.trefoil.ui.LimitArc
+import com.tajchert.trefoil.ui.LimitChip
+import com.tajchert.trefoil.ui.LimitPace
 import com.tajchert.trefoil.ui.MachineMenuItems
 import com.tajchert.trefoil.ui.MachinesScreen
 import com.tajchert.trefoil.ui.ShellMenuItems
@@ -95,3 +99,44 @@ private fun HeaderList(state: ClientState, dark: Boolean = false) = PinnedTheme(
 
 @PreviewTest @Preview(showBackground = true, widthDp = 320, heightDp = 400)
 @Composable fun UsageEntry_ThreadListHeaderNarrow_Light() = HeaderList(usageState())
+
+// The chip alone, with fixed arcs: pace colors do not depend on the render time.
+private fun arc(label: String, used: Double, pace: LimitPace) = LimitArc(label, "codex", label, UsageLimitWindow(label, "weekly", "Weekly", used), pace)
+
+private val oneArc = listOf(arc("Claude", 38.0, LimitPace.OnPace))
+private val twoArcs = listOf(arc("Claude", 38.0, LimitPace.OnPace), arc("Codex", 80.0, LimitPace.TooFast))
+private val threeArcs = listOf(arc("Claude", 38.0, LimitPace.OnPace), arc("Codex", 80.0, LimitPace.TooFast), arc("Grok", 100.0, LimitPace.Reached))
+private val fourArcs = listOf(arc("Claude", 12.0, LimitPace.OnPace), arc("Codex", 55.0, LimitPace.TooFast), arc("Grok", 100.0, LimitPace.Reached), arc("Gemini", 91.0, LimitPace.TooFast))
+
+@Composable
+private fun ChipGallery(dark: Boolean) = PinnedTheme(darkTheme = dark) {
+    Column(Modifier.fillMaxSize().background(Tf.colors.bg).padding(8.dp)) {
+        listOf(emptyList(), oneArc, twoArcs, threeArcs, fourArcs).forEach { arcs ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                LimitChip(arcs, showNumber = true, onClick = {})
+                LimitChip(arcs, showNumber = false, onClick = {})
+            }
+        }
+    }
+}
+
+@PreviewTest @Preview(showBackground = true, widthDp = 160, heightDp = 260)
+@Composable fun UsageEntry_LimitChipArcs_Light() = ChipGallery(dark = false)
+
+@PreviewTest @Preview(showBackground = true, widthDp = 160, heightDp = 260, uiMode = android.content.res.Configuration.UI_MODE_NIGHT_YES)
+@Composable fun UsageEntry_LimitChipArcs_Dark() = ChipGallery(dark = true)
+
+private fun threeProviderState(): ClientState = ShellFixtures.connected().copy(providers = listOf(
+    ProviderInstance("claude", "claudeAgent", "Claude", usageLimits = ProviderUsageLimits("", listOf(UsageLimitWindow("weekly", "weekly", "Weekly", 38.0)))),
+    ProviderInstance("codex", "codex", "Codex", usageLimits = ProviderUsageLimits("", listOf(UsageLimitWindow("weekly", "weekly", "Weekly", 80.0)))),
+    ProviderInstance("cursor", "cursor", "Grok Build", usageLimits = ProviderUsageLimits("", listOf(UsageLimitWindow("weekly", "weekly", "Weekly", 100.0)))),
+))
+
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 400)
+@Composable fun UsageEntry_ThreadListHeaderThreeArcs_Light() = HeaderList(threeProviderState())
+
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 400, uiMode = android.content.res.Configuration.UI_MODE_NIGHT_YES)
+@Composable fun UsageEntry_ThreadListHeaderThreeArcs_Dark() = HeaderList(threeProviderState(), dark = true)
+
+@PreviewTest @Preview(showBackground = true, widthDp = 320, heightDp = 400)
+@Composable fun UsageEntry_ThreadListHeaderThreeArcsNarrow_Light() = HeaderList(threeProviderState())

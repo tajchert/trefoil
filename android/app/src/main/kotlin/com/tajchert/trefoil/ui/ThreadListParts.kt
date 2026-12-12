@@ -97,8 +97,8 @@ internal fun ThreadListHeader(
                     if (navigation != null) TfIconButton(TfIcons.Menu, "Open navigation", navigation, iconSize = 22.dp, tint = c.text, tooltip = "Navigation menu")
                     Box(Modifier.weight(1f)) { MachinePill(state, onClick = { shell?.onMachines?.invoke() }, showRoute = listWidth >= RouteIconMinWidth) }
                     shell?.onUsage?.let { openUsage ->
-                        val percent = remember(state.providers) { tightestLimitPercent(state.providers) }
-                        TfTooltip(limitChipTooltip(percent)) { LimitChip(percent, limitNumber && roomyText, openUsage) }
+                        val arcs = rememberLimitArcs(state.providers, shell.limitOrder)
+                        TfTooltip(limitArcsTooltip(arcs)) { LimitChip(arcs, limitNumber && roomyText, openUsage) }
                     }
                     TfIconButton(TfIcons.Search, "Search", onSearch, iconSize = 22.dp, tint = c.text, tooltip = tooltipWithShortcut("Search threads", ShortcutId.SearchThreads))
                     val collapse = chrome.onCollapse
@@ -109,7 +109,7 @@ internal fun ThreadListHeader(
             else -> Row(Modifier.fillMaxWidth().height(minHeight).padding(start = 14.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 Box(Modifier.weight(1f)) { MachinePill(state, onClick = { shell?.onMachines?.invoke() }) }
-                shell?.onUsage?.let { openUsage -> LimitChip(remember(state.providers) { tightestLimitPercent(state.providers) }, limitNumber, openUsage) }
+                shell?.onUsage?.let { openUsage -> LimitChip(rememberLimitArcs(state.providers, shell.limitOrder), limitNumber, openUsage) }
                 TfIconButton(TfIcons.Search, "Search", onSearch, iconSize = 22.dp, tint = c.text, tooltip = tooltipWithShortcut("Search threads", ShortcutId.SearchThreads))
                 if (shell != null) ShellMenuButton(state, shell, c.text)
             }
@@ -121,8 +121,6 @@ internal fun ThreadListHeader(
 internal val LimitNumberMinWidth = 340.dp
 internal val RouteIconMinWidth = 340.dp
 internal val CollapseMinWidth = 360.dp
-
-private fun limitChipTooltip(percent: Int?) = if (percent == null) "Limits & usage" else "Limits & usage · $percent% left"
 
 /** Current machine: status dot + environment name + chevron. Opens Machines. */
 @Composable
