@@ -6,7 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -78,15 +77,15 @@ internal fun rememberLimitArcs(providers: List<ProviderInstance>, order: List<St
 
 /** One ring as drawn: the share left and its pace color. */
 @Immutable
-private data class LimitRing(val percent: Int, val color: Color)
+internal data class LimitRing(val percent: Int, val color: Color)
 
 /**
  * Thread-list header entry to Limits & usage: one concentric ring per provider (first is outermost) showing the share
- * left in its pace color, plus the lowest "NN%" when [showNumber] is true. Without limit data it is the gauge icon alone.
+ * left in its pace color. Without limit data it is the gauge icon alone.
  * The touch target is at least 48dp.
  */
 @Composable
-internal fun LimitChip(arcs: List<LimitArc>, showNumber: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun LimitChip(arcs: List<LimitArc>, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val c = Tf.colors
     val shown = remember(arcs) { shownLimitArcs(arcs) }
     val description = remember(arcs) { limitArcsDescription(arcs) }
@@ -95,11 +94,7 @@ internal fun LimitChip(arcs: List<LimitArc>, showNumber: Boolean, onClick: () ->
         Row(Modifier.height(32.dp).background(c.s2, RoundedCornerShape(16.dp)).padding(horizontal = if (shown.isEmpty()) 9.dp else 5.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             if (shown.isEmpty()) Icon(TfIcons.Gauge, null, Modifier.size(18.dp), tint = c.muted)
-            else {
-                LimitRings(remember(shown, c) { shown.map { LimitRing(it.remainingPercent, it.pace.color(c)) } })
-                val tightest = remember(shown) { tightestLimitArc(shown) }
-                if (showNumber && tightest != null) Text("${tightest.remainingPercent}%", Modifier.padding(end = 4.dp), style = TrefoilType.meta, color = tightest.pace.color(c), maxLines = 1)
-            }
+            else LimitRings(shown)
         }
     }
 }
@@ -119,8 +114,16 @@ internal fun roundCapSweep(sweep: Float, capDegrees: Float): Float? = when {
     else -> null
 }
 
+/** The concentric rings for [arcs] (already limited to [shownLimitArcs]), pace-colored; shared by the header chip and the rail. */
 @Composable
-private fun LimitRings(rings: List<LimitRing>) {
+internal fun LimitRings(arcs: List<LimitArc>) {
+    val c = Tf.colors
+    val rings = remember(arcs, c) { arcs.map { LimitRing(it.remainingPercent, it.pace.color(c)) } }
+    LimitRingsCanvas(rings)
+}
+
+@Composable
+private fun LimitRingsCanvas(rings: List<LimitRing>) {
     val count = rings.size
     Canvas(Modifier.size(ringsSize(count).dp)) {
         val width = ringStroke(count).dp.toPx()

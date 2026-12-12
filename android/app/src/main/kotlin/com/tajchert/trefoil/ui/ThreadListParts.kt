@@ -78,10 +78,7 @@ internal fun ThreadListHeader(
     val c = Tf.colors
     BoxWithConstraints {
         val minHeight = if (compactHeight) 48.dp else 64.dp
-        // The machine name has priority: narrow headers show the limit gauge without its number, and so do large font scales.
         val listWidth = maxWidth
-        val limitNumber = listWidth >= LimitNumberMinWidth
-        val roomyText = LocalDensity.current.fontScale < 1.3f
         when {
             chrome.railPresent -> Row(Modifier.fillMaxWidth().heightIn(min = minHeight).padding(start = 20.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -98,7 +95,7 @@ internal fun ThreadListHeader(
                     Box(Modifier.weight(1f)) { MachinePill(state, onClick = { shell?.onMachines?.invoke() }, showRoute = listWidth >= RouteIconMinWidth) }
                     shell?.onUsage?.let { openUsage ->
                         val arcs = rememberLimitArcs(state.providers, shell.limitOrder)
-                        TfTooltip(limitArcsTooltip(arcs)) { LimitChip(arcs, limitNumber && roomyText, openUsage) }
+                        TfTooltip(limitArcsTooltip(arcs)) { LimitChip(arcs, openUsage) }
                     }
                     TfIconButton(TfIcons.Search, "Search", onSearch, iconSize = 22.dp, tint = c.text, tooltip = tooltipWithShortcut("Search threads", ShortcutId.SearchThreads))
                     val collapse = chrome.onCollapse
@@ -111,7 +108,7 @@ internal fun ThreadListHeader(
                 Box(Modifier.weight(1f)) { MachinePill(state, onClick = { shell?.onMachines?.invoke() }) }
                 shell?.onUsage?.let { openUsage ->
                     val arcs = rememberLimitArcs(state.providers, shell.limitOrder)
-                    TfTooltip(limitArcsTooltip(arcs)) { LimitChip(arcs, limitNumber, openUsage) }
+                    TfTooltip(limitArcsTooltip(arcs)) { LimitChip(arcs, openUsage) }
                 }
                 TfIconButton(TfIcons.Search, "Search", onSearch, iconSize = 22.dp, tint = c.text, tooltip = tooltipWithShortcut("Search threads", ShortcutId.SearchThreads))
                 if (shell != null) ShellMenuButton(state, shell, c.text)
@@ -121,7 +118,6 @@ internal fun ThreadListHeader(
 }
 
 /** List widths (dp) at which header details appear; shared with tests. */
-internal val LimitNumberMinWidth = 340.dp
 internal val RouteIconMinWidth = 340.dp
 internal val CollapseMinWidth = 360.dp
 

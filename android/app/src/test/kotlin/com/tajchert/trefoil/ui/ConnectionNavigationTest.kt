@@ -40,16 +40,9 @@ class ConnectionNavigationTest {
         var opened = 0
         setApp(limited) { opened++ }
         compose.onNode(hasContentDescription("38% left", substring = true) and hasClickAction()).assertExists()
-        compose.onNodeWithText("38%").assertExists()
         limitChip().performClick()
         compose.onNodeWithText("Limits & usage").assertExists()
         compose.runOnIdle { assertEquals(1, opened) }
-    }
-
-    @Test @Config(sdk = [35], qualifiers = "w320dp-h800dp") fun limitChipDropsItsNumberOnNarrowHeaders() {
-        setApp(limited) {}
-        compose.onNode(hasContentDescription("38% left", substring = true) and hasClickAction()).assertExists()
-        compose.onNodeWithText("38%").assertDoesNotExist()
     }
 
     @Test fun limitChipWithoutDataIsIconOnly() {

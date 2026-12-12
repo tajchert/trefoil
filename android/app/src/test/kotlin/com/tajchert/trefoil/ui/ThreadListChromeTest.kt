@@ -46,7 +46,6 @@ class ThreadListChromeTest {
         }
     }
 
-    private fun percentText() = compose.onAllNodesWithText("%", substring = true, useUnmergedTree = true)
 
     @Test fun defaultChromeIsThePhoneHeader() {
         show(380, ThreadListChrome())
@@ -89,16 +88,6 @@ class ThreadListChromeTest {
         compose.onNodeWithContentDescription("More").assertDoesNotExist()
         compose.onNodeWithContentDescription("Hide thread list").assertDoesNotExist()
         compose.onNodeWithContentDescription("New thread").assertExists()
-    }
-
-    @Test fun limitNumberAppearsFrom340dp() {
-        show(339, ThreadListChrome(onOpenNavigation = {}))
-        assertEquals(0, percentText().fetchSemanticsNodes().size)
-    }
-
-    @Test fun limitNumberShownAt340dp() {
-        show(340, ThreadListChrome(onOpenNavigation = {}))
-        assertEquals(1, percentText().fetchSemanticsNodes().size)
     }
 
     @Test fun collapseAppearsFrom360dpOnly() {

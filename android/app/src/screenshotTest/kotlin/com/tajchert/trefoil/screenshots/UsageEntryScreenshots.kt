@@ -113,8 +113,7 @@ private fun ChipGallery(dark: Boolean) = PinnedTheme(darkTheme = dark) {
     Column(Modifier.fillMaxSize().background(Tf.colors.bg).padding(8.dp)) {
         listOf(emptyList(), oneArc, twoArcs, threeArcs, fourArcs).forEach { arcs ->
             Row(verticalAlignment = Alignment.CenterVertically) {
-                LimitChip(arcs, showNumber = true, onClick = {})
-                LimitChip(arcs, showNumber = false, onClick = {})
+                LimitChip(arcs, onClick = {})
             }
         }
     }

@@ -55,7 +55,10 @@ import com.tajchert.trefoil.ui.backDescription
 import com.tajchert.trefoil.ui.color
 import com.tajchert.trefoil.ui.LimitArc
 import com.tajchert.trefoil.ui.limitArcsDescription
+import com.tajchert.trefoil.ui.LimitRings
 import com.tajchert.trefoil.ui.rememberLimitArcs
+import com.tajchert.trefoil.ui.shownLimitArcs
+import com.tajchert.trefoil.ui.tightestLimitArc
 import com.tajchert.trefoil.ui.machineStatus
 import com.tajchert.trefoil.ui.adaptive.handPointer
 import com.tajchert.trefoil.ui.adaptive.focusRing
@@ -131,7 +134,7 @@ internal fun ShellNavigationRail(model: ShellNavModel, modifier: Modifier = Modi
                 if (entries.usage) {
                     val arcs = rememberLimitArcs(model.state.providers, model.actions.limitOrder)
                     NavigationRailItem(model.selected(ShellDestination.Usage), { model.actions.onUsage?.invoke() }, colors = colors,
-                        icon = { UsageIcon(arcs.minByOrNull { it.remainingPercent }, model.selected(ShellDestination.Usage)) }, label = { RailLabel("Usage") },
+                        icon = { UsageIcon(arcs) }, label = { RailLabel("Usage") },
                         modifier = Modifier.semantics { stateDescription = limitArcsDescription(arcs) })
                 }
             }
@@ -181,30 +184,11 @@ private fun NewThreadRailButton(enabled: Boolean, onClick: () -> Unit, modifier:
     }
 }
 
-/** Usage pill content: gauge icon without limit data, otherwise the tightest limit as a ring in its pace colour plus "NN%" (ring only at large font scales). */
+/** Usage pill content: gauge icon without limit data, otherwise the same concentric provider rings as the thread-list chip (no text, so it fits at any font scale). */
 @Composable
-private fun UsageIcon(arc: LimitArc?, selected: Boolean) {
-    val c = Tf.colors
-    if (arc == null) { Icon(TfIcons.Gauge, null, Modifier.size(22.dp)); return }
-    val percent = arc.remainingPercent
-    val color = arc.pace.color(c)
-    val large = LocalDensity.current.fontScale >= 1.3f
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-        UsageRing(percent, color, c.line, if (large) 22.dp else 16.dp)
-        if (!large) Text("$percent%", fontFamily = InterFamily, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, lineHeight = 14.sp,
-            color = if (selected) c.text else color, maxLines = 1)
-    }
-}
-
-@Composable
-private fun UsageRing(percent: Int, color: Color, track: Color, size: Dp) {
-    Canvas(Modifier.size(size)) {
-        val stroke = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
-        val inset = stroke.width / 2
-        val arc = Size(this.size.width - stroke.width, this.size.height - stroke.width)
-        drawArc(track, 0f, 360f, false, Offset(inset, inset), arc, style = stroke)
-        if (percent > 0) drawArc(color, -90f, 360f * percent.coerceIn(0, 100) / 100f, false, Offset(inset, inset), arc, style = stroke)
-    }
+private fun UsageIcon(arcs: List<LimitArc>) {
+    val shown = remember(arcs) { shownLimitArcs(arcs) }
+    if (shown.isEmpty()) Icon(TfIcons.Gauge, null, Modifier.size(22.dp)) else LimitRings(shown)
 }
 
 /** Current machine (avatar with status, full name on up to two lines); opens the 280dp machine menu. */
@@ -311,7 +295,7 @@ internal fun ShellDrawerSheet(model: ShellNavModel, drawerState: DrawerState, cl
             if (entries.usage) {
                 val arcs = rememberLimitArcs(model.state.providers, model.actions.limitOrder)
                 DrawerItem("Usage", TfIcons.Gauge, model.selected(ShellDestination.Usage), true, colors, go(model.actions.onUsage),
-                    badge = arcs.minByOrNull { it.remainingPercent }?.let { arc -> { Text("${arc.remainingPercent}%", style = TrefoilType.meta, color = arc.pace.color(c)) } }, state = limitArcsDescription(arcs))
+                    badge = tightestLimitArc(arcs)?.let { arc -> { Text("${arc.remainingPercent}%", style = TrefoilType.meta, color = arc.pace.color(c)) } }, state = limitArcsDescription(arcs))
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = c.line)
             Text("Machines", style = TrefoilType.meta, color = c.muted, modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp).semantics { heading() })
