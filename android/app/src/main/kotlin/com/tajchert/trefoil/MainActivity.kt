@@ -347,6 +347,7 @@ class MainActivity : ComponentActivity() {
                 onStop = model::stopThread,
                 onCancelQueued = model::cancelQueued,
                 onSteerQueued = model::steerQueued,
+                onReorderQueued = model::reorderQueued,
                 onResumeQueue = model::resumeQueue,
                 onStopSubagent = model::stopSubagent,
                 onOpenInspector = model::openInspector,

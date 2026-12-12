@@ -3231,6 +3231,15 @@ class T3Client(
             }
         }
     }
+    /** T3 `reorderQueuedRun`: both runs must still be in the shown queue (wake deliveries never are), and not the same run. */
+    override suspend fun reorderQueuedMessage(runId: String, beforeRunId: String?) {
+        dispatchSelected("queue change") {
+            val moving = queuedRun(runId)
+            val before = beforeRunId?.let { queuedRun(it) }
+            check(before?.runId != moving.runId) { "A message cannot move before itself" }
+            command("queued-run.reorder", buildJsonObject { put("runId", moving.runId); put("beforeRunId", before?.runId?.let(::JsonPrimitive) ?: JsonNull) })
+        }
+    }
     override suspend fun resumeQueue() {
         dispatchSelected("queue change") { check(state.value.queueHeld) { "The queue is not paused" }; command("queue.resume", JsonObject(emptyMap())) }
     }

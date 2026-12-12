@@ -556,6 +556,11 @@ interface TrefoilClient {
     suspend fun cancelQueuedMessage(runId: String) { error("Queue changes are unavailable") }
     /** Sends a queued message now: `queued-message.promote-to-steer` into the active run, or `queued-run.start` when idle. */
     suspend fun steerQueuedMessage(runId: String) { error("Queue changes are unavailable") }
+    /**
+     * `queued-run.reorder {runId, beforeRunId}`: moves one of [ClientState.queuedMessages] before [beforeRunId] (another
+     * queued run), or last when null. Refused while disconnected or not writable; never replayed.
+     */
+    suspend fun reorderQueuedMessage(runId: String, beforeRunId: String?) { error("Queue changes are unavailable") }
     /** `queue.resume`: restarts a held queue. */
     suspend fun resumeQueue() { error("Queue changes are unavailable") }
     /**

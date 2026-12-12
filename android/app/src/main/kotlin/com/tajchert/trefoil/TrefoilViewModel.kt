@@ -1021,6 +1021,7 @@ class TrefoilViewModel internal constructor(
     }
     fun cancelQueued(runId: String) = queueOperation("Could not remove the queued message. Check the queue before trying again.") { client.cancelQueuedMessage(runId) }
     fun steerQueued(runId: String) = queueOperation("Could not send the queued message now. Check the queue before trying again.") { client.steerQueuedMessage(runId) }
+    fun reorderQueued(runId: String, beforeRunId: String?) = queueOperation("Could not move the queued message. Check the queue before trying again.") { client.reorderQueuedMessage(runId, beforeRunId) }
     fun resumeQueue() = queueOperation("Could not resume the queue. Check the thread status before trying again.") { client.resumeQueue() }
     fun loadActivity(id: String) = action("Could not load activity output. Reconnect and try again.") { client.loadActivity(id) }
     // A read, never queued or replayed; failures show in the history row from `ClientState.threadHistory`.

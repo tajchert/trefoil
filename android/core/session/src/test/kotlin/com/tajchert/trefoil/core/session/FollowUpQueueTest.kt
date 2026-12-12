@@ -206,6 +206,32 @@ class FollowUpQueueTest {
     assertTrue(sent().isEmpty())
   }
 
+  private fun threeQueued() = busy().replace("""{"id":"q-1","status":"queued","ordinal":2,"userMessageId":"m-q","freshContext":false}]""",
+    """{"id":"q-1","status":"queued","ordinal":2,"userMessageId":"m-q"},{"id":"q-2","status":"queued","ordinal":3,"userMessageId":"m-q"},{"id":"q-3","status":"queued","ordinal":4,"userMessageId":"m-q"}]""")
+
+  @Test fun reorderSendsQueuedRunReorderWithTheDestinationsSuccessor() = connected(threeQueued()) {
+    assertEquals(listOf("q-1", "q-2", "q-3"), client.state.value.queuedMessages.map { it.runId })
+    client.reorderQueuedMessage("q-3", "q-1")
+    client.reorderQueuedMessage("q-1", null)
+    val (up, last) = sent()
+    assertEquals("queued-run.reorder", up.string("type")); assertEquals("q-3", up.string("runId")); assertEquals("q-1", up.string("beforeRunId"))
+    assertEquals(setOf("type", "commandId", "threadId", "runId", "beforeRunId"), up.keys)
+    assertEquals(JsonNull, last["beforeRunId"]); assertEquals("q-1", last.string("runId"))
+  }
+
+  @Test fun reorderRefusesUnknownRunsAndSelfMovesWithoutSending() = connected(threeQueued()) {
+    assertTrue(runCatching { client.reorderQueuedMessage("missing", null) }.isFailure)
+    assertTrue(runCatching { client.reorderQueuedMessage("q-1", "missing") }.isFailure)
+    assertTrue(runCatching { client.reorderQueuedMessage("q-1", "q-1") }.isFailure)
+    assertTrue(sent().isEmpty())
+  }
+
+  @Test fun reorderIsRefusedAfterDisconnect() = connected(threeQueued()) {
+    client.disconnect()
+    assertTrue(runCatching { client.reorderQueuedMessage("q-2", null) }.isFailure)
+    assertTrue(sent().isEmpty())
+  }
+
   @Test fun promoteIsRefusedWhenTheTurnCannotSteer() = connected(busy(steering = false)) {
     assertTrue(runCatching { client.steerQueuedMessage("q-1") }.isFailure)
     assertTrue(sent().isEmpty())

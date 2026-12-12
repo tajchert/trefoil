@@ -85,6 +85,7 @@ object TfIcons {
     /** Sliders: the design's settings/filters affordance. */
     val Settings by lazy { strokeIcon("settings", "M4 7h10M18 7h2M4 17h4M12 17h8", circle(16f, 7f, 2f), circle(10f, 17f, 2f)) }
     val ChevronDown by lazy { strokeIcon("chevronDown", "M6 9l6 6 6-6") }
+    val ChevronUp by lazy { strokeIcon("chevronUp", "M6 15l6-6 6 6") }
     val ChevronRight by lazy { strokeIcon("chevronRight", "M9 6l6 6-6 6") }
     val Branch by lazy { strokeIcon("branch", circle(6f, 6f, 2.2f), circle(6f, 18f, 2.2f), circle(18f, 8f, 2.2f), "M6 8.2v7.6M18 10.2c0 4-4 4.5-10.4 6.6") }
     val Folder by lazy { strokeIcon("folder", "M3 7.5A1.5 1.5 0 014.5 6H9l2 2.5h8.5A1.5 1.5 0 0121 10v8a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 18z") }

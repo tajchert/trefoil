@@ -630,6 +630,25 @@ class ConversationUiTest {
         compose.runOnIdle { assertEquals(1, resumed); assertEquals(listOf("q2"), steered); assertEquals(listOf("q1"), cancelled) }
     }
 
+    @Test fun queuedStripReordersWithUpAndDownAndDisablesTheEnds() {
+        val moves = mutableListOf<Pair<String, String?>>()
+        val state = runningThread.copy(canSteer = true, queuedMessages = listOf(
+            QueuedMessage("q1", "m1", "First", canSendNow = true), QueuedMessage("q2", "m2", "Second", canSendNow = true), QueuedMessage("q3", "m3", "Third", canSendNow = true)))
+        compose.setContent { MaterialTheme { Conversation(state, {}, {}, { _, _, _ -> }, onReorderQueued = { id, before -> moves += id to before }) } }
+        compose.onAllNodesWithContentDescription("Move queued message up")[0].assertIsNotEnabled()
+        compose.onAllNodesWithContentDescription("Move queued message down")[2].assertIsNotEnabled()
+        compose.onAllNodesWithContentDescription("Move queued message up")[2].performClick()
+        compose.onAllNodesWithContentDescription("Move queued message down")[0].performClick()
+        compose.onAllNodesWithContentDescription("Move queued message down")[1].performClick()
+        compose.runOnIdle { assertEquals(listOf("q3" to "q2", "q1" to "q3", "q2" to null), moves) }
+    }
+
+    @Test fun aSingleQueuedMessageShowsNoMoveControls() {
+        val state = runningThread.copy(canSteer = true, queuedMessages = listOf(QueuedMessage("q1", "m1", "First", canSendNow = true)))
+        compose.setContent { MaterialTheme { Conversation(state, {}, {}, { _, _, _ -> }) } }
+        compose.onNodeWithContentDescription("Move queued message up").assertDoesNotExist()
+    }
+
     @Test fun sendNowFollowsEachRowsEligibilityNotTheRunsSteerability() {
         val state = runningThread.copy(canSteer = true, queuedMessages = listOf(
             QueuedMessage("q1", "m1", "First", canSendNow = false), QueuedMessage("q2", "m2", "Second", canSendNow = true)))
