@@ -1,5 +1,11 @@
 # Android releases
 
+Release `0.35.1` (`versionCode = 57`) fixes the limit indicator in the navigation rail on foldables and tablets,
+which showed "0%" and no rings when a provider outside the first four sat at 0%. The rail now draws the same
+concentric provider rings as the thread-list header, and neither shows a percentage any more (screen readers and
+tooltips still read the shares). The drawer badge uses the same providers as the rings. Check the rail on a foldable
+against a real environment with several providers.
+
 Release `0.35.0` (`versionCode = 56`) replaces the thread-list limit chip with one concentric arc per provider, like
 an activity ring. Each arc shows the share left of that provider's tightest window (a 5h window at 10% beats a weekly
 one at 40%) in a pace color: green on pace, amber when used too fast, red when the limit is reached. The order of the
