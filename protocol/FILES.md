@@ -24,7 +24,7 @@ Assistant prose absolute paths, inline file paths and Markdown file destinations
 produce cards after streaming ends. Commands, fenced/indented code, directories,
 relative paths and ambiguous expressions are omitted. Structured attachment
 metadata is preserved for all message roles. Artifact messages stay outside
-successful-work folds. No upload support is implied.
+successful-work folds. Uploads are described in [Uploads](#uploads).
 
 Android streams to a pending MediaStore Downloads/Trefoil item. Failed/cancelled
 partials are removed; pending local URIs are journaled for crash cleanup. Completed
@@ -37,3 +37,43 @@ Completed files expose read-granted content-URI Open/Share intents. APK Install
 requires Android's per-app unknown-source permission and a separate tap after
 returning from Settings, then the normal package installer confirmation. Completion
 never opens or installs a file automatically. There is no broad storage permission.
+
+## Uploads
+
+Offered only when the server config has `environment.capabilities.attachmentUploads: true`
+(T3 `ServerEnvironmentCapabilities`); otherwise the composer has no attach control and
+messages carry `attachments: []` as before. Files (not just images) also need
+`fileAttachments.maxUploadBytes`; the client caps it at T3's usual 50 MB and never
+claims the larger direct (Tailscale) route, so `fullSizeBytes` is never sent.
+
+1. `attachments.createUploadUrl` over the RPC socket with `{name, mimeType, sizeBytes}`
+   for an image (GIF, JPEG, PNG or WebP, at most 10 MB; `type` omitted) or
+   `{type: "file", name, mimeType, sizeBytes}` for a file. Names are trimmed, stripped of
+   paths and control characters and cut to 255 characters. Limits are checked locally
+   first. The result `{attachmentId, relativeUrl, expiresAt}` must have a `ChatAttachmentId`,
+   an exact `/api/attachments/upload/{token}` path and a future `expiresAt`.
+2. `POST` of the raw bytes to that path on the connection's live route, with
+   `Content-Type`, an exact `Content-Length` and no bearer token, DPoP proof, cookie or
+   redirect: the signed token in the path is the authorization. The shared environment URL
+   and private-LAN HTTP consent policy applies to the base and the resolved target, which
+   must stay on the same origin. A source that yields more or fewer bytes than announced
+   fails. `204` is success; `404` (slot expired), `413`, `507` and other codes are shown
+   as errors.
+3. The message references each upload as `{type: "image"|"file", id, name, mimeType,
+   sizeBytes}` in `message.dispatch` or `thread.launch` `initialMessage.attachments`
+   (at most 100 per message and 80 MB of images, T3 `getProviderAttachmentLimitError`).
+
+An upload is not a thread mutation: a failure leaves the session connected, is never
+retried automatically and keeps the draft and its other attachments. A slot whose
+transfer failed, or an uploaded attachment the user removes, is released once with
+`attachments.delete {attachmentId}`; the server also sweeps expired pending uploads. A
+disconnect cancels transfers in flight, and nothing is resumed or repeated after
+reconnect. Uploads need a writable session (connected, fresh, `orchestration:operate`).
+Bytes, names and tokens are never logged.
+
+Android picks photos with the system Photo Picker and files with the Storage Access
+Framework (no storage permission), and takes photos with the camera app through
+`ACTION_IMAGE_CAPTURE` into a `FileProvider` cache file (no `CAMERA` permission). Like
+T3 mobile, photos are resized by default to a 2000 px longest edge (JPEG quality 85,
+PNG stays PNG; other image types such as HEIC are converted to JPEG), which a setting
+turns off. Attachments live with the composer draft for the ViewModel lifetime.

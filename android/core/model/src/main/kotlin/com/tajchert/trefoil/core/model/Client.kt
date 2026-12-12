@@ -377,6 +377,8 @@ data class ClientState(
     val inspector: InspectorThread? = null,
     /** Server `environment.capabilities.sideChats`; false when not reported. Gates starting side chats, not opening them. */
     val sideChatsSupported: Boolean = false,
+    /** Server `environment.capabilities.attachmentUploads` and `fileAttachments`; null when the composer offers no attachments. */
+    val attachmentUploads: AttachmentUploadSupport? = null,
     /** Server `environment.capabilities.threadWorkspaceMoves` (JSON `true` only); gates [TrefoilClient.moveThreadWorkspace]. */
     val threadWorkspaceMovesSupported: Boolean = false,
     /** Selected thread's projection `checkpoints` with a non-null `appRunOrdinal`, in turn order; see [TrefoilClient.loadTurnDiff]. */
@@ -521,6 +523,14 @@ interface TrefoilClient {
     suspend fun loadEarlierHistory(): Result<Unit> = Result.failure(UnsupportedOperationException())
     /** Streams a signed asset into caller-owned storage; failures may leave partial bytes. */
     suspend fun downloadFile(reference: RemoteFileReference, output: java.io.OutputStream, environmentId: String, threadId: String, onProgress: (FileDownloadProgress) -> Unit = {}): DownloadedFile { error("File downloads are unavailable") }
+    /**
+     * Uploads one composer attachment to [environmentId] (`attachments.createUploadUrl`, then a signed POST of the bytes) and
+     * returns its pending attachment id. Needs [ClientState.attachmentUploads] and a writable connection; never retried, and a
+     * failed transfer releases the minted slot. [onProgress] gets bytes sent and the total.
+     */
+    suspend fun uploadAttachment(environmentId: String, source: AttachmentSource, onProgress: (Long, Long) -> Unit = { _, _ -> }): UploadedAttachment { error("Attachments are unavailable") }
+    /** Best-effort `attachments.delete` of a pending upload the user removed before sending; never retried. */
+    suspend fun releaseAttachment(environmentId: String, attachmentId: String) {}
     suspend fun sendMessage(text: String)
     /**
      * Sends [text] to the selected thread. While it works, [FollowUpMode.Queue] sends `queue_after_active` and
@@ -528,6 +538,14 @@ interface TrefoilClient {
      * [ClientState.canSteer]); an idle thread starts immediately either way. Never replayed.
      */
     suspend fun sendMessage(text: String, mode: FollowUpMode) { error("Follow-up delivery is unavailable") }
+    /**
+     * Like [sendMessage] ([mode] null for an idle thread) with uploaded [attachments] referenced in `message.dispatch`.
+     * Never replayed; a failure keeps the uploads for the caller to send again.
+     */
+    suspend fun sendMessage(text: String, mode: FollowUpMode?, attachments: List<UploadedAttachment>) {
+        check(attachments.isEmpty()) { "Attachments are unavailable" }
+        if (mode == null) sendMessage(text) else sendMessage(text, mode)
+    }
     /**
      * Stops everything on the selected thread, like T3's thread Stop: `thread.stop` when [ClientState.threadStopSupported],
      * otherwise `run.interrupt {runId, holdQueue: true}` on the live run, or on the latest run while background work is
@@ -561,6 +579,11 @@ interface TrefoilClient {
      * a request that may have reached the server fails with [UncertainOutcomeException].
      */
     suspend fun launchThread(draft: ThreadDraft, firstMessage: String): String { error("Thread launch is unavailable") }
+    /** Like [launchThread] with uploaded [attachments] on the `initialMessage`. */
+    suspend fun launchThread(draft: ThreadDraft, firstMessage: String, attachments: List<UploadedAttachment>): String {
+        check(attachments.isEmpty()) { "Attachments are unavailable" }
+        return launchThread(draft, firstMessage)
+    }
     /** Dispatches `thread.runtime-mode.set` for the selected thread. */
     suspend fun setRuntimeMode(mode: RuntimeMode) { error("Runtime mode changes are unavailable") }
     /** Dispatches `thread.model-selection.set` for the selected thread. */
