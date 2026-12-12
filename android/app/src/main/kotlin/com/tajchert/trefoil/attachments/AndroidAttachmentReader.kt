@@ -1,0 +1,122 @@
+/* Photo resizing modelled on T3 Code apps/mobile composer image resizing (MIT).
+ * Copyright (c) 2026 T3 Tools Inc. See licenses/T3-Code-MIT.txt.
+ */
+package com.tajchert.trefoil.attachments
+
+import android.content.ContentResolver
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
+import com.tajchert.trefoil.core.model.AttachmentKind
+import com.tajchert.trefoil.core.model.AttachmentLimits
+import com.tajchert.trefoil.core.model.AttachmentSource
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * Turns picked content URIs into [AttachmentPick]s. Photos (and image files of a type the server takes) are sent as
+ * images; with [resizeImages] on (the default, like T3 mobile) a PNG or JPEG larger than
+ * [AttachmentLimits.IMAGE_MAX_EDGE] is scaled down (PNG stays PNG, JPEG at quality 85), and an image type providers do
+ * not take (HEIC, AVIF...) from the photo picker or camera is converted to JPEG. Staged copies live in
+ * `cacheDir/attachments` and are removed on the next start. Names and bytes are never logged.
+ */
+class AndroidAttachmentReader(context: Context) {
+    private val app = context.applicationContext
+    private val resolver: ContentResolver = app.contentResolver
+    private val prefs = app.getSharedPreferences("trefoil.ui", Context.MODE_PRIVATE)
+    private val staging = File(app.cacheDir, "attachments")
+
+    init {
+        val started = System.currentTimeMillis()
+        Thread { staging.listFiles()?.filter { it.lastModified() < started }?.forEach { it.delete() } }.start()
+    }
+
+    var resizeImages: Boolean
+        get() = prefs.getBoolean(RESIZE_KEY, true)
+        set(value) { prefs.edit().putBoolean(RESIZE_KEY, value).apply() }
+
+    /** A content URI for the camera app to write a new photo into (no CAMERA permission: the camera app takes it). */
+    fun newCaptureUri(): Uri {
+        staging.mkdirs()
+        val file = File(staging, "capture-${UUID.randomUUID()}.jpg")
+        return FileProvider.getUriForFile(app, "${app.packageName}.attachments", file)
+    }
+
+    /** [photos]: from the photo picker or camera, so an image of another type is converted rather than sent as a file. */
+    suspend fun picks(uris: List<Uri>, photos: Boolean): List<AttachmentPick> = withContext(Dispatchers.IO) {
+        uris.map { uri ->
+            val (name, size) = describe(uri)
+            val mime = (resolver.getType(uri) ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())) ?: "application/octet-stream"
+            val image = mime.startsWith("image/") && (photos || AttachmentLimits.isSupportedImageMime(mime))
+            AttachmentPick(name, image) { prepare(uri, name, mime, size, image) }
+        }
+    }
+
+    private fun describe(uri: Uri): Pair<String, Long?> {
+        var name: String? = null; var size: Long? = null
+        runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 && !cursor.isNull(it) }?.let { name = cursor.getString(it) }
+                    cursor.getColumnIndex(OpenableColumns.SIZE).takeIf { it >= 0 && !cursor.isNull(it) }?.let { size = cursor.getLong(it) }
+                }
+            }
+        }
+        if (uri.authority == "${app.packageName}.attachments") name = "photo-${System.currentTimeMillis()}.jpg"
+        return Pair(AttachmentLimits.safeName(name.orEmpty()) ?: "attachment", size?.takeIf { it >= 0 })
+    }
+
+    private suspend fun prepare(uri: Uri, name: String, mime: String, size: Long?, image: Boolean): AttachmentSource = withContext(Dispatchers.IO) {
+        val lower = mime.lowercase()
+        if (image) {
+            val convert = !AttachmentLimits.isSupportedImageMime(lower)
+            val resizable = lower == "image/png" || lower == "image/jpeg"
+            if (convert || (resizeImages && resizable)) rendered(uri, name, lower, convert)?.let { return@withContext it }
+            check(!convert) { "'$name' could not be converted to JPEG" }
+        }
+        val known = size?.takeIf { it > 0 }
+        if (known != null) AttachmentSource(if (image) AttachmentKind.Image else AttachmentKind.File, name, if (image) lower else mime, known) { open(uri) }
+        else staged(uri, name, if (image) lower else mime, image)
+    }
+
+    /** Decodes, scales to the max edge if needed and encodes; null when the photo already fits and needs no conversion. */
+    private fun rendered(uri: Uri, name: String, mime: String, convert: Boolean): AttachmentSource? {
+        var scaled = false
+        val bitmap = try {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                AttachmentLimits.fitImageSize(info.size.width, info.size.height)?.let { (w, h) -> decoder.setTargetSize(w, h); scaled = true }
+            }
+        } catch (e: Exception) { if (convert) throw IllegalStateException("'$name' could not be read") else return null }
+        try {
+            if (!scaled && !convert) return null
+            val png = mime == "image/png" && !convert
+            val outName = if (png || !convert) name else name.substringBeforeLast('.', name) + ".jpg"
+            staging.mkdirs()
+            val file = File(staging, "upload-${UUID.randomUUID()}")
+            file.outputStream().use { bitmap.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }
+            return AttachmentSource(AttachmentKind.Image, outName, if (png) "image/png" else "image/jpeg", file.length()) { file.inputStream() }
+        } finally { bitmap.recycle() }
+    }
+
+    /** A provider that does not report a size: copy once so the exact size is known before the upload slot is minted. */
+    private fun staged(uri: Uri, name: String, mime: String, image: Boolean): AttachmentSource {
+        staging.mkdirs()
+        val file = File(staging, "upload-${UUID.randomUUID()}")
+        open(uri).use { input -> file.outputStream().use { input.copyTo(it) } }
+        return AttachmentSource(if (image) AttachmentKind.Image else AttachmentKind.File, name, mime, file.length()) { file.inputStream() }
+    }
+
+    private fun open(uri: Uri) = resolver.openInputStream(uri) ?: throw IllegalStateException("The file is no longer available")
+
+    private companion object {
+        const val RESIZE_KEY = "attachments.resize_images"
+        const val JPEG_QUALITY = 85
+    }
+}

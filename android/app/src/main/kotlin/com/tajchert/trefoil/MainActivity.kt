@@ -42,6 +42,8 @@ import com.tajchert.trefoil.ui.SideChatUi
 import com.tajchert.trefoil.ui.ThreadWorkspaceUi
 import com.tajchert.trefoil.ui.TrefoilApp
 import com.tajchert.trefoil.ui.LocalMcpSignIn
+import com.tajchert.trefoil.ui.ComposerAttachmentsUi
+import com.tajchert.trefoil.ui.LocalComposerAttachments
 import com.tajchert.trefoil.ui.LocalVoiceDictation
 import com.tajchert.trefoil.ui.TrefoilTheme
 import com.tajchert.trefoil.ui.VoiceDictationUi
@@ -310,7 +312,13 @@ class MainActivity : ComponentActivity() {
             }
             var voiceSettingsOpen by rememberSaveable { mutableStateOf(false) }
             val voiceUi = remember { VoiceDictationUi(model.dictation, ::withMicrophone, { voiceSettingsOpen = true }, model.dictationRouter) }
-            ProvideWindowFold { CompositionLocalProvider(LocalMcpSignIn provides mcpSignInUi, LocalVoiceDictation provides voiceUi) { TrefoilApp(
+            val attachmentItems by model.attachments.state.collectAsStateWithLifecycle()
+            val resizeImages by model.resizeImages.collectAsStateWithLifecycle()
+            val attachmentsUi = remember(attachmentItems, resizeImages, state.attachmentUploads, state.canWrite) {
+                ComposerAttachmentsUi(state.attachmentUploads, state.canWrite, attachmentItems, resizeImages, model::addAttachments,
+                    model.attachments::remove, model.attachments::retry, model::newCaptureUri, model::setResizeImages)
+            }
+            ProvideWindowFold { CompositionLocalProvider(LocalMcpSignIn provides mcpSignInUi, LocalVoiceDictation provides voiceUi, LocalComposerAttachments provides attachmentsUi) { TrefoilApp(
                 onThreadShown = model::setThreadShown,
                 onHtmlPreviewTheme = model::setHtmlPreviewTheme,
                 usageOpenRequest = usageRequest,

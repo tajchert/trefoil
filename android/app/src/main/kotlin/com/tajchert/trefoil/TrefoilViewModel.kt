@@ -201,6 +201,25 @@ class TrefoilViewModel internal constructor(
     /** The client every composer send goes through: it counts the mutation and clears the accepted reply's draft. */
     private val composerClient = ComposerDraftSettlingClient(MutationTrackingClient(client, mutationsInFlight), composerDraftStore)
     private val drafts = ThreadDraftController(viewModelScope, composerClient) { _notice.value = it }
+    /** Photos and files attached to composer drafts (memory only), uploaded once each and sent by reference; see protocol/FILES.md. */
+    val attachments = com.tajchert.trefoil.attachments.ComposerAttachmentsController(viewModelScope, client)
+    /** Reads, resizes and stages picked photos and files for [attachments]; never logs their names or bytes. */
+    private val attachmentReader by lazy { com.tajchert.trefoil.attachments.AndroidAttachmentReader(getApplication()) }
+    private val _resizeImages by lazy { MutableStateFlow(attachmentReader.resizeImages) }
+    /** "Resize photos" (default on, like T3 mobile): photos are scaled to a 2000 px longest edge before upload. */
+    val resizeImages: StateFlow<Boolean> get() = _resizeImages
+    fun setResizeImages(on: Boolean) { attachmentReader.resizeImages = on; _resizeImages.value = on }
+    /** Picked photos ([photos]) or files for [key]'s draft: described off the main thread, then uploaded by [attachments]. */
+    fun addAttachments(key: ComposerDraftKey, uris: List<android.net.Uri>, photos: Boolean) {
+        viewModelScope.launch {
+            val picks = try { attachmentReader.picks(uris, photos) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { _notice.value = "Could not read the selected files"; return@launch }
+            attachments.add(key, picks)
+        }
+    }
+    /** A cache file the camera app writes a new photo into, or null when it cannot be created. */
+    fun newCaptureUri(): android.net.Uri? = try { attachmentReader.newCaptureUri() } catch (_: Exception) { null }
     private val _sendOutcomes = MutableStateFlow<Map<String, SendOutcome>>(emptyMap())
     /**
      * Outcome of every composer submission on an existing thread, by submission id. Kept until the composer that made it
@@ -896,7 +915,11 @@ class TrefoilViewModel internal constructor(
      * selected thread. Every failed or uncertain send emits [sendFailed]. An uncertain launch keeps
      * the draft and its ids so it can be reconciled or explicitly resent without a duplicate.
      */
-    fun send(text: String) = drafts.send(text)
+    fun send(text: String) {
+        val key = client.state.value.environment?.id?.let { environment -> drafts.draft.value?.let { ComposerDraftKey.NewThread(environment, it.projectId) } }
+        val files = if (key == null) emptyList() else attachments.ready(key) ?: run { _notice.value = "Wait for attachments to finish uploading"; return }
+        drafts.send(text, files) { if (key != null) attachments.sent(key, files) }
+    }
     /**
      * A composer message for an existing thread: [mode] null on an idle thread, else the follow-up delivery. Sent once through
      * the draft-clearing client (a failed or uncertain outcome keeps the draft and shows a notice; nothing is ever replayed)
@@ -908,10 +931,15 @@ class TrefoilViewModel internal constructor(
         viewModelScope.launch {
             _notice.value = null
             val current = client.state.value
+            val key = submission.environmentId?.let { environment -> submission.threadId?.let { ComposerDraftKey.Reply(environment, it) } }
+            val files = key?.let { attachments.ready(it) }
             val failure = if (current.environment?.id != submission.environmentId || current.selectedThreadId != submission.threadId) {
                 "The conversation changed before the message was sent. Send it again."
-            } else try {
-                if (mode == null) composerClient.sendMessage(submission.text) else composerClient.sendMessage(submission.text, mode)
+            } else if (key != null && files == null) "Wait for attachments to finish uploading"
+            else try {
+                if (!files.isNullOrEmpty()) composerClient.sendMessage(submission.text, mode, files)
+                else if (mode == null) composerClient.sendMessage(submission.text) else composerClient.sendMessage(submission.text, mode)
+                if (key != null && files != null) attachments.sent(key, files)
                 null
             }
             catch (e: CancellationException) { coroutineContext.ensureActive(); UNCERTAIN_MESSAGE }
@@ -1837,6 +1865,7 @@ internal fun List<SavedEnvironment>.withReconnected(configured: SavedEnvironment
 internal class ComposerDraftSettlingClient(private val inner: TrefoilClient, private val store: ComposerDraftStore) : TrefoilClient by inner {
     override suspend fun sendMessage(text: String) = settling(text) { inner.sendMessage(text) }
     override suspend fun sendMessage(text: String, mode: FollowUpMode) = settling(text) { inner.sendMessage(text, mode) }
+    override suspend fun sendMessage(text: String, mode: FollowUpMode?, attachments: List<UploadedAttachment>) = settling(text) { inner.sendMessage(text, mode, attachments) }
 
     private suspend fun settling(text: String, send: suspend () -> Unit) {
         val state = inner.state.value
@@ -1854,8 +1883,10 @@ internal class ComposerDraftSettlingClient(private val inner: TrefoilClient, pri
      * with fresh ids, otherwise this fails without dispatching. The identity is persisted before dispatch; if that
      * write fails the launch still goes out (fail open: only a retry after a restart loses its identity).
      */
-    override suspend fun launchThread(draft: ThreadDraft, firstMessage: String): String {
-        val environment = inner.state.value.environment?.id ?: return inner.launchThread(draft, firstMessage)
+    override suspend fun launchThread(draft: ThreadDraft, firstMessage: String): String = launchThread(draft, firstMessage, emptyList())
+    override suspend fun launchThread(draft: ThreadDraft, firstMessage: String, attachments: List<UploadedAttachment>): String {
+        suspend fun launch(next: ThreadDraft) = if (attachments.isEmpty()) inner.launchThread(next, firstMessage) else inner.launchThread(next, firstMessage, attachments)
+        val environment = inner.state.value.environment?.id ?: return launch(draft)
         val key = ComposerDraftKey.NewThread(environment, draft.projectId)
         store.awaitLoaded()
         var launch = draft
@@ -1872,7 +1903,7 @@ internal class ComposerDraftSettlingClient(private val inner: TrefoilClient, pri
                 launch = draft.copy(threadId = UUID.randomUUID().toString(), commandId = UUID.randomUUID().toString())
         }
         store.recordLaunch(key, launch.threadId, launch.commandId, firstMessage)
-        val id = try { inner.launchThread(launch, firstMessage) }
+        val id = try { launch(launch) }
         catch (e: CancellationException) { throw e }
         catch (e: UncertainOutcomeException) { throw e }
         catch (e: Exception) { if (!resend) store.dropLaunch(key, launch.commandId); throw e }
@@ -1890,6 +1921,8 @@ internal class MutationTrackingClient(private val inner: TrefoilClient, private 
     override suspend fun sendMessage(text: String) = inFlight.tracked { inner.sendMessage(text) }
     override suspend fun sendMessage(text: String, mode: FollowUpMode) = inFlight.tracked { inner.sendMessage(text, mode) }
     override suspend fun launchThread(draft: ThreadDraft, firstMessage: String) = inFlight.tracked { inner.launchThread(draft, firstMessage) }
+    override suspend fun sendMessage(text: String, mode: FollowUpMode?, attachments: List<UploadedAttachment>) = inFlight.tracked { inner.sendMessage(text, mode, attachments) }
+    override suspend fun launchThread(draft: ThreadDraft, firstMessage: String, attachments: List<UploadedAttachment>) = inFlight.tracked { inner.launchThread(draft, firstMessage, attachments) }
     override suspend fun setRuntimeMode(mode: RuntimeMode) = inFlight.tracked { inner.setRuntimeMode(mode) }
     override suspend fun setModel(model: ModelOption) = inFlight.tracked { inner.setModel(model) }
     override suspend fun setModelOption(id: String, value: Any) = inFlight.tracked { inner.setModelOption(id, value) }

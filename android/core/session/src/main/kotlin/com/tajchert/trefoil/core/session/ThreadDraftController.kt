@@ -68,9 +68,12 @@ class ThreadDraftController(
     fun clear() { _draft.value = null; environmentId = null }
     private fun clearIf(expected: ThreadDraft) { if (_draft.value?.threadId == expected.threadId) clear() }
 
-    /** With a draft, the first message creates the thread; otherwise it goes to the selected thread. */
-    fun send(text: String) {
-        val pending = _draft.value ?: return sendToThread(text)
+    /**
+     * With a draft, the first message creates the thread; otherwise it goes to the selected thread. Uploaded [attachments]
+     * ride along by reference; [onAccepted] runs once the server accepted the message (never after a failure).
+     */
+    fun send(text: String, attachments: List<UploadedAttachment> = emptyList(), onAccepted: () -> Unit = {}) {
+        val pending = _draft.value ?: return sendToThread(text, attachments, onAccepted)
         // The first tap's launch is still in flight and settles the composer itself.
         if (launching) return
         launching = true
@@ -78,12 +81,13 @@ class ThreadDraftController(
         scope.launch {
             notice(null)
             var failure: String? = null
-            val id = try { client.launchThread(pending, text) }
+            val id = try { if (attachments.isEmpty()) client.launchThread(pending, text) else client.launchThread(pending, text, attachments) }
             catch (e: CancellationException) { currentCoroutineContext().ensureActive(); failure = LAUNCH_UNCERTAIN; null }
             catch (e: UncertainOutcomeException) { failure = LAUNCH_UNCERTAIN; null }
             catch (e: Exception) { failure = e.message ?: "Could not start the conversation. Reconnect and try again."; null }
             finally { launching = false }
             if (id == null) { launchFailed(failure ?: LAUNCH_UNCERTAIN); return@launch }
+            onAccepted()
             clearIf(pending)
             // The user may have moved to another environment meanwhile; the thread is not there.
             if (client.state.value.environment?.id == launchEnvironment) { open(id); linkAfterLaunch(pending, id, launchEnvironment) }
@@ -94,10 +98,13 @@ class ThreadDraftController(
         notice(message); _sendFailed.tryEmit(Unit); reconcile(client.state.value)
     }
 
-    private fun sendToThread(text: String) {
+    private fun sendToThread(text: String, attachments: List<UploadedAttachment>, onAccepted: () -> Unit) {
         scope.launch {
             notice(null)
-            try { client.sendMessage(text) }
+            try {
+                if (attachments.isEmpty()) client.sendMessage(text) else client.sendMessage(text, null, attachments)
+                onAccepted()
+            }
             catch (e: CancellationException) {
                 currentCoroutineContext().ensureActive()
                 notice(UNCERTAIN_MESSAGE); _sendFailed.tryEmit(Unit)

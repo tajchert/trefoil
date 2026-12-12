@@ -21,6 +21,10 @@
         <service android:name=".keepalive.ConnectionKeepAliveService" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps the user's live connection to their own T3 Code server open while the app is in the background" />
         </service>
+        <!-- Composer "Take photo": the camera app writes into a cache file through this provider (no CAMERA or storage permission). -->
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.attachments" android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/attachment_paths" />
+        </provider>
         <receiver android:name=".widget.LimitBarsWidgetReceiver" android:exported="true" android:label="@string/widget_limit_bars_label">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_limit_bars_info" />

@@ -25,6 +25,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -280,7 +281,11 @@ internal fun NewThreadSheetContent(
             projectId = id
         }
     }
-    val canStart = state.canLaunchThreads && !state.busy && selectedProject != null && model != null
+    // Attachments live on the project's NewThread draft, like the prompt; uploads still running (or failed) hold Start.
+    val attachments = LocalComposerAttachments.current
+    val attachmentKey = environmentId?.let { env -> projectId.takeIf { it.isNotEmpty() }?.let { ComposerDraftKey.NewThread(env, it) } }
+    val attachmentHold = attachments.sendHold(attachmentKey)
+    val canStart = state.canLaunchThreads && !state.busy && selectedProject != null && model != null && attachmentHold == null
     // Ctrl/Meta+Enter starts the thread exactly as the Start button does, under the same rule, once: a held key or a second press does nothing.
     var startedByKey by remember { mutableStateOf(false) }
     // The field edits a TextFieldValue that follows the prompt (as the message box does), so the key handler can see an IME composition.
@@ -401,6 +406,7 @@ internal fun NewThreadSheetContent(
         // The list sits above the field (inside the scrolling sheet, which already lifts above the keyboard), as in the conversation.
         ComposerMenuPopover(menu, ::selectMenuItem, Modifier.padding(top = top, bottom = 6.dp))
         Column(Modifier.padding(top = if (menu.shown) 0.dp else top).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(c.s1).border(1.dp, c.line, RoundedCornerShape(24.dp))) {
+            ComposerAttachmentChips(attachments.of(attachmentKey), { id -> attachmentKey?.let { attachments.onRemove(it, id) } }, { id -> attachmentKey?.let { attachments.onRetry(it, id) } })
             TextField(
                 promptValue, ::editPrompt, Modifier.fillMaxWidth().heightIn(min = 140.dp).then(menu.keys).focusRequester(promptFocus).onFocusChanged { if (it.isFocused && collapsesPicker && selectedProject != null) collapsePicker() }, minLines = 5, maxLines = 10, enabled = promptEditable,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, lineHeight = 24.sp),
@@ -413,7 +419,9 @@ internal fun NewThreadSheetContent(
             )
             val actionRowPadding = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp, top = 2.dp)
             DictationActionRow(dictationTarget, ::insertDictation, actionRowPadding, editable = promptEditable) { Row(Modifier.fillMaxWidth().then(actionRowPadding), verticalAlignment = Alignment.CenterVertically) {
-                Spacer(Modifier.weight(1f))
+                if (attachmentHold != null) Text(attachmentHold, Modifier.weight(1f).padding(start = 8.dp).testTag("attachment-hold-notice"), style = TrefoilType.meta.copy(fontSize = 12.sp), color = c.amber)
+                else Spacer(Modifier.weight(1f))
+                AttachButton(attachmentKey)
                 DictationMicButton(dictationTarget, enabled = promptEditable,
                     hints = { dictationHintInput(state, dictationKey!!, promptValue.text.substring(0, promptValue.selection.min.coerceIn(0, promptValue.text.length))) })
                 TfTooltip("Start") { FilledIconButton(

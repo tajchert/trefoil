@@ -241,6 +241,8 @@ internal fun Conversation(
     val canSend = state.canWrite && !state.busy
     // The thread's folder is gone: messages (and side chats) wait until it is back or the thread moves; answers to requests do not.
     val workspaceHold = !readOnly && draft == null && workspaceBlocksSending(workspace, state.environment?.id, state.selectedThreadId)
+    // Attachments still uploading (or failed) hold the message until they are ready or removed; see ComposerAttachmentsUi.
+    val attachmentHold = LocalComposerAttachments.current.sendHold(editorKey)
     /** The send settled: the composer clears unless the text was edited since the submission. */
     fun settle(clear: Boolean) {
         if (clear && editRevision == revisionAtSend) text = ""
@@ -259,7 +261,7 @@ internal fun Conversation(
      * user chose (the button's label or the menu entry); it is revalidated against the live state, never downgraded to a plain send.
      */
     fun submit(value: String, requested: FollowUpMode? = null): Boolean {
-        if (value.isBlank() || submitted != null || !canSend || workspaceHold) return false
+        if (value.isBlank() || submitted != null || !canSend || workspaceHold || attachmentHold != null) return false
         val route = routeSend(state, draft != null, requested)
         if (route == SendRoute.Refused) return false
         edited = true // the accepted send clears the stored draft; a late-loading one must not refill the composer
@@ -648,7 +650,7 @@ internal fun Conversation(
                     }
                     else ConversationComposer(state, draft, text, ::editText, submitted != null, stopPending, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, onSetEnvMode = onSetEnvMode,
                         stop = interrupt, onSend = { mode -> submit(text, mode) }, canWriteNow = rawState.canWrite, queueBusy = stopKey(state.environment?.id, state.selectedThreadId) in queueOperationKeys, onCancelQueued = onCancelQueued, onSteerQueued = onSteerQueued, onResumeQueue = onResumeQueue, promptSuggestions = promptSuggestions, commands = commands,
-                        sideInFlight = sideChat.inFlight, sideNotice = sideNotice, onStartSideChat = ::startSideChat, sendHeldNotice = WORKSPACE_MISSING_SEND_NOTICE.takeIf { workspaceHold })
+                        sideInFlight = sideChat.inFlight, sideNotice = sideNotice, onStartSideChat = ::startSideChat, sendHeldNotice = WORKSPACE_MISSING_SEND_NOTICE.takeIf { workspaceHold } ?: attachmentHold)
                 }
             }
         }
@@ -908,6 +910,10 @@ internal fun ConversationComposer(
             Column {
                 if (split.citations.isNotEmpty()) CitationChips(split.citations, { openCitation = it }, { onFullText(removeCitation(fullText, it)) })
                 if (split.references.isNotEmpty()) ThreadReferenceChips(split.references, { onFullText(removeThreadReference(fullText, it.contextId)) })
+                if (answerMode == null) {
+                    val attachments = LocalComposerAttachments.current
+                    ComposerAttachmentChips(attachments.of(dictationKey), { id -> dictationKey?.let { attachments.onRemove(it, id) } }, { id -> dictationKey?.let { attachments.onRetry(it, id) } })
+                }
                 BasicTextField(
                     value = value, onValueChange = ::edited, maxLines = if (compactHeight) 2 else 6, enabled = answerMode?.fieldEnabled ?: true,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = fieldColor), cursorBrush = SolidColor(c.accent),
@@ -938,6 +944,7 @@ internal fun ConversationComposer(
                         if (answerMode != null) AnswerComposerButton(answerMode)
                         else {
                             if (layout.wide && button.offersAlternate && fullText.isNotBlank()) FollowUpChoice(button.action, state.canSteer, button.enabled, send)
+                            if (sideQuestion == null) AttachButton(dictationKey)
                             DictationMicButton(dictationTarget, enabled = true,
                                 hints = { dictationHintInput(state, dictationKey!!, value.text.substring(0, value.selection.min.coerceIn(0, value.text.length))) })
                             PrimaryComposerButton(button, state.canSteer, stop, send)
