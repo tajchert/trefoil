@@ -1648,6 +1648,7 @@ class T3Client(
         if (!shellReady) { deferredThread = threadId; return@synchronized }
         deferredThread = null
         val signals = Channel<Unit>(Channel.CONFLATED)
+        val live = ThreadLiveApply()
         var revision = 0L
         var appliedRevision = 0L
         var synchronizedSeen = false
@@ -1660,26 +1661,45 @@ class T3Client(
                 val wait = lastFetchAt + threadRefreshIntervalMillis - System.nanoTime() / 1_000_000
                 if (wait > 0) { delay(wait); signals.tryReceive() }
                 lastFetchAt = System.nanoTime() / 1_000_000
-                val startedRevision = synchronized(lifecycleLock) { revision }
+                val startedRevision = synchronized(lifecycleLock) { live.beginFetch(); revision }
                 try {
                     val window = boundedWindow(threadId, epoch)
                     synchronized(lifecycleLock) {
                         if (epoch == generation && selection == threadGeneration && state.value.selectedThreadId == threadId) {
-                            applyWindow(window.projection, window.cursor, window.hasMore); appliedRevision = startedRevision; threadReady = synchronizedSeen && appliedRevision == revision; writable()
-                        }
+                            // Items that arrived during the read and that the window predates are replayed onto it.
+                            val replayed = live.window(window.projection, window.sequence, window.latestLocalTurnOrdinal, window.hasMore || window.cursor != null)
+                            applyWindow(replayed.projection, window.cursor, window.hasMore)
+                            appliedRevision = if (replayed.state == ThreadLiveApply.WindowState.Current) revision else startedRevision
+                            // A replay that did not fit needs another read; no further item may come to ask for it.
+                            if (replayed.state == ThreadLiveApply.WindowState.Diverged) { revision++; signals.trySend(Unit) }
+                            threadReady = synchronizedSeen && appliedRevision == revision; writable()
+                        } else live.abandonFetch()
                     }
-                } catch (error: CancellationException) { throw error }
-                catch (_: FrameTooLarge) { synchronized(lifecycleLock) { if (epoch == generation && selection == threadGeneration) threadTooLarge() }; break }
-                catch (_: Exception) { synchronized(lifecycleLock) { if (epoch == generation && selection == threadGeneration) fail(epoch, "Thread refresh failed; reconnect before writing") }; break }
+                } catch (error: CancellationException) { synchronized(lifecycleLock) { live.abandonFetch() }; throw error }
+                catch (_: FrameTooLarge) { synchronized(lifecycleLock) { live.abandonFetch(); if (epoch == generation && selection == threadGeneration) threadTooLarge() }; break }
+                catch (_: Exception) { synchronized(lifecycleLock) { live.abandonFetch(); if (epoch == generation && selection == threadGeneration) fail(epoch, "Thread refresh failed; reconnect before writing") }; break }
             }
         }
         // The bounded snapshot opt-in sends the latest window with its history cursor instead of the whole transcript.
-        threadSubscription = subscribe("orchestration.subscribeThread", buildJsonObject { put("threadId", threadId); put("requestCompletionMarker", true); put("acceptBoundedSnapshot", true) }) { item ->
+        // `acceptTextDeltas` (T3 #48441) streams text growth as `text-delta` items; servers that do not know it ignore it.
+        threadSubscription = subscribe("orchestration.subscribeThread", buildJsonObject {
+            put("threadId", threadId); put("requestCompletionMarker", true); put("acceptBoundedSnapshot", true); put("acceptTextDeltas", true)
+        }) { item ->
             if (generation == epoch && selection == threadGeneration && state.value.selectedThreadId == threadId) {
                 when (item.string("kind")) {
-                    "snapshot" -> { applyWindow(item.obj("projection"), item.cursor("historyCursor"), item.flagTrue("hasMoreHistory")); appliedRevision = revision }
+                    "snapshot" -> { live.snapshot(item); applyWindow(item.obj("projection"), item.cursor("historyCursor"), item.flagTrue("hasMoreHistory")); appliedRevision = revision }
                     "synchronized" -> { synchronizedSeen = true; threadReady = appliedRevision == revision; writable() }
-                    "event" -> { revision++; projectionRevision++; threadReady = false; writable(); signals.trySend(Unit) }
+                    // Events and text deltas apply locally (see [ThreadLiveApply]); what cannot falls back to the throttled refetch.
+                    else -> when (val outcome = live.receive(item, projection, historyWindow.takeIf { heldHistory.expanded }, heldHistory.hasMore || heldHistory.cursor != null)) {
+                        ThreadLiveApply.Outcome.Skip -> Unit
+                        is ThreadLiveApply.Outcome.Applied -> {
+                            if (heldHistory.expanded) historyWindow = outcome.window
+                            applyProjection(outcome.projection)
+                            if (!heldHistory.expanded) historyWindow = projection
+                            writable()
+                        }
+                        ThreadLiveApply.Outcome.Refetch -> { revision++; projectionRevision++; threadReady = false; writable(); signals.trySend(Unit) }
+                    }
                 }
             }
         }
@@ -1702,8 +1722,11 @@ class T3Client(
         publishHistory()
         writable()
     }
-    /** The latest bounded window of a thread with its history cursor; [cursor] is null when the server reported none. */
-    private class BoundedWindow(val projection: JsonObject, val cursor: String?, val hasMore: Boolean)
+    /**
+     * The latest bounded window of a thread with its history cursor; [cursor] is null when the server reported none.
+     * [sequence] is the stream sequence it reflects (`snapshotSequence`), null when the read reported none.
+     */
+    private class BoundedWindow(val projection: JsonObject, val cursor: String?, val hasMore: Boolean, val sequence: Long? = null, val latestLocalTurnOrdinal: Long? = null)
     /**
      * Reads the selected thread's latest window: `GET /api/orchestration/threads/{id}/bounded` (which also reports the
      * history cursor), or the `orchestration.getThreadProjection` RPC when that route answers a 404 without a typed body.
@@ -1722,7 +1745,7 @@ class T3Client(
                 val body = authorizedFetch(environment, "GET", url, requestTimeoutMillis, headers = ORCHESTRATION_HEADERS)
                 val projection = body["projection"] as? JsonObject ?: error("Thread refresh returned no projection")
                 synchronized(lifecycleLock) { routeAnswered(epoch) }
-                return BoundedWindow(projection, body.cursor("historyCursor"), body.flagTrue("hasMoreHistory"))
+                return BoundedWindow(projection, body.cursor("historyCursor"), body.flagTrue("hasMoreHistory"), body.longField("snapshotSequence"), body.longField("latestLocalTurnOrdinal"))
             } catch (error: HttpFailure) {
                 if (error.status != 404 || error.body?.get("_tag") != null) throw error
                 synchronized(lifecycleLock) { routeMissing(epoch) }

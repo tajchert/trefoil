@@ -92,7 +92,9 @@ class ThreadHistorySessionTest {
 
         /** Pushes a new subscription snapshot, as after a server-side window slide. */
         fun pushSnapshot(body: JsonObject) { val (ws, id) = threadSocket!!; chunk(ws, id, snapshot(body)) }
-        fun pushEvent() { val (ws, id) = threadSocket!!; chunk(ws, id, """{"kind":"event","sequence":11,"event":{"type":"thread.updated"}}""") }
+        /** A new event (past the bounded fixture's `snapshotSequence` 42) that this client cannot apply locally, so it refetches. */
+        private val eventSequence = AtomicInteger(100)
+        fun pushEvent() { val (ws, id) = threadSocket!!; chunk(ws, id, """{"kind":"event","sequence":${eventSequence.incrementAndGet()},"event":{"type":"thread.updated"}}""") }
 
         override fun close() { gate?.countDown(); client.close(); scope.cancel(); server.shutdown() }
 
@@ -138,6 +140,32 @@ class ThreadHistorySessionTest {
             assertTrue(history.supported)
             assertEquals(HistoryLoadState.Idle, history.load)
             assertEquals(listOf("message-3", "message-4"), ids(f.client.state.value))
+        }
+    }
+
+    @Test fun appliesEventsAndTextDeltasLocallyAndRefetchesWhatDoesNotFit() = runBlocking<Unit> {
+        Fixture().use { f ->
+            f.open()
+            assertEquals(JsonPrimitive(true), f.subscribePayload!!["acceptTextDeltas"])
+            val (ws, id) = f.threadSocket!!
+            val before = f.boundedRequests.get()
+            // A sequenced snapshot (the fixture's own carries none) enables local application from sequence 42.
+            val body = Fixture.bounded("c-1")
+            Fixture.chunk(ws, id, buildJsonObject {
+                put("kind", "snapshot"); put("snapshotSequence", 42); put("latestLocalTurnOrdinal", 5); put("projection", body.obj("projection"))
+                put("historyCursor", "c-1"); put("hasMoreHistory", true)
+            }.toString())
+            val streaming = """{"id":"item-5","type":"assistant_message","threadId":"${Fixture.THREAD}","runId":null,"nodeId":null,"messageId":"message-5","text":"Hel","ordinal":6,"status":"running","streaming":true}"""
+            Fixture.chunk(ws, id, """{"kind":"event","sequence":43,"event":{"type":"turn-item.updated","threadId":"${Fixture.THREAD}","occurredAt":"2026-01-02T00:00:00Z","payload":$streaming}}""")
+            Fixture.chunk(ws, id, """{"kind":"text-delta","sequence":44,"target":"turn-item","id":"item-5","offset":3,"chunk":"lo","occurredAt":"2026-01-02T00:00:01Z"}""")
+            val shown = withTimeout(5000) { f.client.state.first { s -> s.messages.any { it.id == "message-5" && it.text == "Hello" } } }
+            assertEquals(listOf("message-3", "message-4", "message-5"), ids(shown))
+            assertTrue(shown.canWrite)
+            assertEquals(before, f.boundedRequests.get())
+            // A delta whose offset does not match the local text falls back to the bounded refetch.
+            Fixture.chunk(ws, id, """{"kind":"text-delta","sequence":45,"target":"turn-item","id":"item-5","offset":99,"chunk":"?","occurredAt":"2026-01-02T00:00:02Z"}""")
+            withTimeout(5000) { while (f.boundedRequests.get() == before) delay(10) }
+            withTimeout(5000) { f.client.state.first { it.canWrite && ids(it) == listOf("message-3", "message-4") } }
         }
     }
 
