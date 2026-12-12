@@ -29,6 +29,15 @@ class ThreadHandoffTest {
             threadHandoff(json("""{"state":"failed","handoffId":"h","environmentId":"b","label":"B","lastError":"Disk full"}""")))
     }
 
+    @Test fun acceptedRequestCarriesItsFailure() {
+        val projection = json("""{"thread":{"id":"t"},"visibleTurnItems":[
+            {"position":1,"visibility":"local","item":{"id":"i1","type":"handoff_request","handoffStatus":"accepted","acceptedHandoffId":"h1","failure":"Target offline"}}]}""")
+        val request = toolActivities(projection).single().handoffRequest!!
+        assertEquals(HandoffRequestStatus.Accepted, request.status)
+        assertEquals("h1", request.acceptedHandoffId)
+        assertEquals("Target offline", request.failure)
+    }
+
     @Test fun shellRowsCarryTheirHandoffAndOldRowsHaveNone() {
         assertNull(threadSummary(json("""{"id":"t","projectId":"p","title":"T"}""")).handoff)
         val row = threadSummary(json("""{"id":"t","projectId":"p","title":"T","handoff":{"state":"departed","handoffId":"h","environmentId":"b","label":"B","threadId":"t2"}}"""))
@@ -100,6 +109,7 @@ class ThreadHandoffTest {
         assertEquals(json("""{"threadId":"t","environmentId":"b","projectId":"p","turnItemId":"i"}"""), threadHandoffStartPayload("t", "b", "p", "i"))
         assertEquals(json("""{"threadId":"t"}"""), threadHandoffCancelPayload("t", null))
         assertEquals(json("""{"threadId":"t","turnItemId":"i"}"""), threadHandoffCancelPayload("t", "i"))
+        assertEquals(json("""{"threadId":"t","handoffId":"h"}"""), threadHandoffCancelPayload("t", null, "h"))
     }
 
     private class Fixture(capabilities: String = """"peerLinks":true,"threadImport":true""", linking: Boolean = true, startTimeoutMillis: Long = 600_000) : AutoCloseable {
@@ -232,8 +242,9 @@ class ThreadHandoffTest {
             f.client.startHandoff("t", "b", "p", "i")
             f.client.cancelHandoff("t", null)
             f.client.cancelHandoff("t", "i")
+            f.client.cancelHandoff("t", null, "h")
             assertEquals(listOf(json("""{"threadId":"t","environmentId":"b","projectId":"p","turnItemId":"i"}""")), f.calls("threadHandoff.start"))
-            assertEquals(listOf(json("""{"threadId":"t"}"""), json("""{"threadId":"t","turnItemId":"i"}""")), f.calls("threadHandoff.cancel"))
+            assertEquals(listOf(json("""{"threadId":"t"}"""), json("""{"threadId":"t","turnItemId":"i"}"""), json("""{"threadId":"t","handoffId":"h"}""")), f.calls("threadHandoff.cancel"))
         }
     }
 

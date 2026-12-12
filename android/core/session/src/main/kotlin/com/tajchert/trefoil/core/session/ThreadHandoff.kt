@@ -51,6 +51,7 @@ internal fun handoffRequest(item: JsonObject, threadId: String, visibility: Stri
         status = status,
         environmentId = item.text("environmentId"), label = item.text("label"), projectId = item.text("projectId"),
         acceptedEnvironmentId = item.text("acceptedEnvironmentId"), acceptedLabel = item.text("acceptedLabel"),
+        acceptedHandoffId = item.text("acceptedHandoffId"), failure = item.text("failure"),
         inherited = visibility != null && visibility != "local",
     )
 }
@@ -92,8 +93,12 @@ internal fun threadHandoffStartPayload(threadId: String, environmentId: String, 
     turnItemId?.let { put("turnItemId", it) }
 }
 
-/** `threadHandoff.cancel` payload: with [turnItemId] it declines that request; without, it keeps a pending move here. */
-internal fun threadHandoffCancelPayload(threadId: String, turnItemId: String?): JsonObject = buildJsonObject {
+/**
+ * `threadHandoff.cancel` payload: with [turnItemId] it declines that request; without, it keeps a pending move here.
+ * [handoffId], when known, limits it to that move so a stale dismiss cannot end a newer one.
+ */
+internal fun threadHandoffCancelPayload(threadId: String, turnItemId: String?, handoffId: String? = null): JsonObject = buildJsonObject {
     put("threadId", threadId)
     turnItemId?.let { put("turnItemId", it) }
+    handoffId?.let { put("handoffId", it) }
 }

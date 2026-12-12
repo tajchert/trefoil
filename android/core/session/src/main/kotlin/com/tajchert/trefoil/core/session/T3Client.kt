@@ -26,6 +26,8 @@ private const val FRESH_THREAD_WAIT_MS = 3_000L
 /** After a route verifies, how long better-ranked routes still in flight may take to answer before it is chosen. */
 internal const val ROUTE_HEAD_START_MS = 500L
 private const val LINK_STATE_TIMEOUT_MS = 5_000L
+/** Shortest gap between two bounded-window refetches of the selected thread while its events stream in. */
+internal const val THREAD_REFRESH_INTERVAL_MS = 400L
 /** T3 `UNANSWERED_REQUEST_CHECK_EVERY`: a request no frame has followed for this long checks the socket ([probeStalledSocket]). */
 internal const val UNANSWERED_REQUEST_MS = 1_000L
 /** T3 `SILENT_SOCKET_CHECK_AFTER`: a socket probe still unanswered this long asks the host over HTTP. */
@@ -118,6 +120,8 @@ class T3Client(
     private val clientActivityIntervalMillis: Long = CLIENT_ACTIVITY_INTERVAL_MS,
     /** Budget of one `server.refreshProviders` workspace snapshot read for the composer command menu. */
     private val providerCatalogTimeoutMillis: Long = COMMAND_CATALOG_TIMEOUT_MS,
+    /** Shortest gap between the starts of two refetches of the selected thread's window during an event burst. */
+    private val threadRefreshIntervalMillis: Long = THREAD_REFRESH_INTERVAL_MS,
 ) : TrefoilClient {
     private val clientActivityId = clientActivityId?.takeIf(::clientActivityIdValid)
     private val authorizer = tokens.authorizer
@@ -128,6 +132,8 @@ class T3Client(
     private val http = (http ?: OkHttpClient()).newBuilder().followRedirects(false).followSslRedirects(false).build()
     private val fileDownloads = mutableSetOf<Call>()
     @Volatile private var socket: WebSocket? = null
+    /** The live socket's Ack batching (`?ackWindow`); replaced with each socket. Guarded by [lifecycleLock]. */
+    private var chunkAcks = ChunkAcks()
     @Volatile private var generation = 0L
     private var heartbeat: Job? = null
     private var threadSubscription: String? = null
@@ -389,7 +395,12 @@ class T3Client(
         } finally { response.close() }
     }
     private fun parseFetched(response: Response): JsonObject {
-        if (!response.isSuccessful) throw HttpFailure(response.code, authorizer.shouldRetry(response), if (response.code in ERROR_BODY_STATUSES) errorBody(response) else null)
+        if (!response.isSuccessful) {
+            val body = if (response.code in ERROR_BODY_STATUSES || response.code == 401) errorBody(response) else null
+            // A 401 may say why the credential failed (`credentialFailureReason`); only that word is kept, never the body.
+            throw HttpFailure(response.code, authorizer.shouldRetry(response), body.takeIf { response.code in ERROR_BODY_STATUSES },
+                credentialFailureReason(body.takeIf { response.code == 401 }))
+        }
         return EffectRpc.json.parseToJsonElement(response.body?.string() ?: error("Empty server response")).jsonObject
     }
     private suspend fun execute(call: Call): JsonObject = withContext(Dispatchers.IO) {
@@ -469,8 +480,15 @@ class T3Client(
     /** A small JSON error body (T3 HttpApi errors), or null; it may hold host text, so it is never logged. */
     private fun errorBody(response: Response): JsonObject? =
         runCatching { EffectRpc.json.parseToJsonElement(response.peekBody(65_536).string()) as? JsonObject }.getOrNull()
-    /** [body]: the parsed error object of a 400, 404, 500 or 503 (T3 HttpApi errors; PR endpoints answer their typed errors with a 503). */
-    private class HttpFailure(val status: Int, val dpopRetry: Boolean = false, val body: JsonObject? = null) : IllegalStateException(if (status == 401 || status == 403) "Authorization expired or denied; pair again" else "Server HTTP error $status")
+    /**
+     * [body]: the parsed error object of a 400, 404, 500 or 503 (T3 HttpApi errors; PR endpoints answer their typed errors with a 503).
+     * [credentialFailureReason]: why a 401 rejected the credential; a known reason replaces the generic text.
+     */
+    private class HttpFailure(val status: Int, val dpopRetry: Boolean = false, val body: JsonObject? = null, val credentialFailureReason: String? = null) : IllegalStateException(when {
+        status == 401 && credentialFailureReason in KNOWN_CREDENTIAL_FAILURES -> credentialFailureMessage(credentialFailureReason)
+        status == 401 || status == 403 -> "Authorization expired or denied; pair again"
+        else -> "Server HTTP error $status"
+    })
     /** The server answered with a failure Exit: a definite answer, not a lost reply. */
     /**
      * A definite rejection: [error] is the first typed `Fail` error as sent (PR failures map it), [reason] the same error reduced to
@@ -543,7 +561,8 @@ class T3Client(
         connectThrough(environment, routes)
     }
 
-    private data class SelectedRoute(val route: EnvironmentRoute, val base: HttpUrl, val session: JsonObject)
+    /** [ackWindow]: the route's descriptor `capabilities.wsAckWindow`, resolved by [ChunkAcks.resolve] (1 when absent). */
+    private data class SelectedRoute(val route: EnvironmentRoute, val base: HttpUrl, val session: JsonObject, val ackWindow: Int)
     /** A route's preflight that did not verify, with why ([ConnectFailure]). */
     private class RouteFailure(val kind: ConnectFailure, val error: Exception, val incompatible: Boolean = false)
     /** [selectRoute] found no usable route; [error] is the one reported (its message is kept), [kind] the typed reason. */
@@ -572,6 +591,8 @@ class T3Client(
     private suspend fun selectRoute(environment: SavedEnvironment, routes: List<EnvironmentRoute>, epoch: Long): SelectedRoute = coroutineScope {
         // Per route: null while its preflight runs, then the verified base (HttpUrl) or the failure (Exception).
         val preflights = java.util.concurrent.atomic.AtomicReferenceArray<Any?>(routes.size)
+        // Per verified route: the Ack window its descriptor advertises; written before its preflight settles.
+        val ackWindows = java.util.concurrent.atomic.AtomicIntegerArray(routes.size)
         val settled = MutableStateFlow(0)
         routes.forEachIndexed { index, route ->
             launch {
@@ -584,6 +605,7 @@ class T3Client(
                     if (answer.string("environmentId") != environment.id) throw PairingException("Environment identity changed; pair again")
                     // The saved machine itself answered: an incompatible server is the same server on every route (T3 `unsupported`).
                     if (!supportsProtocol(answer)) throw RouteSelectionFailed(ConnectFailure.Identity, PairingException(UNSUPPORTED_PROTOCOL), incompatible = true)
+                    ackWindows.set(index, ChunkAcks.resolve(answer.obj("capabilities")["wsAckWindow"]))
                     base
                 } catch (error: CancellationException) { throw error }
                 catch (error: RouteSelectionFailed) { RouteFailure(error.kind, error.error, error.incompatible) }
@@ -618,7 +640,7 @@ class T3Client(
                 catch (error: Exception) { failures[index] = error; kinds[index] = ConnectFailure.Unreachable; answered[index] = true; continue }
                 if (session["authenticated"]?.jsonPrimitive?.booleanOrNull != true)
                     throw RouteSelectionFailed(ConnectFailure.AuthRejected, IllegalArgumentException("Authorization expired; pair again"))
-                return@coroutineScope SelectedRoute(routes[index], base, session)
+                return@coroutineScope SelectedRoute(routes[index], base, session, ackWindows.get(index))
             }
             routes.indices.forEach { index ->
                 if (failures[index] == null) (preflights.get(index) as? RouteFailure)?.let { failures[index] = it.error; kinds[index] = it.kind; incompatible[index] = it.incompatible }
@@ -680,7 +702,7 @@ class T3Client(
         // Set once the session check succeeded: any later failure is [ConnectFailure.AfterSession].
         var sessionChecked = false
         try {
-            val (route, base, session) = selectRoute(environment, routes, epoch)
+            val (route, base, session, ackWindow) = selectRoute(environment, routes, epoch)
             sessionChecked = true
             suspend fun ticketRequest(path: String) = authorizedFetch(environment, "POST", base.resolve(path)!!)
             val permissions = (session["permissions"] ?: session["scopes"]) as? JsonArray
@@ -696,20 +718,29 @@ class T3Client(
                 ticketRequest("/api/auth/websocket-ticket")
             }
             require(ticket.string("ticket").isNotBlank()) { "Missing WebSocket ticket" }
-            synchronized(lifecycleLock) { check(epoch == generation) { "Connection was cancelled" }; activeBase = base }
+            synchronized(lifecycleLock) { check(epoch == generation) { "Connection was cancelled" }; activeBase = base; chunkAcks = ChunkAcks(ackWindow) }
             val socketBase = base.newBuilder().encodedPath("/ws").query(null).build()
             // A DPoP session's RPC ticket is bound to the key; the upgrade cannot carry headers, so its proof (GET, the
             // http(s) /ws URL, `ath` over the ticket) travels in the `dpop` query parameter.
             val upgradeProof = if (environment.tokenType == AccessTokenType.DPoP) withContext(Dispatchers.IO) { authorizer.proof("GET", socketBase, ticket.string("ticket")) } else null
+            // `frameParts` (T3 `socketFrameParts.ts`): the server splits a large frame into parts, each a frame of its own, so
+            // a multi-MB snapshot keeps the socket visibly alive while it arrives. Old servers ignore it and send whole frames.
+            // `ackWindow` only where the descriptor advertises `wsAckWindow`: a server without it would stall on batched Acks.
             val endpoint = socketBase.newBuilder().addQueryParameter("wsTicket", ticket.string("ticket")).addQueryParameter("orchestrationProtocol", "2")
+                .addQueryParameter(FramePartJoiner.QUERY_PARAM, "1")
+                .apply { if (ackWindow > 1) addQueryParameter(ChunkAcks.QUERY_PARAM, ackWindow.toString()) }
                 .apply { if (upgradeProof != null) addQueryParameter("dpop", upgradeProof) }.build()
             val opened = CompletableDeferred<Unit>()
+            // This socket's parts; a new socket starts with a new joiner, and a superseded one drops what it held.
+            val parts = FramePartJoiner(maxFrameChars)
             socket = http.newWebSocket(Request.Builder().url(endpoint).build(), object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) { synchronized(lifecycleLock) { if (epoch == generation) opened.complete(Unit) else webSocket.cancel() } }
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     synchronized(lifecycleLock) {
-                        if (epoch == generation) { frameAt = System.currentTimeMillis(); awaitingReply = false; inboundFrames.update { it + 1 } }
-                        if (epoch == generation) try { EffectRpc.decode(text, maxFrameChars).forEach { if (epoch == generation) receive(it) } } catch (error: FrameTooLarge) { oversizedFrame(epoch, error) } catch (_: Exception) { fail(epoch, "Invalid server RPC response") }
+                        if (epoch != generation) { parts.reset(); return }
+                        // Every part is a frame on the wire, so each one proves the socket alive (T3 counts socket messages).
+                        frameAt = System.currentTimeMillis(); awaitingReply = false; inboundFrames.update { it + 1 }
+                        try { val whole = parts.accept(text) ?: return; EffectRpc.decode(whole, maxFrameChars).forEach { if (epoch == generation) receive(it) } } catch (error: FrameTooLarge) { oversizedFrame(epoch, error) } catch (_: Exception) { fail(epoch, "Invalid server RPC response") }
                     }
                 }
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { opened.completeExceptionally(IllegalStateException("Connection failed")); fail(epoch, "Connection lost; any pending command outcome is uncertain. Reconnect to refresh.") }
@@ -1107,8 +1138,15 @@ class T3Client(
         try { return block() } finally { mutationsInFlight.decrementAndGet() }
     }
     private fun send(frame: JsonObject) {
-        check(socket?.send(frame.toString()) == true) { "Connection is unavailable" }
-        if ((frame["_tag"] as? JsonPrimitive)?.contentOrNull == "Request") requestSent()
+        val tag = (frame["_tag"] as? JsonPrimitive)?.contentOrNull
+        // Marked before the frame goes out, so its first Chunk always finds it.
+        if (tag == "Request") synchronized(lifecycleLock) { chunkAcks.requested(frame.string("id"), frame.string("tag")) }
+        else if (tag == "Interrupt") synchronized(lifecycleLock) { chunkAcks.ended(frame.string("requestId")) }
+        try { check(socket?.send(frame.toString()) == true) { "Connection is unavailable" } } catch (error: Exception) {
+            if (tag == "Request") synchronized(lifecycleLock) { chunkAcks.ended(frame.string("id")) }
+            throw error
+        }
+        if (tag == "Request") requestSent()
     }
 
     /** Marks a reply awaited and starts [watchReplies] unless one runs. Nothing runs while no request is awaited. */
@@ -1217,9 +1255,11 @@ class T3Client(
                 else if (id == suggestionSubscription) (frame["values"] as? JsonArray)?.forEach { streams[id]?.invoke(it as? JsonObject ?: JsonObject(emptyMap())) }
                 else if (id == shellSubscription) applyShellChunk(id, frame.objects("values"))
                 else frame.objects("values").forEach { streams[id]?.invoke(it) }
-                send(EffectRpc.signal("Ack", id))
+                // One Ack per Chunk, or per window of Chunks when the server advertised `wsAckWindow`.
+                if (chunkAcks.chunk(id)) send(EffectRpc.signal("Ack", id))
             }
             "Exit" -> {
+                chunkAcks.ended(id)
                 val exit = frame.obj("exit")
                 // An optional PR refresh stream ends on its own; it never fails the session.
                 pullRequestStreams.remove(id)?.onEnd?.invoke(exit)
@@ -1244,7 +1284,7 @@ class T3Client(
                     else fail(generation, "Subscription ended; reconnect to refresh")
                 }
             }
-            "Defect", "ClientProtocolError" -> fail(generation, "Server protocol failure; reconnect to refresh")
+            "Defect", "ClientProtocolError" -> { chunkAcks.clear(); fail(generation, "Server protocol failure; reconnect to refresh") }
         }
     }
     /**
@@ -1613,7 +1653,13 @@ class T3Client(
         var synchronizedSeen = false
         refreshSignals = signals
         refreshJob = scope.launch {
+            var lastFetchAt = Long.MIN_VALUE / 2
             for (signal in signals) {
+                // A burst of events refetches at most once per interval; events during the wait conflate into this fetch,
+                // and any event after the revision is read below signals again, so the final state is always fetched.
+                val wait = lastFetchAt + threadRefreshIntervalMillis - System.nanoTime() / 1_000_000
+                if (wait > 0) { delay(wait); signals.tryReceive() }
+                lastFetchAt = System.nanoTime() / 1_000_000
                 val startedRevision = synchronized(lifecycleLock) { revision }
                 try {
                     val window = boundedWindow(threadId, epoch)
@@ -2750,8 +2796,8 @@ class T3Client(
         handoffMutation("thread move", handoffStartTimeoutMillis, startedThreadId = threadId) {
             threadHandoffStartPayload(threadId, environmentId, projectId, turnItemId) to "threadHandoff.start"
         }
-    override suspend fun cancelHandoff(threadId: String, turnItemId: String?) =
-        handoffMutation(if (turnItemId == null) "keep-here request" else "move decline", requestTimeoutMillis) { threadHandoffCancelPayload(threadId, turnItemId) to "threadHandoff.cancel" }
+    override suspend fun cancelHandoff(threadId: String, turnItemId: String?, handoffId: String?) =
+        handoffMutation(if (turnItemId == null) "keep-here request" else "move decline", requestTimeoutMillis) { threadHandoffCancelPayload(threadId, turnItemId, handoffId) to "threadHandoff.cancel" }
     override suspend fun adoptHandoff(environmentId: String, threadId: String) {
         refusableMutation(environmentId, "take-over", "threadHandoff.adopt", threadHandoffAdoptPayload(threadId), HANDOFF_ADOPT_ERROR_TAGS,
             "T3 did not let this thread be taken over.", ::ThreadHandoffRefused)
@@ -3622,6 +3668,8 @@ private const val PULL_REQUEST_DIFF_PATH = "/api/pull-requests/diff"
 private const val PR_DIFF_FAILED = "Couldn't load the pull request diff"
 /** Error statuses whose small JSON body ([HttpFailure.body]) is read: T3 HttpApi errors carry `{_tag, code, reason}`. */
 private val ERROR_BODY_STATUSES = setOf(400, 404, 500, 503)
+/** T3 `EnvironmentAuthCredentialFailureReason` values with their own message; others keep the generic 401 text. */
+private val KNOWN_CREDENTIAL_FAILURES = setOf("session_expired", "session_revoked")
 /** T3 `ORCHESTRATION_PROTOCOL_HEADER`; a required literal on `/api/orchestration` routes (missing: 400). */
 internal const val ORCHESTRATION_PROTOCOL_HEADER = "x-t3-orchestration-protocol"
 private val ORCHESTRATION_HEADERS = mapOf(ORCHESTRATION_PROTOCOL_HEADER to "2")

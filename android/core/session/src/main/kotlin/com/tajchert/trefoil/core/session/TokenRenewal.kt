@@ -28,7 +28,23 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /** The host definitely refused to renew (session expired or revoked, key not bound): auth-definite, pair again. */
-class TokenRenewalRejected : IllegalStateException("This device's sign-in expired or was revoked; pair again.")
+class TokenRenewalRejected(val credentialFailureReason: String? = null) : IllegalStateException(credentialFailureMessage(credentialFailureReason))
+
+/**
+ * What to tell the user for a rejected credential (T3 `EnvironmentAuthInvalidError.credentialFailureReason`,
+ * `session_expired` | `session_revoked`). Absent or unknown values (a newer server) keep the generic text.
+ */
+fun credentialFailureMessage(reason: String?): String = when (reason) {
+    "session_expired" -> "Session expired; pair again."
+    "session_revoked" -> "This device was revoked; pair again."
+    else -> "This device's sign-in expired or was revoked; pair again."
+}
+
+/** `credentialFailureReason` of an `invalid_credential` auth rejection body, or null. */
+fun credentialFailureReason(body: JsonObject?): String? {
+    if ((body?.get("reason") as? JsonPrimitive)?.takeIf { it.isString }?.content != "invalid_credential") return null
+    return (body["credentialFailureReason"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+}
 
 /** Renewal did not reach a definite answer (network, timeout, server error): keep the session and try again later. */
 class TokenRenewalUnavailable(cause: Throwable? = null) :
@@ -174,7 +190,14 @@ class EnvironmentTokenRenewer(
                 return withContext(NonCancellable) { withContext(Dispatchers.IO) {
                     try {
                         call.execute().use { response ->
-                            if (!response.isSuccessful) return@use response.code to if (authorizer.shouldRetry(response)) RETRY else null
+                            if (!response.isSuccessful) {
+                                if (authorizer.shouldRetry(response)) return@use response.code to RETRY
+                                // A refusal may say why (`credentialFailureReason`); an unreadable body only loses that detail.
+                                val rejection = if (response.code == 400 || response.code == 401 || response.code == 403) {
+                                    try { EffectRpc.json.parseToJsonElement(response.body?.string().orEmpty()) as? JsonObject } catch (_: kotlinx.serialization.SerializationException) { null }
+                                } else null
+                                return@use response.code to rejection
+                            }
                             response.code to (EffectRpc.json.parseToJsonElement(response.body?.string().orEmpty()) as? JsonObject)
                         }
                     } catch (error: IOException) {
@@ -188,7 +211,7 @@ class EnvironmentTokenRenewer(
         var (status, body) = exchange(request())
         // `replay` or clock skew: one retry with a fresh proof, as for any DPoP request.
         if (body === RETRY) { val retried = exchange(request()); status = retried.first; body = retried.second }
-        if (status == 400 || status == 401 || status == 403) throw TokenRenewalRejected()
+        if (status == 400 || status == 401 || status == 403) throw TokenRenewalRejected(credentialFailureReason(body))
         if (status !in 200..299 || body == null || body === RETRY) throw TokenRenewalUnavailable()
         val token = (body["access_token"] as? JsonPrimitive)?.takeIf { it.isString }?.content
         val expiresIn = (body["expires_in"] as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull
