@@ -20,7 +20,9 @@ private fun UsageShot(
 ) {
     val state = base
     PinnedTheme(darkTheme = dark) {
-        UsageScreen(if (offline) state.copy(connection = ConnectionStatus.Disconnected, canRead = false, canWrite = false) else state, usage, onBack = if (back) ({}) else null, onRefresh = {}, onSelectRange = {}, onRetry = {}, initialTab = tab)
+        UsageScreen(if (offline) state.copy(connection = ConnectionStatus.Disconnected, canRead = false, canWrite = false) else state, usage, onBack = if (back) ({}) else null, onRefresh = {}, onSelectRange = {}, onRetry = {}, initialTab = tab,
+            // Reordering is on, as in the app: two or more limit cards show the hint and their drag handles.
+            onLimitOrderChange = {})
     }
 }
 

@@ -5,14 +5,24 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,12 +36,25 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
@@ -196,7 +219,34 @@ private fun UsageLimits(
     onOrderChange: ((List<String>) -> Unit)? = null,
 ) {
     val titleModifier = Modifier.padding(start = 2.dp).let { if (titleHeight != null) it.height(titleHeight) else it }
-    val visible = orderLimitProviders(providers, order)
+    // Shown at once after a drop; the saved order catches up through [order].
+    var localOrder by remember(order) { mutableStateOf(order) }
+    val visible = orderLimitProviders(providers, localOrder)
+    val visibleIds = visible.map { it.instanceId }
+    val reorderable = onOrderChange != null && visible.size >= 2
+    val reorder = remember { LimitReorderState() }
+    reorder.ids = visibleIds
+    reorder.singleColumn = columns <= 1
+    reorder.gapPx = with(LocalDensity.current) { 12.dp.toPx() }
+    reorder.onMove = { from, to ->
+        val moved = moveLimitOrder(localOrder, visibleIds, from, to)
+        localOrder = moved
+        onOrderChange?.invoke(moved)
+    }
+    val listState = rememberLazyListState()
+    val gridState = rememberLazyStaggeredGridState()
+    val scrollable: ScrollableState = if (columns <= 1) listState else gridState
+    val edgeStep = with(LocalDensity.current) { 14.dp.toPx() }
+    // Dragging a card past the top or bottom edge scrolls the list, as long as the card's own slot stays on screen.
+    LaunchedEffect(reorder.dragging, scrollable) {
+        if (reorder.dragging == null) return@LaunchedEffect
+        while (true) {
+            withFrameNanos { }
+            val delta = reorder.edgeScroll(edgeStep)
+            if (delta != 0f) reorder.scrolled(scrollable.dispatchRawDelta(delta))
+        }
+    }
+    val container = modifier.onGloballyPositioned { reorder.viewport = Rect(it.positionInRoot(), it.size.toSize()) }
     val fixedClock = LocalFixedClock.current
     var now by remember { mutableLongStateOf(fixedClock ?: System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -207,20 +257,27 @@ private fun UsageLimits(
     }
     val freshness = usageFreshness(visible.mapNotNull { it.usageLimits }, now)
     val leading = listOfNotNull(error, (if (offline) "No limits cached yet." else "No provider limits reported.").takeIf { visible.isEmpty() }).map { LimitEntry.Note(it) }
-    val entries = leading + visible.map { LimitEntry.Card(it) } + listOfNotNull((freshness as? UsageFreshness.Shared)?.let { LimitEntry.Note(it.text) })
+    val hint = listOfNotNull(LimitEntry.Note("Drag to reorder. The top agent is the outer ring.").takeIf { reorderable })
+    val entries = leading + hint + visible.map { LimitEntry.Card(it) } + listOfNotNull((freshness as? UsageFreshness.Shared)?.let { LimitEntry.Note(it.text) })
     val key: (LimitEntry) -> Any = { when (it) { is LimitEntry.Note -> "note:${it.text}"; is LimitEntry.Card -> it.provider.instanceId } }
     val content: @Composable (LimitEntry) -> Unit = { entry ->
         when (entry) {
             is LimitEntry.Note -> UsageNote(entry.text)
-            is LimitEntry.Card -> ProviderLimitCard(entry.provider, freshness, now)
+            is LimitEntry.Card ->
+                if (!reorderable) ProviderLimitCard(entry.provider, freshness, now)
+                else ReorderableLimitCard(entry.provider.instanceId, reorder) { lifted ->
+                    ProviderLimitCard(entry.provider, freshness, now, lifted) {
+                        LimitDragHandle(entry.provider, visibleIds.indexOf(entry.provider.instanceId), visibleIds.size, reorder)
+                    }
+                }
         }
     }
-    if (columns <= 1) LazyColumn(modifier, contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    if (columns <= 1) LazyColumn(container, listState, contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         title?.let { item { SectionLabel(it, titleModifier) } }
         header?.let { item(key = "usage-access") { it() } }
         items(entries, key = key) { content(it) }
     } else LazyVerticalStaggeredGrid(
-        StaggeredGridCells.Fixed(columns), modifier, contentPadding = contentPadding,
+        StaggeredGridCells.Fixed(columns), container, gridState, contentPadding = contentPadding,
         verticalItemSpacing = 12.dp, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         title?.let { item(span = StaggeredGridItemSpan.FullLine) { SectionLabel(it, titleModifier) } }
@@ -229,14 +286,175 @@ private fun UsageLimits(
     }
 }
 
+/**
+ * Drag state of the limit cards. The list keeps its order while a card is dragged: the dragged card follows the finger
+ * and the others slide to where they would land, so the order is saved once, on release.
+ */
+private class LimitReorderState {
+    var ids: List<String> = emptyList()
+    var singleColumn = true
+    var gapPx = 0f
+    var onMove: (from: Int, to: Int) -> Unit = { _, _ -> }
+    /** Where each card is laid out (root coordinates), without its drag translation. */
+    val slots = HashMap<String, Rect>()
+    var viewport = Rect.Zero
+    var dragging by mutableStateOf<String?>(null)
+        private set
+    var offset by mutableStateOf(Offset.Zero)
+        private set
+    private var target by mutableIntStateOf(-1)
+
+    fun start(id: String) {
+        if (dragging != null || id !in ids) return
+        offset = Offset.Zero
+        target = ids.indexOf(id)
+        dragging = id
+    }
+
+    fun drag(amount: Offset) {
+        if (dragging == null) return
+        offset += amount
+        retarget()
+    }
+
+    /** The list scrolled under a held card: the card stays under the finger. */
+    fun scrolled(consumed: Float) {
+        if (consumed != 0f) drag(Offset(0f, consumed))
+    }
+
+    fun end(commit: Boolean) {
+        val from = ids.indexOf(dragging)
+        val to = target
+        dragging = null
+        offset = Offset.Zero
+        target = -1
+        if (commit && from >= 0 && to in ids.indices && from != to) onMove(from, to)
+    }
+
+    /** The dragged card takes the place of the card whose slot its center is over. */
+    private fun retarget() {
+        val center = (slots[dragging] ?: return).translate(offset).center
+        val over = ids.indexOfFirst { slots[it]?.contains(center) == true }
+        if (over >= 0) target = over
+    }
+
+    /** How far the list should scroll this frame; positive is forward. */
+    fun edgeScroll(maxStep: Float): Float {
+        val slot = slots[dragging] ?: return 0f
+        val card = slot.translate(offset)
+        return when {
+            card.bottom > viewport.bottom && slot.bottom > viewport.top + maxStep -> minOf(maxStep, card.bottom - viewport.bottom)
+            card.top < viewport.top && slot.top < viewport.bottom - maxStep -> -minOf(maxStep, viewport.top - card.top)
+            else -> 0f
+        }
+    }
+
+    /** Where card [id] slides to while another card is dragged. */
+    fun shift(id: String): Offset {
+        val from = ids.indexOf(dragging ?: return Offset.Zero)
+        val to = target
+        if (from < 0 || to !in ids.indices || from == to || id == dragging) return Offset.Zero
+        val moved = ids.toMutableList().apply { add(to, removeAt(from)) }
+        val index = moved.indexOf(id)
+        if (index < 0 || index == ids.indexOf(id)) return Offset.Zero
+        val own = slots[id] ?: return Offset.Zero
+        // A grid card takes the slot of the card that was at its new index; list cards restack, since heights differ.
+        if (!singleColumn) return (slots[ids[index]] ?: return Offset.Zero).topLeft - own.topLeft
+        val first = minOf(from, to)
+        var top = slots[ids[first]]?.top ?: return Offset.Zero
+        for (k in first until index) top += (slots[moved[k]]?.height ?: return Offset.Zero) + gapPx
+        return Offset(0f, top - own.top)
+    }
+}
+
+private val LimitCardShape = RoundedCornerShape(16.dp)
+
+/** A limit card that can be picked up with a long press (or at once by its handle) and dropped on another card's place. */
 @Composable
-private fun ProviderLimitCard(provider: ProviderInstance, freshness: UsageFreshness, now: Long) {
+private fun ReorderableLimitCard(id: String, reorder: LimitReorderState, content: @Composable (lifted: Boolean) -> Unit) {
+    val dragged = reorder.dragging == id
+    // Sliding is animated only during a drag; on release the list itself has the new order.
+    val shift by animateOffsetAsState(
+        if (dragged) Offset.Zero else reorder.shift(id),
+        if (reorder.dragging != null) spring(stiffness = Spring.StiffnessMediumLow) else snap(), label = "limit-card-shift",
+    )
+    val lift by animateDpAsState(if (dragged) 10.dp else 0.dp, label = "limit-card-lift")
+    val haptics = LocalHapticFeedback.current
+    DisposableEffect(id) { onDispose { reorder.slots.remove(id) } }
+    Box(
+        Modifier.zIndex(if (dragged) 1f else 0f)
+            .onGloballyPositioned { reorder.slots[id] = Rect(it.positionInRoot(), it.size.toSize()) }
+            .graphicsLayer {
+                val by = if (dragged) reorder.offset else shift
+                translationX = by.x
+                translationY = by.y
+                shadowElevation = lift.toPx()
+                shape = LimitCardShape
+            }
+            .pointerInput(id) {
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); reorder.start(id) },
+                    onDragEnd = { reorder.end(commit = true) }, onDragCancel = { reorder.end(commit = false) },
+                ) { change, amount -> change.consume(); reorder.drag(amount) }
+            },
+    ) { content(dragged) }
+}
+
+/** Grip in the card header: drags at once, and carries the Move up / Move down actions for TalkBack and Switch Access. */
+@Composable
+private fun LimitDragHandle(provider: ProviderInstance, index: Int, count: Int, reorder: LimitReorderState) {
+    val id = provider.instanceId
+    val name = provider.displayName ?: provider.driver
+    val color = Tf.colors.muted
+    Canvas(
+        Modifier.size(width = 40.dp, height = 28.dp).testTag("usage-limit-handle")
+            .semantics {
+                contentDescription = "Reorder $name"
+                stateDescription = "Position ${index + 1} of $count"
+                customActions = listOfNotNull(
+                    CustomAccessibilityAction("Move up") { reorder.onMove(index, index - 1); true }.takeIf { index > 0 },
+                    CustomAccessibilityAction("Move down") { reorder.onMove(index, index + 1); true }.takeIf { index < count - 1 },
+                )
+            }
+            .handPointer()
+            .pointerInput(id) {
+                detectDragGestures(
+                    onDragStart = { reorder.start(id) }, onDragEnd = { reorder.end(commit = true) }, onDragCancel = { reorder.end(commit = false) },
+                ) { change, amount -> change.consume(); reorder.drag(amount) }
+            },
+    ) {
+        // Six dots, right-aligned so the grip sits on the card's content edge.
+        val step = 6.dp.toPx()
+        val right = size.width - 3.dp.toPx()
+        for (column in 0..1) for (row in -1..1) drawCircle(color, 1.6.dp.toPx(), Offset(right - column * step, size.height / 2 + row * step))
+    }
+}
+
+/** The provider's ring as drawn in the thread list header: the share left of its tightest window, in the pace color. */
+@Composable
+private fun LimitRingMark(arc: LimitArc) {
+    val track = Tf.colors.s3
+    val color = arc.pace.color(Tf.colors)
+    Canvas(Modifier.size(16.dp).semantics { contentDescription = "Ring: ${arc.remainingPercent}% left, ${limitPaceLabel(arc.pace)}" }) {
+        val stroke = 3.dp.toPx()
+        val inset = Offset(stroke / 2, stroke / 2)
+        val ring = Size(size.width - stroke, size.height - stroke)
+        drawArc(track, 0f, 360f, false, inset, ring, style = Stroke(stroke))
+        if (arc.remainingPercent > 0) drawArc(color, -90f, 360f * arc.remainingPercent / 100f, false, inset, ring, style = Stroke(stroke, cap = StrokeCap.Round))
+        else drawArc(color, 0f, 360f, false, inset, ring, style = Stroke(stroke))
+    }
+}
+
+@Composable
+private fun ProviderLimitCard(provider: ProviderInstance, freshness: UsageFreshness, now: Long, lifted: Boolean = false, handle: (@Composable () -> Unit)? = null) {
     val limits = requireNotNull(provider.usageLimits)
-    Surface(Modifier.testTag("usage-limit-card"), shape = RoundedCornerShape(16.dp), color = Tf.colors.s1, border = BorderStroke(1.dp, Tf.colors.line)) {
+    Surface(Modifier.testTag("usage-limit-card"), shape = LimitCardShape, color = Tf.colors.s1, border = BorderStroke(1.dp, if (lifted) Tf.colors.accent else Tf.colors.line)) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ProviderMark(provider.driver, null, Modifier.size(22.dp))
-                Text(provider.displayName ?: provider.driver, style = TrefoilType.rowTitle, color = Tf.colors.text)
+                Text(provider.displayName ?: provider.driver, Modifier.weight(1f, fill = handle != null), style = TrefoilType.rowTitle, color = Tf.colors.text)
+                providerLimitArc(provider, now)?.let { LimitRingMark(it) }
+                handle?.invoke()
             }
             limits.windows.forEach { UsageWindow(it, now) }
             if (limits.windows.isEmpty()) limits.notice?.let { UsageNote(it) }
