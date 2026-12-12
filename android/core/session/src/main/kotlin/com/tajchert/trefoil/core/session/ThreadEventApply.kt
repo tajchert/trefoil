@@ -327,7 +327,7 @@ internal object ThreadEventApply {
     }
 
     private fun reasoningPreviewMatches(preview: String, text: String): Boolean {
-        fun collapse(value: String) = value.replace(Regex("\\s+"), " ").trim()
+        fun collapse(value: String) = value.replace(Regex("(?U)\\s+"), " ").trim()
         return collapse(text).startsWith(collapse(preview.removeSuffix("…")))
     }
 
