@@ -128,6 +128,8 @@ class T3Client(
     private val http = (http ?: OkHttpClient()).newBuilder().followRedirects(false).followSslRedirects(false).build()
     private val fileDownloads = mutableSetOf<Call>()
     @Volatile private var socket: WebSocket? = null
+    /** The live socket's Ack batching (`?ackWindow`); replaced with each socket. Guarded by [lifecycleLock]. */
+    private var chunkAcks = ChunkAcks()
     @Volatile private var generation = 0L
     private var heartbeat: Job? = null
     private var threadSubscription: String? = null
@@ -543,7 +545,8 @@ class T3Client(
         connectThrough(environment, routes)
     }
 
-    private data class SelectedRoute(val route: EnvironmentRoute, val base: HttpUrl, val session: JsonObject)
+    /** [ackWindow]: the route's descriptor `capabilities.wsAckWindow`, resolved by [ChunkAcks.resolve] (1 when absent). */
+    private data class SelectedRoute(val route: EnvironmentRoute, val base: HttpUrl, val session: JsonObject, val ackWindow: Int)
     /** A route's preflight that did not verify, with why ([ConnectFailure]). */
     private class RouteFailure(val kind: ConnectFailure, val error: Exception, val incompatible: Boolean = false)
     /** [selectRoute] found no usable route; [error] is the one reported (its message is kept), [kind] the typed reason. */
@@ -572,6 +575,8 @@ class T3Client(
     private suspend fun selectRoute(environment: SavedEnvironment, routes: List<EnvironmentRoute>, epoch: Long): SelectedRoute = coroutineScope {
         // Per route: null while its preflight runs, then the verified base (HttpUrl) or the failure (Exception).
         val preflights = java.util.concurrent.atomic.AtomicReferenceArray<Any?>(routes.size)
+        // Per verified route: the Ack window its descriptor advertises; written before its preflight settles.
+        val ackWindows = java.util.concurrent.atomic.AtomicIntegerArray(routes.size)
         val settled = MutableStateFlow(0)
         routes.forEachIndexed { index, route ->
             launch {
@@ -584,6 +589,7 @@ class T3Client(
                     if (answer.string("environmentId") != environment.id) throw PairingException("Environment identity changed; pair again")
                     // The saved machine itself answered: an incompatible server is the same server on every route (T3 `unsupported`).
                     if (!supportsProtocol(answer)) throw RouteSelectionFailed(ConnectFailure.Identity, PairingException(UNSUPPORTED_PROTOCOL), incompatible = true)
+                    ackWindows.set(index, ChunkAcks.resolve(answer.obj("capabilities")["wsAckWindow"]))
                     base
                 } catch (error: CancellationException) { throw error }
                 catch (error: RouteSelectionFailed) { RouteFailure(error.kind, error.error, error.incompatible) }
@@ -618,7 +624,7 @@ class T3Client(
                 catch (error: Exception) { failures[index] = error; kinds[index] = ConnectFailure.Unreachable; answered[index] = true; continue }
                 if (session["authenticated"]?.jsonPrimitive?.booleanOrNull != true)
                     throw RouteSelectionFailed(ConnectFailure.AuthRejected, IllegalArgumentException("Authorization expired; pair again"))
-                return@coroutineScope SelectedRoute(routes[index], base, session)
+                return@coroutineScope SelectedRoute(routes[index], base, session, ackWindows.get(index))
             }
             routes.indices.forEach { index ->
                 if (failures[index] == null) (preflights.get(index) as? RouteFailure)?.let { failures[index] = it.error; kinds[index] = it.kind; incompatible[index] = it.incompatible }
@@ -680,7 +686,7 @@ class T3Client(
         // Set once the session check succeeded: any later failure is [ConnectFailure.AfterSession].
         var sessionChecked = false
         try {
-            val (route, base, session) = selectRoute(environment, routes, epoch)
+            val (route, base, session, ackWindow) = selectRoute(environment, routes, epoch)
             sessionChecked = true
             suspend fun ticketRequest(path: String) = authorizedFetch(environment, "POST", base.resolve(path)!!)
             val permissions = (session["permissions"] ?: session["scopes"]) as? JsonArray
@@ -696,20 +702,29 @@ class T3Client(
                 ticketRequest("/api/auth/websocket-ticket")
             }
             require(ticket.string("ticket").isNotBlank()) { "Missing WebSocket ticket" }
-            synchronized(lifecycleLock) { check(epoch == generation) { "Connection was cancelled" }; activeBase = base }
+            synchronized(lifecycleLock) { check(epoch == generation) { "Connection was cancelled" }; activeBase = base; chunkAcks = ChunkAcks(ackWindow) }
             val socketBase = base.newBuilder().encodedPath("/ws").query(null).build()
             // A DPoP session's RPC ticket is bound to the key; the upgrade cannot carry headers, so its proof (GET, the
             // http(s) /ws URL, `ath` over the ticket) travels in the `dpop` query parameter.
             val upgradeProof = if (environment.tokenType == AccessTokenType.DPoP) withContext(Dispatchers.IO) { authorizer.proof("GET", socketBase, ticket.string("ticket")) } else null
+            // `frameParts` (T3 `socketFrameParts.ts`): the server splits a large frame into parts, each a frame of its own, so
+            // a multi-MB snapshot keeps the socket visibly alive while it arrives. Old servers ignore it and send whole frames.
+            // `ackWindow` only where the descriptor advertises `wsAckWindow`: a server without it would stall on batched Acks.
             val endpoint = socketBase.newBuilder().addQueryParameter("wsTicket", ticket.string("ticket")).addQueryParameter("orchestrationProtocol", "2")
+                .addQueryParameter(FramePartJoiner.QUERY_PARAM, "1")
+                .apply { if (ackWindow > 1) addQueryParameter(ChunkAcks.QUERY_PARAM, ackWindow.toString()) }
                 .apply { if (upgradeProof != null) addQueryParameter("dpop", upgradeProof) }.build()
             val opened = CompletableDeferred<Unit>()
+            // This socket's parts; a new socket starts with a new joiner, and a superseded one drops what it held.
+            val parts = FramePartJoiner(maxFrameChars)
             socket = http.newWebSocket(Request.Builder().url(endpoint).build(), object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) { synchronized(lifecycleLock) { if (epoch == generation) opened.complete(Unit) else webSocket.cancel() } }
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     synchronized(lifecycleLock) {
-                        if (epoch == generation) { frameAt = System.currentTimeMillis(); awaitingReply = false; inboundFrames.update { it + 1 } }
-                        if (epoch == generation) try { EffectRpc.decode(text, maxFrameChars).forEach { if (epoch == generation) receive(it) } } catch (error: FrameTooLarge) { oversizedFrame(epoch, error) } catch (_: Exception) { fail(epoch, "Invalid server RPC response") }
+                        if (epoch != generation) { parts.reset(); return }
+                        // Every part is a frame on the wire, so each one proves the socket alive (T3 counts socket messages).
+                        frameAt = System.currentTimeMillis(); awaitingReply = false; inboundFrames.update { it + 1 }
+                        try { val whole = parts.accept(text) ?: return; EffectRpc.decode(whole, maxFrameChars).forEach { if (epoch == generation) receive(it) } } catch (error: FrameTooLarge) { oversizedFrame(epoch, error) } catch (_: Exception) { fail(epoch, "Invalid server RPC response") }
                     }
                 }
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { opened.completeExceptionally(IllegalStateException("Connection failed")); fail(epoch, "Connection lost; any pending command outcome is uncertain. Reconnect to refresh.") }
@@ -1107,8 +1122,15 @@ class T3Client(
         try { return block() } finally { mutationsInFlight.decrementAndGet() }
     }
     private fun send(frame: JsonObject) {
-        check(socket?.send(frame.toString()) == true) { "Connection is unavailable" }
-        if ((frame["_tag"] as? JsonPrimitive)?.contentOrNull == "Request") requestSent()
+        val tag = (frame["_tag"] as? JsonPrimitive)?.contentOrNull
+        // Marked before the frame goes out, so its first Chunk always finds it.
+        if (tag == "Request") synchronized(lifecycleLock) { chunkAcks.requested(frame.string("id"), frame.string("tag")) }
+        else if (tag == "Interrupt") synchronized(lifecycleLock) { chunkAcks.ended(frame.string("requestId")) }
+        try { check(socket?.send(frame.toString()) == true) { "Connection is unavailable" } } catch (error: Exception) {
+            if (tag == "Request") synchronized(lifecycleLock) { chunkAcks.ended(frame.string("id")) }
+            throw error
+        }
+        if (tag == "Request") requestSent()
     }
 
     /** Marks a reply awaited and starts [watchReplies] unless one runs. Nothing runs while no request is awaited. */
@@ -1217,9 +1239,11 @@ class T3Client(
                 else if (id == suggestionSubscription) (frame["values"] as? JsonArray)?.forEach { streams[id]?.invoke(it as? JsonObject ?: JsonObject(emptyMap())) }
                 else if (id == shellSubscription) applyShellChunk(id, frame.objects("values"))
                 else frame.objects("values").forEach { streams[id]?.invoke(it) }
-                send(EffectRpc.signal("Ack", id))
+                // One Ack per Chunk, or per window of Chunks when the server advertised `wsAckWindow`.
+                if (chunkAcks.chunk(id)) send(EffectRpc.signal("Ack", id))
             }
             "Exit" -> {
+                chunkAcks.ended(id)
                 val exit = frame.obj("exit")
                 // An optional PR refresh stream ends on its own; it never fails the session.
                 pullRequestStreams.remove(id)?.onEnd?.invoke(exit)
@@ -1244,7 +1268,7 @@ class T3Client(
                     else fail(generation, "Subscription ended; reconnect to refresh")
                 }
             }
-            "Defect", "ClientProtocolError" -> fail(generation, "Server protocol failure; reconnect to refresh")
+            "Defect", "ClientProtocolError" -> { chunkAcks.clear(); fail(generation, "Server protocol failure; reconnect to refresh") }
         }
     }
     /**

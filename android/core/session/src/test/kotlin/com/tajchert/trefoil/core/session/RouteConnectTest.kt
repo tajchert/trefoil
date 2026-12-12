@@ -50,6 +50,10 @@ class RouteConnectTest {
         val pings = java.util.concurrent.atomic.AtomicInteger()
         /** Each ping's number, sent after any pong for it went out. */
         val pingsSeen = Channel<Int>(Channel.UNLIMITED)
+        /** The requestId of every Ack the client sent. */
+        val acks = CopyOnWriteArrayList<String>()
+        /** The query of the last `/ws` upgrade. */
+        val upgrade: HttpUrl get() = requests.last { it.path.orEmpty().startsWith("/ws?") }.requestUrl!!
         init {
             server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
@@ -80,6 +84,7 @@ class RouteConnectTest {
                     if (answerPings && !stalled) webSocket.send("""{"_tag":"Pong"}""")
                     pingsSeen.trySend(number); return
                 }
+                if (frame.string("_tag") == "Ack") { acks += frame.string("requestId"); return }
                 if (stalled) { if (frame.string("tag") == "orchestration.dispatchCommand") dispatched.trySend(frame.string("id")); return }
                 if (frame.string("_tag") != "Request") return
                 val id = frame.string("id")
@@ -543,6 +548,69 @@ class RouteConnectTest {
         assertEquals("The pong proves the socket alive", ConnectionStatus.Connected, client.state.value.connection)
         socket.send("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Success","value":{"sequence":1}}}""")
         assertTrue(withTimeout(5_000) { send.await() }.isSuccess)
+    }
+
+    /** T3 `splitSocketFrame` by characters (the fixtures are ASCII): every part but the last starts with U+001E. */
+    private fun parts(frame: String, size: Int): List<String> {
+        val chunks = frame.chunked(size)
+        return chunks.dropLast(1).map { "\u001e$it" } + chunks.last()
+    }
+
+    @Test fun aLargeReplyArrivingInPartsSurvivesTheStallProbeWhereTheSameWholeFrameFails() = runBlocking {
+        val spread = UNANSWERED_REQUEST_MS + SILENT_SOCKET_CHECK_AFTER_MS + 800 + 1_200
+        val partCount = 12
+        for (parted in listOf(true, false)) {
+            val host = Host(); host.answerDispatch = false
+            val client = connected(host, RouteKind.Lan, client(probeTimeout = 800))
+            assertEquals("1", host.upgrade.queryParameter("frameParts"))
+            val socket = host.socket.await()
+            val send = scope.async { runCatching { client.sendMessage("fixture") } }
+            val id = withTimeout(5_000) { host.dispatched.receive() }
+            // While one frame streams in, the host's pong queues behind it.
+            host.answerPings = false
+            val reply = """{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Success","value":{"sequence":1,"pad":"${"p".repeat(6_000)}"}}}"""
+            val started = System.nanoTime()
+            if (parted) parts(reply, reply.length / partCount + 1).forEach { delay(spread / partCount); socket.send(it) }
+            else { delay(spread); socket.send(reply) }
+            val outcome = withTimeout(5_000) { send.await() }
+            if (parted) {
+                assertTrue("Delivered over ${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)} ms: ${outcome.exceptionOrNull()}", outcome.isSuccess)
+                assertEquals(ConnectionStatus.Connected, client.state.value.connection)
+                assertEquals("No part made the client probe the socket", 0, host.pings.get())
+            } else {
+                assertTrue("${outcome.exceptionOrNull()}", outcome.exceptionOrNull() is UncertainOutcomeException)
+                assertEquals("A silent socket is still replaced", ConnectionStatus.Error, client.state.value.connection)
+            }
+        }
+    }
+
+    @Test fun aPartialFrameDiesWithItsSocket() = runBlocking {
+        val host = Host()
+        val client = connected(host, RouteKind.Lan)
+        val stream = host.configStream.await()
+        host.socket.await().send("\u001e{\"_tag\":\"Chunk\",\"requestId\":\"$stream\",\"values\":[")
+        client.reconnect()
+        // The next socket's frames decode on their own; a held part prefixed to them would fail the connection.
+        withTimeout(5_000) { client.state.first { it.connection == ConnectionStatus.Connected && it.canWrite } }
+        delay(200)
+        assertEquals(ConnectionStatus.Connected, client.state.value.connection)
+    }
+
+    @Test fun anAckWindowIsAskedForOnlyWhereAdvertisedAndBatchesStreamAcks() = runBlocking {
+        for (advertised in listOf(true, false)) {
+            val capabilities = if (advertised) ""","capabilities":{"wsAckWindow":4}""" else ""
+            val host = Host(descriptor = { json("""{"environmentId":"env-1","orchestrationProtocolVersion":2$capabilities}""") })
+            connected(host, RouteKind.Lan)
+            assertEquals(if (advertised) "4" else null, host.upgrade.queryParameter("ackWindow"))
+            val socket = host.socket.await()
+            val stream = host.configStream.await()
+            // The config snapshot was the stream's first Chunk; seven more make eight.
+            repeat(7) { socket.send("""{"_tag":"Chunk","requestId":"$stream","values":[]}""") }
+            val expected = if (advertised) 2 else 8
+            withTimeout(5_000) { while (host.acks.count { it == stream } < expected) delay(10) }
+            delay(200)
+            assertEquals(expected, host.acks.count { it == stream })
+        }
     }
 
     @Test fun anIdleSocketIsNeverProbed() = runBlocking {
