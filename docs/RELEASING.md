@@ -1,5 +1,12 @@
 # Android releases
 
+Release `0.35.0` (`versionCode = 56`) replaces the thread-list limit chip with one concentric arc per provider, like
+an activity ring. Each arc shows the share left of that provider's tightest window (a 5h window at 10% beats a weekly
+one at 40%) in a pace color: green on pace, amber when used too fast, red when the limit is reached. The order of the
+cards in Limits & usage, set by drag and drop or Move up / Move down, sets the ring order (top is the outer ring). The
+rail, drawer and Machines tile use the same pace colors. Check the rings and a drag reorder against a real
+environment with several providers on a device; the drag was only exercised with fixtures on an emulator.
+
 Release `0.34.0` (`versionCode = 55`) catches up with T3 Code nightly `v0.1.16-nightly.20261212` and speeds up
 connecting and syncing. The socket asks for split frames (`frameParts`), so the stall check no longer drops a
 connection that is still receiving a large shell or thread snapshot, and it batches stream Acks when the server
