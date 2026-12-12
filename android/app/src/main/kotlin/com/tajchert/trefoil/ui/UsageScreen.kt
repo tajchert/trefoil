@@ -10,19 +10,15 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.gestures.ScrollableState
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
-import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
-import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
-import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
-import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -202,7 +198,7 @@ private fun UsageTwoColumn(
 
 private sealed interface LimitEntry {
     data class Note(val text: String) : LimitEntry
-    data class Card(val provider: ProviderInstance) : LimitEntry
+    data class Cards(val row: Int, val cards: List<ProviderInstance>) : LimitEntry
 }
 
 /**
@@ -219,31 +215,33 @@ private fun UsageLimits(
     onOrderChange: ((List<String>) -> Unit)? = null,
 ) {
     val titleModifier = Modifier.padding(start = 2.dp).let { if (titleHeight != null) it.height(titleHeight) else it }
-    // Shown at once after a drop; the saved order catches up through [order].
-    var localOrder by remember(order) { mutableStateOf(order) }
-    val visible = orderLimitProviders(providers, localOrder)
+    // A drop shows at once and stays until the saved order has caught up with it, so two quick moves do not revert.
+    var pendingOrder by remember { mutableStateOf<List<String>?>(null) }
+    SideEffect { if (pendingOrder == order) pendingOrder = null }
+    val currentOrder = pendingOrder ?: order
+    val visible = orderLimitProviders(providers, currentOrder)
     val visibleIds = visible.map { it.instanceId }
     val reorderable = onOrderChange != null && visible.size >= 2
     val reorder = remember { LimitReorderState() }
-    reorder.ids = visibleIds
-    reorder.singleColumn = columns <= 1
-    reorder.gapPx = with(LocalDensity.current) { 12.dp.toPx() }
-    reorder.onMove = { from, to ->
-        val moved = moveLimitOrder(localOrder, visibleIds, from, to)
-        localOrder = moved
-        onOrderChange?.invoke(moved)
+    val gapPx = with(LocalDensity.current) { 12.dp.toPx() }
+    SideEffect {
+        reorder.update(visibleIds, singleColumn = columns <= 1)
+        reorder.gapPx = gapPx
+        reorder.onMove = { from, to ->
+            val moved = moveLimitOrder(currentOrder, visibleIds, from, to)
+            pendingOrder = moved
+            onOrderChange?.invoke(moved)
+        }
     }
     val listState = rememberLazyListState()
-    val gridState = rememberLazyStaggeredGridState()
-    val scrollable: ScrollableState = if (columns <= 1) listState else gridState
     val edgeStep = with(LocalDensity.current) { 14.dp.toPx() }
     // Dragging a card past the top or bottom edge scrolls the list, as long as the card's own slot stays on screen.
-    LaunchedEffect(reorder.dragging, scrollable) {
+    LaunchedEffect(reorder.dragging) {
         if (reorder.dragging == null) return@LaunchedEffect
         while (true) {
             withFrameNanos { }
             val delta = reorder.edgeScroll(edgeStep)
-            if (delta != 0f) reorder.scrolled(scrollable.dispatchRawDelta(delta))
+            if (delta != 0f) reorder.scrolled(listState.dispatchRawDelta(delta))
         }
     }
     val container = modifier.onGloballyPositioned { reorder.viewport = Rect(it.positionInRoot(), it.size.toSize()) }
@@ -258,31 +256,36 @@ private fun UsageLimits(
     val freshness = usageFreshness(visible.mapNotNull { it.usageLimits }, now)
     val leading = listOfNotNull(error, (if (offline) "No limits cached yet." else "No provider limits reported.").takeIf { visible.isEmpty() }).map { LimitEntry.Note(it) }
     val hint = listOfNotNull(LimitEntry.Note("Drag to reorder. The top agent is the outer ring.").takeIf { reorderable })
-    val entries = leading + hint + visible.map { LimitEntry.Card(it) } + listOfNotNull((freshness as? UsageFreshness.Shared)?.let { LimitEntry.Note(it.text) })
-    val key: (LimitEntry) -> Any = { when (it) { is LimitEntry.Note -> "note:${it.text}"; is LimitEntry.Card -> it.provider.instanceId } }
-    val content: @Composable (LimitEntry) -> Unit = { entry ->
-        when (entry) {
-            is LimitEntry.Note -> UsageNote(entry.text)
-            is LimitEntry.Card ->
-                if (!reorderable) ProviderLimitCard(entry.provider, freshness, now)
-                else ReorderableLimitCard(entry.provider.instanceId, reorder) { lifted ->
-                    ProviderLimitCard(entry.provider, freshness, now, lifted) {
-                        LimitDragHandle(entry.provider, visibleIds.indexOf(entry.provider.instanceId), visibleIds.size, reorder)
-                    }
-                }
-        }
-    }
-    if (columns <= 1) LazyColumn(container, listState, contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    // Cards fill rows left to right, so the reading order of the grid is the order of the rings.
+    val rows = visible.chunked(columns.coerceAtLeast(1)).mapIndexed { index, cards -> LimitEntry.Cards(index, cards) }
+    val entries = leading + hint + rows + listOfNotNull((freshness as? UsageFreshness.Shared)?.let { LimitEntry.Note(it.text) })
+    // Rows are keyed by position: a reorder changes what a row holds, not which rows exist, so the list does not jump.
+    val entryKey: (LimitEntry) -> Any = { when (it) { is LimitEntry.Note -> "note:${it.text}"; is LimitEntry.Cards -> "cards:${it.row}" } }
+    LazyColumn(container, listState, contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         title?.let { item { SectionLabel(it, titleModifier) } }
         header?.let { item(key = "usage-access") { it() } }
-        items(entries, key = key) { content(it) }
-    } else LazyVerticalStaggeredGrid(
-        StaggeredGridCells.Fixed(columns), container, gridState, contentPadding = contentPadding,
-        verticalItemSpacing = 12.dp, horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        title?.let { item(span = StaggeredGridItemSpan.FullLine) { SectionLabel(it, titleModifier) } }
-        header?.let { item(key = "usage-access", span = StaggeredGridItemSpan.FullLine) { it() } }
-        staggeredItems(entries, key = key, span = { if (it is LimitEntry.Note) StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane }) { content(it) }
+        items(entries, key = entryKey) { entry ->
+            when (entry) {
+                is LimitEntry.Note -> UsageNote(entry.text)
+                // The row of the held card draws over the rows below it.
+                is LimitEntry.Cards -> Row(
+                    Modifier.zIndex(if (entry.cards.any { it.instanceId == reorder.dragging }) 1f else 0f),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    entry.cards.forEach { provider ->
+                        key(provider.instanceId) {
+                            if (!reorderable) Box(Modifier.weight(1f)) { ProviderLimitCard(provider, freshness, now) }
+                            else ReorderableLimitCard(provider.instanceId, reorder, Modifier.weight(1f)) { lifted ->
+                                ProviderLimitCard(provider, freshness, now, lifted) {
+                                    LimitDragHandle(provider, visibleIds.indexOf(provider.instanceId), visibleIds.size, reorder)
+                                }
+                            }
+                        }
+                    }
+                    repeat(columns - entry.cards.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
     }
 }
 
@@ -290,9 +293,11 @@ private fun UsageLimits(
  * Drag state of the limit cards. The list keeps its order while a card is dragged: the dragged card follows the finger
  * and the others slide to where they would land, so the order is saved once, on release.
  */
-private class LimitReorderState {
+internal class LimitReorderState {
     var ids: List<String> = emptyList()
+        private set
     var singleColumn = true
+        private set
     var gapPx = 0f
     var onMove: (from: Int, to: Int) -> Unit = { _, _ -> }
     /** Where each card is laid out (root coordinates), without its drag translation. */
@@ -303,38 +308,73 @@ private class LimitReorderState {
     var offset by mutableStateOf(Offset.Zero)
         private set
     private var target by mutableIntStateOf(-1)
+    /** The gesture that picked the card up; other fingers and detectors are ignored until it ends. */
+    private var owner: Any? = null
 
-    fun start(id: String) {
-        if (dragging != null || id !in ids) return
+    /** The cards on screen. A drag does not survive a change of them: its indices would point at other cards. */
+    fun update(ids: List<String>, singleColumn: Boolean) {
+        if (ids != this.ids || singleColumn != this.singleColumn) cancel()
+        this.ids = ids
+        this.singleColumn = singleColumn
+    }
+
+    /** Picks card [id] up. Returns the token to pass to [drag] and [end], or null while another gesture holds a card. */
+    fun start(id: String): Any? {
+        if (dragging != null || id !in ids) return null
         offset = Offset.Zero
         target = ids.indexOf(id)
         dragging = id
+        return Any().also { owner = it }
     }
 
-    fun drag(amount: Offset) {
-        if (dragging == null) return
-        offset += amount
-        retarget()
+    fun drag(by: Any?, amount: Offset) {
+        if (by != null && by === owner) move(amount)
+    }
+
+    fun end(by: Any?, commit: Boolean) {
+        if (by != null && by === owner) finish(commit)
+    }
+
+    fun cancel() = finish(commit = false)
+
+    /** Card [id] left the screen: its slot is gone, and so is a drag of it (its gesture never reports an end). */
+    fun dispose(id: String) {
+        slots.remove(id)
+        if (dragging == id) cancel()
     }
 
     /** The list scrolled under a held card: the card stays under the finger. */
     fun scrolled(consumed: Float) {
-        if (consumed != 0f) drag(Offset(0f, consumed))
+        if (consumed != 0f && dragging != null) move(Offset(0f, consumed))
     }
 
-    fun end(commit: Boolean) {
+    private fun move(amount: Offset) {
+        offset += amount
+        retarget()
+    }
+
+    private fun finish(commit: Boolean) {
         val from = ids.indexOf(dragging)
         val to = target
+        owner = null
         dragging = null
         offset = Offset.Zero
         target = -1
         if (commit && from >= 0 && to in ids.indices && from != to) onMove(from, to)
     }
 
-    /** The dragged card takes the place of the card whose slot its center is over. */
+    /** The dragged card takes the place of the card its center is over; in a list only the height counts. */
     private fun retarget() {
         val center = (slots[dragging] ?: return).translate(offset).center
-        val over = ids.indexOfFirst { slots[it]?.contains(center) == true }
+        val over = if (!singleColumn) ids.indexOfFirst { slots[it]?.contains(center) == true } else {
+            val first = ids.firstOrNull()?.let { slots[it] }
+            val last = ids.lastOrNull()?.let { slots[it] }
+            when {
+                first != null && center.y < first.top -> 0
+                last != null && center.y > last.bottom -> ids.lastIndex
+                else -> ids.indexOfFirst { id -> slots[id]?.let { center.y >= it.top && center.y <= it.bottom } == true }
+            }
+        }
         if (over >= 0) target = over
     }
 
@@ -371,7 +411,7 @@ private val LimitCardShape = RoundedCornerShape(16.dp)
 
 /** A limit card that can be picked up with a long press (or at once by its handle) and dropped on another card's place. */
 @Composable
-private fun ReorderableLimitCard(id: String, reorder: LimitReorderState, content: @Composable (lifted: Boolean) -> Unit) {
+private fun ReorderableLimitCard(id: String, reorder: LimitReorderState, modifier: Modifier = Modifier, content: @Composable (lifted: Boolean) -> Unit) {
     val dragged = reorder.dragging == id
     // Sliding is animated only during a drag; on release the list itself has the new order.
     val shift by animateOffsetAsState(
@@ -380,22 +420,28 @@ private fun ReorderableLimitCard(id: String, reorder: LimitReorderState, content
     )
     val lift by animateDpAsState(if (dragged) 10.dp else 0.dp, label = "limit-card-lift")
     val haptics = LocalHapticFeedback.current
-    DisposableEffect(id) { onDispose { reorder.slots.remove(id) } }
+    DisposableEffect(id) { onDispose { reorder.dispose(id) } }
     Box(
-        Modifier.zIndex(if (dragged) 1f else 0f)
+        modifier.zIndex(if (dragged) 1f else 0f)
             .onGloballyPositioned { reorder.slots[id] = Rect(it.positionInRoot(), it.size.toSize()) }
             .graphicsLayer {
-                val by = if (dragged) reorder.offset else shift
+                // Nothing is translated outside a drag: the frame that lays out the new order must not also slide.
+                val by = when (reorder.dragging) { null -> Offset.Zero; id -> reorder.offset; else -> shift }
                 translationX = by.x
                 translationY = by.y
                 shadowElevation = lift.toPx()
                 shape = LimitCardShape
             }
             .pointerInput(id) {
+                var owner: Any? = null
                 detectDragGesturesAfterLongPress(
-                    onDragStart = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); reorder.start(id) },
-                    onDragEnd = { reorder.end(commit = true) }, onDragCancel = { reorder.end(commit = false) },
-                ) { change, amount -> change.consume(); reorder.drag(amount) }
+                    onDragStart = {
+                        owner = reorder.start(id)
+                        if (owner != null) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    },
+                    onDragEnd = { reorder.end(owner, commit = true); owner = null },
+                    onDragCancel = { reorder.end(owner, commit = false); owner = null },
+                ) { change, amount -> change.consume(); reorder.drag(owner, amount) }
             },
     ) { content(dragged) }
 }
@@ -418,9 +464,22 @@ private fun LimitDragHandle(provider: ProviderInstance, index: Int, count: Int, 
             }
             .handPointer()
             .pointerInput(id) {
-                detectDragGestures(
-                    onDragStart = { reorder.start(id) }, onDragEnd = { reorder.end(commit = true) }, onDragCancel = { reorder.end(commit = false) },
-                ) { change, amount -> change.consume(); reorder.drag(amount) }
+                // Picks the card up on touch and consumes every move, so neither the list nor the card's long press competes.
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    val owner = reorder.start(id) ?: return@awaitEachGesture
+                    down.consume()
+                    var released = false
+                    try {
+                        while (!released) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.pressed) reorder.drag(owner, change.positionChange()) else released = true
+                            change.consume()
+                        }
+                    } finally {
+                        reorder.end(owner, commit = released)
+                    }
+                }
             },
     ) {
         // Six dots, right-aligned so the grip sits on the card's content edge.
