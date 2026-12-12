@@ -66,10 +66,11 @@ internal fun rememberLimitArcs(providers: List<ProviderInstance>, order: List<St
     var tick by remember { mutableLongStateOf(0L) }
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) { delay(LimitArcsRefreshMillis); tick++ }
+            while (true) { tick++; delay(LimitArcsRefreshMillis) }
         }
     }
-    val arcs = remember(providers, order, tick) { limitArcs(providers, order, System.currentTimeMillis()) }
+    val fixedClock = LocalFixedClock.current
+    val arcs = remember(providers, order, tick, fixedClock) { limitArcs(providers, order, fixedClock ?: System.currentTimeMillis()) }
     val kept = remember { arrayOf(arcs) }
     if (kept[0] != arcs) kept[0] = arcs
     return kept[0]

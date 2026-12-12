@@ -56,7 +56,6 @@ import com.tajchert.trefoil.ui.color
 import com.tajchert.trefoil.ui.LimitArc
 import com.tajchert.trefoil.ui.limitArcsDescription
 import com.tajchert.trefoil.ui.rememberLimitArcs
-import com.tajchert.trefoil.ui.tightestLimitArc
 import com.tajchert.trefoil.ui.machineStatus
 import com.tajchert.trefoil.ui.adaptive.handPointer
 import com.tajchert.trefoil.ui.adaptive.focusRing
@@ -132,7 +131,7 @@ internal fun ShellNavigationRail(model: ShellNavModel, modifier: Modifier = Modi
                 if (entries.usage) {
                     val arcs = rememberLimitArcs(model.state.providers, model.actions.limitOrder)
                     NavigationRailItem(model.selected(ShellDestination.Usage), { model.actions.onUsage?.invoke() }, colors = colors,
-                        icon = { UsageIcon(tightestLimitArc(arcs), model.selected(ShellDestination.Usage)) }, label = { RailLabel("Usage") },
+                        icon = { UsageIcon(arcs.minByOrNull { it.remainingPercent }, model.selected(ShellDestination.Usage)) }, label = { RailLabel("Usage") },
                         modifier = Modifier.semantics { stateDescription = limitArcsDescription(arcs) })
                 }
             }
@@ -312,7 +311,7 @@ internal fun ShellDrawerSheet(model: ShellNavModel, drawerState: DrawerState, cl
             if (entries.usage) {
                 val arcs = rememberLimitArcs(model.state.providers, model.actions.limitOrder)
                 DrawerItem("Usage", TfIcons.Gauge, model.selected(ShellDestination.Usage), true, colors, go(model.actions.onUsage),
-                    badge = tightestLimitArc(arcs)?.let { arc -> { Text("${arc.remainingPercent}%", style = TrefoilType.meta, color = arc.pace.color(c)) } }, state = limitArcsDescription(arcs))
+                    badge = arcs.minByOrNull { it.remainingPercent }?.let { arc -> { Text("${arc.remainingPercent}%", style = TrefoilType.meta, color = arc.pace.color(c)) } }, state = limitArcsDescription(arcs))
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = c.line)
             Text("Machines", style = TrefoilType.meta, color = c.muted, modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp).semantics { heading() })
