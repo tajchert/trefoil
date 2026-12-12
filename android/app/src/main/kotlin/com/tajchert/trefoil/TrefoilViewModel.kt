@@ -1144,8 +1144,14 @@ class TrefoilViewModel internal constructor(
                     if (environmentId != null && environmentId != seen && environmentId != request.environmentId) return@first true
                     seen = environmentId
                     if (environmentId != request.environmentId || !fresh) return@first false
-                    // The server's own list does not have it (deleted, archived away): nothing to open.
-                    if (!listed) return@first true
+                    // Not in the list: a slim shell may have left it out (older settled thread, idle subagent), so the client
+                    // asks the server for its family; deleted or archived away, nothing opens.
+                    if (!listed) {
+                        val opened = try { client.selectThreadIn(request.environmentId, request.threadId) }
+                            catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+                        if (opened) { clearDraft(); _openedThread.value = request }
+                        return@first true
+                    }
                     clearDraft()
                     val opened = try { client.selectThreadIn(request.environmentId, request.threadId) }
                         catch (e: CancellationException) { throw e } catch (_: Exception) { false }

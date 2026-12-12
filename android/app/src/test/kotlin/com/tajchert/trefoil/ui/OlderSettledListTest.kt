@@ -33,11 +33,18 @@ class OlderSettledListTest {
         assertEquals(threadSections(threadShelves(threads), ThreadFilter.Working), olderSettledSections(threadSections(threadShelves(threads), ThreadFilter.Working), older, null, threads, ThreadFilter.Working, ""))
     }
 
+    @Test fun searchListsHeldRowsBelowTheFrontier() {
+        val held = threads.filter { it.id == "held" }
+        val sections = olderSettledSections(threadSections(threadShelves(held)), older, null, threads, ThreadFilter.All, "Old held")
+        assertEquals(listOf("held"), sections.single { it.title == "Settled" }.threads.map { it.id })
+    }
+
     @Test fun settledShelfStaysWhileOlderThreadsRemainEvenWithNoneHeld() {
         val open = threads.take(1)
         val sections = olderSettledSections(threadSections(threadShelves(open)), older, null, open, ThreadFilter.All, "")
         assertTrue(sections.single { it.title == "Settled" }.threads.isEmpty())
-        assertTrue(olderSettledSections(threadSections(threadShelves(open)), older, null, open, ThreadFilter.All, "query").none { it.title == "Settled" })
+        // A search keeps the shelf with its Load row: unpaged older threads may match.
+        assertTrue(olderSettledSections(threadSections(threadShelves(open)), older, null, open, ThreadFilter.All, "query").any { it.title == "Settled" })
         // Servers without the capability: unchanged sections.
         assertEquals(threadSections(threadShelves(open)), olderSettledSections(threadSections(threadShelves(open)), null, null, open, ThreadFilter.All, ""))
     }

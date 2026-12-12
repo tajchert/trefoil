@@ -57,4 +57,16 @@ class OlderSettledTest {
         val all = cut.copy(pages = mapOf("p1" to OlderSettledPages(frontier = null)))
         assertTrue(all.listsSettled(settled("ancient", "2020-01-01T00:00:00Z"), "p1"))
     }
+
+    @Test
+    fun heldRowsBelowTheFrontierKeepLoadMoreEvenWhenCountsSayNothingIsLeft() {
+        // The counts lag (or every older thread is already held): held rows below the cut still need a page to list.
+        val held = listOf(settled("a", "2026-10-01T00:00:00Z"), settled("b", "2026-10-02T00:00:00Z"), settled("c", "2026-10-03T00:00:00Z"))
+        assertEquals(0, cut.unloaded("p1", held))
+        assertEquals(3, cut.hidden("p1", held))
+        assertTrue(cut.canLoadMore("p1", held))
+        val done = cut.copy(pages = mapOf("p1" to OlderSettledPages(frontier = null)))
+        assertEquals(0, done.hidden("p1", held))
+        assertFalse(done.canLoadMore("p1", held))
+    }
 }

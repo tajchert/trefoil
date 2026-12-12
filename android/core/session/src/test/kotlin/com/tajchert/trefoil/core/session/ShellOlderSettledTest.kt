@@ -70,6 +70,10 @@ class ShellOlderSettledTest {
         assertFalse(done.canLoadMore("p", full))
         assertEquals(OlderSettledStatus.Loading, older.withStatus(null, OlderSettledStatus.Loading).pages[null]!!.status)
         assertEquals(cut, older.withStatus(null, OlderSettledStatus.Loading).frontier(null)!!.settledAt)
+        // A page in flight when the connection drops can be asked for again; read pages stay with their rows.
+        val idle = paged.withStatus("p", OlderSettledStatus.Loading).idle()
+        assertEquals(OlderSettledStatus.Ready, idle.pages["p"]!!.status)
+        assertEquals("t-24", idle.frontier("p")!!.threadId)
     }
 
     @Test fun extraRowsListBehindTheShellAndDropAfterRemoval() {
@@ -163,6 +167,20 @@ class ShellOlderSettledTest {
             assertEquals("child", familyPayload["threadId"]!!.jsonPrimitive.content)
             familySocket.send("""{"_tag":"Exit","requestId":"$familyId","exit":{"_tag":"Success","value":{"snapshotSequence":13,"threads":[{"id":"child","projectId":"p","title":"Child","lineage":{"parentThreadId":"recent","relationshipToParent":"subagent","rootThreadId":"recent"}}]}}}""")
             withTimeout(5000) { while (client.state.value.threads.none { it.id == "child" }) delay(10) }
+
+            // A notification for an omitted thread (an older settled one) opens it once its family confirms it.
+            val opening = async { client.selectThreadIn("env", "ancient") }
+            val (openSocket, openId, openPayload) = withTimeout(5000) { families.receive() }
+            assertEquals("ancient", openPayload["threadId"]!!.jsonPrimitive.content)
+            openSocket.send("""{"_tag":"Exit","requestId":"$openId","exit":{"_tag":"Success","value":{"snapshotSequence":14,"threads":[{"id":"ancient","projectId":"p","title":"Ancient","settledOverride":"settled","settledAt":"2026-01-01T00:00:00Z"}]}}}""")
+            assertTrue(withTimeout(5000) { opening.await() })
+            assertEquals("ancient", client.state.value.selectedThreadId)
+            // One the server does not know stays closed.
+            val missing = async { client.selectThreadIn("env", "gone") }
+            val (goneSocket, goneId, _) = withTimeout(5000) { families.receive() }
+            goneSocket.send("""{"_tag":"Exit","requestId":"$goneId","exit":{"_tag":"Success","value":{"snapshotSequence":14,"threads":[]}}}""")
+            assertFalse(withTimeout(5000) { missing.await() })
+            assertEquals("ancient", client.state.value.selectedThreadId)
 
             // On-demand rows and slim cursors are never handed to the on-device cache.
             val cached = client.shellCacheEntry("env")!!

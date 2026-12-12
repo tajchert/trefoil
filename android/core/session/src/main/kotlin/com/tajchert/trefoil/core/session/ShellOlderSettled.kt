@@ -5,6 +5,7 @@ import com.tajchert.trefoil.core.model.OlderSettledPages
 import com.tajchert.trefoil.core.model.OlderSettledStatus
 import com.tajchert.trefoil.core.model.OlderSettledThreads
 import com.tajchert.trefoil.core.model.ThreadSummary
+import com.tajchert.trefoil.core.model.isOlderSettledThread
 import com.tajchert.trefoil.core.model.olderSettledMillis
 import com.tajchert.trefoil.core.protocol.ShellWire
 import kotlinx.serialization.json.JsonArray
@@ -99,6 +100,27 @@ internal fun OlderSettledThreads.withPage(projectId: String?, rows: List<ThreadS
     val loaded = (pages[projectId]?.loaded ?: 0) + rows.size
     return copy(pages = pages + (projectId to OlderSettledPages(frontier, OlderSettledStatus.Ready, loaded)))
 }
+
+/**
+ * [OlderSettledThreads] kept across a connection loss: the pages stay with the on-demand rows they read (a resume
+ * without a snapshot keeps both; a snapshot replaces both), and a page in flight, whose reply the old connection
+ * drops, is ready to ask again.
+ */
+internal fun OlderSettledThreads.idle(): OlderSettledThreads =
+    if (pages.values.none { it.status == OlderSettledStatus.Loading }) this
+    else copy(pages = pages.mapValues { (_, page) -> if (page.status == OlderSettledStatus.Loading) page.copy(status = OlderSettledStatus.Ready) else page })
+
+/**
+ * T3 `olderSettledCountKey`: what in the held rows can move the older counts (each listed row settled or created before
+ * the cut, with its project and whether it counts as older). A change re-reads the counts.
+ */
+internal fun olderSettledCountKey(threads: List<ThreadSummary>, beforeMillis: Long): Set<Triple<String, String, Boolean>> =
+    threads.mapNotNullTo(HashSet()) { thread ->
+        if (thread.relationshipToParent == "subagent" || thread.sideChat || thread.workflowStep) return@mapNotNullTo null
+        val older = isOlderSettledThread(thread, beforeMillis)
+        val created = olderSettledMillis(thread.createdAt)
+        if (older || (created != null && created < beforeMillis)) Triple(thread.id, thread.projectId, older) else null
+    }
 
 internal fun OlderSettledThreads.withStatus(projectId: String?, status: OlderSettledStatus): OlderSettledThreads {
     val current = pages[projectId] ?: OlderSettledPages(frontier(projectId))

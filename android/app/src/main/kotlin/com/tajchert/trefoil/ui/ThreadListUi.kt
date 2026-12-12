@@ -287,15 +287,16 @@ internal fun threadSections(shelves: List<ThreadShelf>, filter: ThreadFilter = T
 
 /**
  * Fits [sections] to a slim shell ([older] non-null): the Settled shelf lists only rows at or above [projectId]'s scope
- * frontier ([OlderSettledThreads.listsSettled]), and stays present while older settled threads are still on the server,
- * so "Load older threads" has a place. Without [older] (servers without `shellOlderSettled`) [sections] are unchanged.
+ * frontier ([OlderSettledThreads.listsSettled]), and stays present while "Load older threads" applies, so the row has a
+ * place. A search lists every held match (it reads only rows this client holds; unpaged threads need "Load older
+ * threads", which stays offered). Without [older] (servers without `shellOlderSettled`) [sections] are unchanged.
  */
 internal fun olderSettledSections(sections: List<ThreadSection>, older: OlderSettledThreads?, projectId: String?, threads: List<ThreadSummary>, filter: ThreadFilter, query: String): List<ThreadSection> {
     if (older == null || filter != ThreadFilter.All) return sections
     val fitted = sections.map { section ->
-        if (section.title == "Settled") section.copy(threads = section.threads.filter { older.listsSettled(it, projectId) }) else section
+        if (section.title == "Settled" && query.isBlank()) section.copy(threads = section.threads.filter { older.listsSettled(it, projectId) }) else section
     }
-    val more = query.isBlank() && older.canLoadMore(projectId, threads)
+    val more = older.canLoadMore(projectId, threads)
     val withSettled = if (more && fitted.none { it.title == "Settled" }) {
         val at = fitted.indexOfFirst { it.title == "Archived" }.takeIf { it >= 0 } ?: fitted.size
         fitted.toMutableList().apply { add(at, ThreadSection("Settled", emptyList(), folded = true)) }
@@ -389,13 +390,18 @@ internal fun ThreadList(
         olderSettledSections(threadSections(shelves, filter), older, projectId, state.threads, filter, query)
     }
     val olderUnloaded = remember(older, projectId, state.threads) { older?.unloaded(projectId, state.threads) ?: 0 }
+    // Held rows below the frontier are not listed yet but belong to the shelf's count (a search lists them).
+    val olderHidden = remember(older, projectId, state.threads, query) { if (query.isBlank()) older?.hidden(projectId, state.threads) ?: 0 else 0 }
     // Drafts belong to "All": the Needs you and Working chips are about threads.
     // Keyed on the new-thread drafts only (equal maps): typing a reply does not rebuild the shelf.
     val newThreadDrafts = remember(composerDrafts.drafts) { composerDrafts.drafts.filterKeys { it is ComposerDraftKey.NewThread } }
     val draftRows = remember(newThreadDrafts, state.environment?.id, projects, projectId, query, filter) {
         if (filter == ThreadFilter.All) threadDraftRows(newThreadDrafts, state.environment?.id, projects, projectId, query) else emptyList()
     }
-    val counts = remember(shelves) { threadFilterCounts(shelves) }
+    // "All" also counts older settled threads still on the server (slim shells); the shelves hold only loaded rows.
+    val counts = remember(shelves, olderUnloaded, query) {
+        threadFilterCounts(shelves).let { if (olderUnloaded > 0 && query.isBlank()) it + (ThreadFilter.All to it.getValue(ThreadFilter.All) + olderUnloaded) else it }
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val liveTiming = remember(filtered) { filtered.any { thread ->
         (threadIndicator(thread).kind == "working" && threadWorkStartedAt(thread) != null) ||
@@ -446,7 +452,7 @@ internal fun ThreadList(
                     val open = query.isNotBlank() || filter != ThreadFilter.All || section.title in expanded
                     val toggle = { expanded = if (section.title in expanded) expanded - section.title else expanded + section.title }
                     item(key = "shelf:${section.title}", contentType = "shelf") {
-                        if (section.folded) FoldedShelfRow(section.title, section.threads.size + if (section.title == "Settled") olderUnloaded else 0, open, toggle)
+                        if (section.folded) FoldedShelfRow(section.title, section.threads.size + if (section.title == "Settled") olderUnloaded + olderHidden else 0, open, toggle)
                         else ShelfLabel(section.title, section.threads.size, open, dot = if (section.title == "Needs you") c.amber else null, toggle = toggle)
                     }
                     if (open) {
@@ -456,7 +462,7 @@ internal fun ThreadList(
                                 replyDraft = composerDrafts.drafts[ComposerDraftKey.Reply(state.environment?.id.orEmpty(), thread.id)]?.takeIf { it.hasContent() },
                                 tabletChrome = chrome != ThreadListChrome(), outline = outlines[thread]) { select(thread.id) }
                         }
-                        if (section.title == "Settled" && older != null && query.isBlank() && older.canLoadMore(projectId, state.threads)) {
+                        if (section.title == "Settled" && older != null && older.canLoadMore(projectId, state.threads)) {
                             item(key = "older:${projectId.orEmpty()}", contentType = "older") {
                                 LoadOlderThreadsRow(olderUnloaded, older.pages[projectId]?.status ?: OlderSettledStatus.Ready,
                                     enabled = state.connection == ConnectionStatus.Connected) { onLoadOlder(projectId) }

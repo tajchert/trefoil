@@ -18,12 +18,21 @@ data class OlderSettledThreads(
     fun frontier(projectId: String?): OlderSettledCursor? =
         pages[projectId].let { if (it == null) OlderSettledCursor(before, beforeMillis) else it.frontier }
 
-    /** Whether "Load older threads" applies to [projectId]'s scope: more can load, or a failed page can be retried. */
+    /**
+     * Whether "Load older threads" applies to [projectId]'s scope: a failed page can be retried, or the scope has a
+     * frontier and either the counts name threads not held or held rows wait below the frontier ([hidden]). Counts lag
+     * (T3 `wantedOlderSettledPages` never gates on them), so held rows below the frontier always keep the row: they are
+     * listed once the page that reaches them loads, never stranded.
+     */
     fun canLoadMore(projectId: String?, threads: List<ThreadSummary>): Boolean {
         val scope = pages[projectId]
         if (scope?.status == OlderSettledStatus.Failed) return true
-        return frontier(projectId) != null && unloaded(projectId, threads) > 0
+        return frontier(projectId) != null && (unloaded(projectId, threads) > 0 || hidden(projectId, threads) > 0)
     }
+
+    /** Held older settled rows of [projectId]'s scope that sort below its frontier, so the Settled shelf does not list them yet. */
+    fun hidden(projectId: String?, threads: List<ThreadSummary>): Int =
+        threads.count { !it.archived && it.archivedAt == null && (projectId == null || it.projectId == projectId) && isOlderSettledThread(it, beforeMillis) && !listsSettled(it, projectId) }
 
     /**
      * T3 `unloadedOlderSettledCount`: the server's older counts in [projectId]'s scope minus the older rows [threads]
