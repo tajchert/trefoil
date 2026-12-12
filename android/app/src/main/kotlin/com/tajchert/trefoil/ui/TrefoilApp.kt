@@ -175,6 +175,7 @@ fun TrefoilApp(
     onKeepConnectedChange: (Boolean) -> Unit = {},
     agentNotifications: Boolean = false, onAgentNotificationsChange: (Boolean) -> Unit = {},
     agentNotificationsOnlyWhenNeeded: Boolean = false, onAgentNotificationsOnlyWhenNeededChange: (Boolean) -> Unit = {},
+    limitOrder: List<String> = emptyList(), onLimitOrderChange: (List<String>) -> Unit = {},
     openedThread: OpenThreadRequest? = null, onOpenedThreadShown: () -> Unit = {},
     onSshConnect: (SshConnectionInput) -> Unit = {},
     sshHostKey: SshHostKey? = null,
@@ -449,6 +450,7 @@ fun TrefoilApp(
             agentNotificationsOnlyWhenNeeded = agentNotificationsOnlyWhenNeeded,
             onAgentNotificationsOnlyWhenNeededChange = onAgentNotificationsOnlyWhenNeededChange,
             onDockBrowserBesideThread = if (portsAvailable) dockBrowserBesideThread else null,
+            limitOrder = limitOrder,
         )
         val needsYouThreads = remember(state.threads) { needsYouThreads(state.threads) }
         val needsYou = needsYouThreads.size
@@ -845,7 +847,8 @@ fun TrefoilApp(
                     when {
                         showUsage -> key(usageOpenRequest?.first) {
                             UsageScreen(state, usage, if (besideRail) null else ({ navigate(ShellDestination.Threads) }), onRefreshUsage, onUsageRange, onRetryUsage,
-                                m.windowInsetsPadding(WindowInsets.systemBars), initialTab = usageTab, onAnswerAccess = onAnswerUsageAccess)
+                                m.windowInsetsPadding(WindowInsets.systemBars), initialTab = usageTab, onAnswerAccess = onAnswerUsageAccess,
+                                limitOrder = limitOrder, onLimitOrderChange = onLimitOrderChange)
                         }
                         machines -> Column(m.statusBarsPadding()) {
                             ConnectionBanner(state, onReconnect)

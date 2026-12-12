@@ -20,7 +20,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.tajchert.trefoil.core.model.ProviderInstance
-import com.tajchert.trefoil.core.model.UsageLimitWindow
 import com.tajchert.trefoil.ui.adaptive.handPointer
 import com.tajchert.trefoil.ui.adaptive.focusRing
 
@@ -49,10 +48,6 @@ internal fun tightestLimitPercent(providers: List<ProviderInstance>): Int? =
     providers.filter { it.enabled }
         .flatMap { p -> p.usageLimits?.windows.orEmpty().filterNot { isModelScopedWindow(p.driver, it) } }
         .minOfOrNull { it.remainingPercent }
-
-// Mirrors T3 `windowLimitsModel` in apps/server/src/provider/claudeUsageLimits.ts (MIT; see protocol/T3-LICENSE.txt).
-private fun isModelScopedWindow(driver: String, window: UsageLimitWindow): Boolean =
-    driver == "claudeAgent" && window.id.startsWith("seven_day_")
 
 internal fun limitChipDescription(percent: Int?): String =
     if (percent == null) "Limits and usage" else "Limits and usage, lowest limit $percent% left"

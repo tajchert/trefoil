@@ -23,7 +23,7 @@ internal fun formatUsageTokens(value: Long): String {
 }
 
 // Adapted from T3 Code packages/shared/src/usageLimits.ts (MIT; see protocol/T3-LICENSE.txt).
-private fun resetMillis(window: UsageLimitWindow): Long? = try {
+internal fun resetMillis(window: UsageLimitWindow): Long? = try {
     window.resetsAt?.let { Instant.parse(it).toEpochMilli() }
 } catch (_: Exception) { null }
 

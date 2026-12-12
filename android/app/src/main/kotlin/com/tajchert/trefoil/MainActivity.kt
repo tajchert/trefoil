@@ -277,6 +277,7 @@ class MainActivity : ComponentActivity() {
             }
             val agentNotifications by model.agentNotifications.collectAsStateWithLifecycle()
             val agentNotificationsOnlyWhenNeeded by model.agentNotificationsOnlyWhenNeeded.collectAsStateWithLifecycle()
+            val limitOrder by model.limitOrder.collectAsStateWithLifecycle()
             val openedThread by model.openedThread.collectAsStateWithLifecycle()
             val portBrowser by model.portForwards.browser.collectAsStateWithLifecycle()
             val stoppedForwards by model.portForwards.stoppedNotices.collectAsStateWithLifecycle()
@@ -416,6 +417,8 @@ class MainActivity : ComponentActivity() {
                 onAgentNotificationsChange = ::onAgentNotificationsChange,
                 agentNotificationsOnlyWhenNeeded = agentNotificationsOnlyWhenNeeded,
                 onAgentNotificationsOnlyWhenNeededChange = model::setAgentNotificationsOnlyWhenNeeded,
+                limitOrder = limitOrder,
+                onLimitOrderChange = model::setLimitOrder,
                 changes = changesUi,
                 pullRequests = pullRequestUi,
             )

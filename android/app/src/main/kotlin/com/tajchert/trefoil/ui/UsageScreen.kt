@@ -71,6 +71,9 @@ internal fun UsageScreen(
     initialTab: Int = 0,
     /** Saves the usage access answers (switches on = allowed). Only offered when this connection may manage providers. */
     onAnswerAccess: (List<UsageAccessAnswer>) -> Unit = {},
+    /** The user's order of the limit cards and of the header's rings (provider instance ids). */
+    limitOrder: List<String> = emptyList(),
+    onLimitOrderChange: ((List<String>) -> Unit)? = null,
 ) {
     var tab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
     val c = Tf.colors
@@ -120,14 +123,15 @@ internal fun UsageScreen(
                     .padding(horizontal = if (wide) 24.dp else 16.dp, vertical = 10.dp), style = TrefoilType.meta, color = c.muted)
             }
             when (mode) {
-                UsageLayoutMode.TwoColumn -> UsageTwoColumn(state, usage, range, offline, cost = tab != 2, onCost = { tab = if (it) 1 else 2 }, setRange, onRetry, Modifier.weight(1f), accessHeader)
+                UsageLayoutMode.TwoColumn -> UsageTwoColumn(state, usage, range, offline, cost = tab != 2, onCost = { tab = if (it) 1 else 2 }, setRange, onRetry, Modifier.weight(1f), accessHeader,
+                    limitOrder, onLimitOrderChange)
                 UsageLayoutMode.TabsWide ->
                     if (tab == 0) UsageLimits(state.providers, if (offline) null else usage.limitsError, offline, columns = usageLimitColumns(containerWidth, sidePaddingDp = UsageLayoutSpec.TabsWideSidePadding),
-                        contentPadding = PaddingValues(UsageLayoutSpec.TabsWideSidePadding.dp), header = accessHeader)
+                        contentPadding = PaddingValues(UsageLayoutSpec.TabsWideSidePadding.dp), header = accessHeader, order = limitOrder, onOrderChange = onLimitOrderChange)
                     else UsageHistory(usage, range, offline, tab == 1, setRange, onRetry, Modifier.fillMaxHeight().maxContentWidth(UsageLayoutSpec.HistoryColumnMax.dp),
                         wideCards = true, sidePadding = usageHistorySidePadding(containerWidth).dp, header = accessHeader)
                 UsageLayoutMode.Tabs ->
-                    if (tab == 0) UsageLimits(state.providers, if (offline) null else usage.limitsError, offline, header = accessHeader)
+                    if (tab == 0) UsageLimits(state.providers, if (offline) null else usage.limitsError, offline, header = accessHeader, order = limitOrder, onOrderChange = onLimitOrderChange)
                     else UsageHistory(usage, range, offline, tab == 1, setRange, onRetry, header = accessHeader)
             }
         }
@@ -139,13 +143,14 @@ internal fun UsageScreen(
 private fun UsageTwoColumn(
     state: ClientState, usage: UsageUiState, range: UsageRange, offline: Boolean, cost: Boolean, onCost: (Boolean) -> Unit,
     onSelectRange: (UsageRange) -> Unit, onRetry: () -> Unit, modifier: Modifier = Modifier, accessHeader: (@Composable () -> Unit)? = null,
+    limitOrder: List<String> = emptyList(), onLimitOrderChange: ((List<String>) -> Unit)? = null,
 ) {
     val c = Tf.colors
     Row(modifier.maxContentWidth(UsageLayoutSpec.TwoColumnMaxWidth.dp).padding(horizontal = UsageLayoutSpec.ColumnGap.dp), horizontalArrangement = Arrangement.spacedBy(UsageLayoutSpec.ColumnGap.dp)) {
         // The column heading and the toolbar share one height and the same top and bottom space, so the first card of each column starts on one line.
         val toolbar = UsageLayoutSpec.ToolbarHeight.dp
         UsageLimits(state.providers, if (offline) null else usage.limitsError, offline, Modifier.width(UsageLayoutSpec.LimitsColumnWidth.dp).fillMaxHeight(),
-            contentPadding = PaddingValues(top = 20.dp, bottom = 20.dp), title = "Provider limits", titleHeight = toolbar, header = accessHeader)
+            contentPadding = PaddingValues(top = 20.dp, bottom = 20.dp), title = "Provider limits", titleHeight = toolbar, header = accessHeader, order = limitOrder, onOrderChange = onLimitOrderChange)
         BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
             val split = usageSplitsBreakdown(maxWidth.value)
             Column(Modifier.fillMaxSize()) {
@@ -187,9 +192,11 @@ private fun UsageLimits(
     columns: Int = 1, contentPadding: PaddingValues = PaddingValues(16.dp), title: String? = null, titleHeight: Dp? = null,
     /** The usage access card (or its explanation), shown on top. */
     header: (@Composable () -> Unit)? = null,
+    order: List<String> = emptyList(),
+    onOrderChange: ((List<String>) -> Unit)? = null,
 ) {
     val titleModifier = Modifier.padding(start = 2.dp).let { if (titleHeight != null) it.height(titleHeight) else it }
-    val visible = providers.filter { it.enabled && it.usageLimits != null }
+    val visible = orderLimitProviders(providers, order)
     val fixedClock = LocalFixedClock.current
     var now by remember { mutableLongStateOf(fixedClock ?: System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
