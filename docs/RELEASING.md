@@ -1,5 +1,11 @@
 # Android releases
 
+Release `0.36.0` (`versionCode = 58`) adds a Full screen action to the thread's top bar on foldables and tablets
+when the thread sits beside the thread list. It hides the list so the thread fills the window and keeps the top bar;
+on a half-opened or separating hinge the thread spans the hinge. "Show thread list", Back and the shortcut bring the
+list back. It is not offered on phones or in short landscape windows. Check it on a real foldable, flat and in book
+posture.
+
 Release `0.35.1` (`versionCode = 57`) fixes the limit indicator in the navigation rail on foldables and tablets,
 which showed "0%" and no rings when a provider outside the first four sat at 0%. The rail now draws the same
 concentric provider rings as the thread-list header, and neither shows a percentage any more (screen readers and
