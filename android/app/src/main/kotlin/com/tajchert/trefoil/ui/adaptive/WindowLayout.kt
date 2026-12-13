@@ -44,8 +44,9 @@ internal enum class SidePanelMode { FullScreen, ReplacesList, ThirdPane }
  * ([sidePanelWidth] == its min == its max == the right region). [dividerLocked] is true and [listCollapsible] false. When either
  * region would be narrower than [AdaptiveSpec.ListDragMin] even without the rail (no shipping device), the fold is treated as absent.
  *
- * [dividerLocked] means the user cannot drag the divider. [listCollapsible] false means the list cannot be hidden (hide its collapse
- * control; [resolvePanes] ignores `listCollapsed`). [tabletopFold] is the half-opened horizontal fold that splits the screen-session
+ * [dividerLocked] means the user cannot drag the divider. [listCollapsible] false means the list cannot be dragged shut and its header has
+ * no collapse control; a flat window then ignores `listCollapsed` in [resolvePanes]. A split window still honours it as full screen: the
+ * conversation's own "Full screen" action hides the list and the conversation spans the hinge. [tabletopFold] is the half-opened horizontal fold that splits the screen-session
  * viewer, null otherwise.
  */
 internal data class ShellPolicy(
@@ -129,7 +130,8 @@ internal enum class HingeAt { None, BeforeConversation, BeforeSidePanel }
  * Resolved pane widths in dp; they always sum to the window width and are never negative. Zero means the pane is not shown.
  * Left-to-right (start-to-end) order: rail, list, hinge if [hingeAt] is [HingeAt.BeforeConversation], conversation, hinge if
  * [hingeAt] is [HingeAt.BeforeSidePanel], side panel. On a split window ([ShellPolicy.splitFold]) [hingeAt] is never None, even for a
- * zero-width half-opened fold; elsewhere it is None and [hinge] is 0.
+ * zero-width half-opened fold, except in full screen (the list collapsed, no side panel), where the conversation spans the hinge; elsewhere
+ * it is None and [hinge] is 0.
  */
 internal data class PaneWidths(
     val rail: Float, val list: Float, val hinge: Float, val conversation: Float, val sidePanel: Float,
@@ -141,8 +143,10 @@ internal data class PaneWidths(
 /**
  * Actual pane widths for [policy] given the user's dragged [listWidth], whether the list is collapsed and whether a side panel is open.
  * A single-pane window gives everything to the one visible destination ([PaneWidths.conversation], or [PaneWidths.sidePanel] when open).
- * A split window ([ShellPolicy.splitFold]) ignores [listWidth] and [listCollapsed]: left region = rail + list (or rail + conversation
- * with the side panel open), right region = conversation (or the side panel). Otherwise, when everything cannot fit next to a
+ * A split window ([ShellPolicy.splitFold]) ignores [listWidth]: left region = rail + list (or rail + conversation with the side panel
+ * open), right region = conversation (or the side panel). [listCollapsed] there is full screen: without a side panel the conversation
+ * takes everything beside the rail, across the hinge ([HingeAt.None]); an open side panel keeps its regions (it already replaced the
+ * list). Otherwise, when everything cannot fit next to a
  * [AdaptiveSpec.ConversationMinWidth] conversation, the list shrinks to its minimum, then gives way to the side panel, and only then does
  * the side panel shrink toward its minimum.
  */
@@ -156,6 +160,7 @@ internal fun resolvePanes(policy: ShellPolicy, listWidth: Float, listCollapsed: 
         val hinge = split.end.coerceIn(left, w) - left
         val right = w - left - hinge
         val rail = policy.railWidth.coerceAtMost(left)
+        if (listCollapsed && !sidePanelOpen) return PaneWidths(rail, 0f, 0f, w - rail, 0f, HingeAt.None)
         return if (sidePanelOpen) PaneWidths(rail, 0f, hinge, left - rail, right, HingeAt.BeforeSidePanel)
         else PaneWidths(rail, left - rail, hinge, right, 0f, HingeAt.BeforeConversation)
     }

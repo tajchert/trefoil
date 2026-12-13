@@ -156,6 +156,8 @@ object TfIcons {
     /** Opens the navigation drawer on medium widths that have no rail. */
     val Menu by lazy { strokeIcon("menu", "M4 7h16M4 12h16M4 17h16") }
     /** Hide or show the thread list pane. */
+    /** Arrows pointing out of the corners: show the conversation full screen (hide the thread list). */
+    val Expand by lazy { strokeIcon("expand", "M14 4h6v6", "M10 20H4v-6", "M20 4l-7 7", "M4 20l7-7") }
     val PanelLeft by lazy { strokeIcon("panelLeft", rect(3f, 5f, 18f, 14f, 2.5f), "M9 5v14") }
     /** Toggle the side panel docked beside the conversation. */
     val PanelRight by lazy { strokeIcon("panelRight", rect(3f, 5f, 18f, 14f, 2.5f), "M15 5v14") }

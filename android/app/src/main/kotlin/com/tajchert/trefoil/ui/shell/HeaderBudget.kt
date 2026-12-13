@@ -11,6 +11,8 @@ internal data class HeaderBudget(
     val agentsChip: Boolean, val serversChip: Boolean, val toggle: Boolean,
     val menuAgents: Boolean = false, val menuServers: Boolean = false,
     val issuesChip: Boolean = false, val menuIssues: Boolean = false,
+    /** The "Full screen" action (hide the thread list beside the conversation): an icon in the header, or the menu's "Full screen" entry. */
+    val fullScreen: Boolean = false, val menuFullScreen: Boolean = false,
 )
 
 /** Pane widths of spec 3.2: below the first only the toggle stays, below the second at most one chip, below the third at most two. */
@@ -20,6 +22,9 @@ internal const val HeaderTwoChipsBelow = 720f
 
 /** Windows narrower than 600dp keep two chips beside the title; a third one (always the Issues chip) leads the menu instead. */
 internal const val HeaderCompactChipSlots = 2
+
+/** Below this conversation-pane width the "Full screen" icon moves to the thread menu (title minimum plus three 48dp icons). */
+internal const val HeaderFullScreenMinPane = 320f
 
 /** Below this conversation-pane width an open panel's toggle is left out of the header. */
 internal const val HeaderToggleOpenMinPane = 380f
@@ -31,7 +36,15 @@ internal const val HeaderToggleOpenMinPane = 380f
  */
 internal fun headerBudget(
     windowWidth: Float, paneWidth: Float, fontScale: Float, agents: Boolean, servers: Boolean, dockable: Boolean, panelOpen: Boolean = false,
-    issues: Boolean = false,
+    issues: Boolean = false, fullScreen: Boolean = false,
+): HeaderBudget = budgetWithoutFullScreen(windowWidth, paneWidth, fontScale, agents, servers, dockable, panelOpen, issues).let {
+    // [fullScreen]: the list shows beside the conversation and may be hidden. The icon needs a 320dp pane, otherwise it leads the menu.
+    val icon = fullScreen && paneWidth >= HeaderFullScreenMinPane
+    it.copy(fullScreen = icon, menuFullScreen = fullScreen && !icon)
+}
+
+private fun budgetWithoutFullScreen(
+    windowWidth: Float, paneWidth: Float, fontScale: Float, agents: Boolean, servers: Boolean, dockable: Boolean, panelOpen: Boolean, issues: Boolean,
 ): HeaderBudget {
     if (windowWidth < AdaptiveSpec.MediumMinWidth) return chipSlots(HeaderCompactChipSlots, agents, servers, issues, toggle = false)
     // With the panel open the toggle would sit in a pane too narrow for it; the panel's own Close button is the way out.

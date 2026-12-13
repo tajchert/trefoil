@@ -371,3 +371,16 @@ internal fun ShowThreadListButton(needsYou: Int, onClick: () -> Unit) {
         }
     }
 }
+
+/** Label of the conversation header's "Full screen" action and its thread-menu entry. */
+internal const val FullScreenLabel = "Full screen"
+
+/**
+ * Trailing conversation-header control while the thread list shows beside the conversation: hides the list so the conversation fills
+ * the window (on a hinged window it spans the hinge). [ShowThreadListButton] takes its place in the leading slot to undo it.
+ */
+@Composable
+internal fun FullScreenButton(onClick: () -> Unit) {
+    TfIconButton(TfIcons.Expand, FullScreenLabel, onClick, Modifier.size(48.dp), iconSize = 22.dp,
+        tooltip = tooltipWithShortcut(FullScreenLabel, ShortcutId.ToggleThreadList))
+}

@@ -39,7 +39,8 @@ import com.tajchert.trefoil.ui.adaptive.rememberTwoPaneState
  */
 @Composable
 internal fun rememberShellListState(policy: ShellPolicy, environmentId: String?, collapsed: Boolean = false): TwoPaneState {
-    val state = rememberTwoPaneState(policy.defaultListWidth.dp, collapsed && policy.listCollapsible)
+    // A split window honours the flag as full screen, so the start value applies there too.
+    val state = rememberTwoPaneState(policy.defaultListWidth.dp, collapsed && (policy.listCollapsible || policy.splitFold != null))
     var collapsedFor by rememberSaveable { mutableStateOf(environmentId) }
     // A missing environment (before the connection returns after process death) neither resets nor replaces the remembered one.
     if (environmentId != null && collapsedFor != environmentId) { collapsedFor = environmentId; state.collapsed = false }
@@ -56,8 +57,9 @@ internal fun rememberShellListState(policy: ShellPolicy, environmentId: String?,
  *
  * Flat window: one resizable, collapsible divider; [banner] sits once above both panes (the status bar inset is applied here, so the
  * panes' own status bar padding resolves to zero). Split window (a separating or half-opened vertical fold): the list fills the left
- * region, the conversation the right, nothing is drawn under the hinge, the divider is locked and the list cannot collapse; the
- * banner then belongs to the conversation region (the caller draws it there) so it never spans the hinge.
+ * region, the conversation the right, nothing is drawn under the hinge, the divider is locked and the list cannot be dragged shut; the
+ * banner then belongs to the conversation region (the caller draws it there) so it never spans the hinge. Full screen on a split window
+ * (`panes.hingeAt` [HingeAt.None]: the list collapsed, no side panel) draws the conversation alone across the hinge, with its own banner.
  */
 @Composable
 internal fun ShellPanes(
@@ -74,6 +76,11 @@ internal fun ShellPanes(
         TfTwoPane(fixed, panes.conversation.dp, detailContent, sidePanel, modifier.fillMaxSize(),
             minStartWidth = panes.conversation.dp, maxStartWidth = panes.conversation.dp, collapseBelow = null, locked = true, hingeWidth = panes.hinge.dp,
             minEndWidth = minOf(AdaptiveSpec.TwoPaneEndMinWidth, panes.sidePanel).dp, dividerLabel = "Side panel divider")
+        return
+    }
+    if (policy.splitFold != null && panes.hingeAt == HingeAt.None) {
+        // Full screen: the conversation spans the hinge (the list is left out of composition; its saveable state is kept by the caller).
+        Box(modifier.fillMaxSize()) { detailContent() }
         return
     }
     if (policy.splitFold != null) {

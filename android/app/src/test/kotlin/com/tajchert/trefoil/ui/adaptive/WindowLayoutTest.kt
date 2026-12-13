@@ -91,8 +91,9 @@ class WindowLayoutTest {
         assertEquals(330.5f, foldListWidth); assertTrue(dividerLocked); assertEquals(20f, hingeWidth); assertTrue(rail); assertFalse(listCollapsible)
         val panes = resolvePanes(this, 400f, false, false)
         assertEquals(PaneWidths(80f, 330.5f, 20f, 410.5f, 0f, HingeAt.BeforeConversation), panes); assertSums(this, panes)
-        // Collapse is disabled in this posture: the list stays.
-        assertEquals(panes, resolvePanes(this, 400f, true, false))
+        // Full screen (the list collapsed from the conversation header): rail + conversation across the hinge, nothing under it.
+        val full = resolvePanes(this, 400f, true, false)
+        assertEquals(PaneWidths(80f, 0f, 0f, 761f, 0f, HingeAt.None), full); assertSums(this, full)
         // Side panel: rail + conversation on the left, panel fills the right region.
         val side = resolvePanes(this, 400f, true, true)
         assertEquals(PaneWidths(80f, 0f, 20f, 330.5f, 410.5f, HingeAt.BeforeSidePanel), side); assertSums(this, side)
@@ -197,6 +198,11 @@ class WindowLayoutTest {
                     assertEquals(ctx, w, r.total, .01f)
                     if (r.list > 0f) assertTrue("list range: $ctx", r.list >= p.minListWidth - .01f && r.list <= p.maxListWidth + .01f)
                     val split = p.splitFold
+                    if (split != null && collapsed && !sideOpen) {
+                        // Full screen: the conversation spans the hinge beside the rail.
+                        assertEquals(ctx, PaneWidths(p.railWidth.coerceAtMost(split.start), 0f, 0f, w - p.railWidth.coerceAtMost(split.start), 0f, HingeAt.None), r)
+                        continue
+                    }
                     if (split != null) {
                         // Nothing overlaps the hinge: the gap sits exactly on the fold band, between the left and right regions.
                         val hingeStart = r.rail + r.list + if (r.hingeAt == HingeAt.BeforeSidePanel) r.conversation else 0f

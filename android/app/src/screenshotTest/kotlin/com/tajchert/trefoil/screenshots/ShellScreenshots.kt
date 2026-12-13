@@ -278,6 +278,14 @@ private val bookFold = Fold(FoldOrientation.Vertical, 330f, 343f, separating = t
 @PreviewTest @Preview(showBackground = true, widthDp = 673, heightDp = 841)
 @Composable fun Tablet_App_BookPosture_NotConnected_Light() = App(ShellFixtures.nothingConnected(), fold = bookFold)
 
+// Full screen from the conversation header in book posture: the conversation spans the hinge, "Show thread list" leads the header, one banner.
+@PreviewTest @Preview(showBackground = true, widthDp = 673, heightDp = 841)
+@Composable fun Tablet_App_BookPosture_FullScreen_Light() = App(start = ShellStart(listCollapsed = true), fold = bookFold)
+
+@PreviewTest @Preview(showBackground = true, widthDp = 673, heightDp = 841)
+@Composable fun Tablet_App_BookPosture_FullScreen_Offline_Light() =
+    App(FormFactorFixtures.conversationState().copy(connection = ConnectionStatus.Disconnected), ShellStart(listCollapsed = true), bookFold)
+
 @PreviewTest @Preview(showBackground = true, widthDp = 1280, heightDp = 800)
 @Composable fun Tablet_App_EmptyDetail_Light() = App(FormFactorFixtures.listState())
 

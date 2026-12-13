@@ -117,6 +117,9 @@ import com.tajchert.trefoil.ui.shell.ShellNavModel
 import com.tajchert.trefoil.ui.shell.ShellNavigationRail
 import com.tajchert.trefoil.ui.shell.ShellPanes
 import com.tajchert.trefoil.ui.shell.ShowThreadListButton
+import com.tajchert.trefoil.ui.shell.TransientList
+import com.tajchert.trefoil.ui.shell.FullScreenButton
+import com.tajchert.trefoil.ui.shell.FullScreenLabel
 import com.tajchert.trefoil.ui.shell.destination
 import com.tajchert.trefoil.ui.shell.navChrome
 import com.tajchert.trefoil.ui.shell.rememberShellListState
@@ -586,12 +589,15 @@ fun TrefoilApp(
                 // A docked panel hosts the browser itself (Preview); otherwise an open page takes the window as it does today.
                 val browserHosted = portBrowser != null && !docked
                 SideEffect { conversationCovered = destination != ShellDestination.Threads || browserHosted || presentation.changesRoute }
-                val panes = resolvePanes(policy, listState.startWidth.value, listState.collapsed, sidePanelOpen = docked)
                 val split = policy.splitFold != null
+                val machines = !connected || choosingEnvironment
+                // Destinations that are not the thread list and conversation; the full-window screen viewer stays full-window even beside a hinge.
+                val secondaryHosted = showUsage || machines || browserHosted || (showPorts && portsAvailable) || showScreens || showIssues
+                // On a hinged window the collapsed flag is the conversation's full screen; other destinations keep the list's region beside them.
+                val panes = resolvePanes(policy, listState.startWidth.value, listState.collapsed && !(split && secondaryHosted), sidePanelOpen = docked)
                 val nav = navChrome(policy.rail, twoPane, policy.compactHeight, connected)
                 val besideRail = nav == NavChrome.Rail
                 SideEffect { besideChrome = besideRail || docked; inPanel = docked; canDockBrowser = canDock && !docked && hasConversation && connected }
-                val machines = !connected || choosingEnvironment
                 val closePanelToToggle: () -> Unit = { closePanel(); focusRequest = toggleFocus }
                 val openPanelTab: (SidePanelTab) -> Unit = { openPanel(it); focusRequest = panelTabsFocus }
                 // The inspector: the Thread tab of a docked panel, with its side thread streamed only while that tab is in front and the shell is
@@ -663,7 +669,13 @@ fun TrefoilApp(
                 // Header budget (spec 3.2): which chips stay beside the title, from the conversation pane's own width.
                 val threadPorts = remember(threadServers) { chipPorts(threadServers) }
                 val dockable = canDock && panelTabs.isNotEmpty()
-                val budget = headerBudget(maxWidth.value, panes.conversation, density.fontScale, pill != null, portsAvailable && threadPorts.isNotEmpty(), dockable, panelOpen = docked, issues = issueLinks.isNotEmpty())
+                // "Full screen": the list shows beside an open thread or draft and may be hidden (on a hinged window the conversation then spans
+                // the hinge). Not while the keyboard layouts override the list, nor where a side panel already replaced it (the list is hidden).
+                val canFullScreen = twoPane && !secondaryHosted && destination == ShellDestination.Threads && hasConversation && connected &&
+                    !listHidden && transient == TransientList.None && (policy.listCollapsible || split)
+                val goFullScreen: () -> Unit = { listState.collapsed = true }
+                val budget = headerBudget(maxWidth.value, panes.conversation, density.fontScale, pill != null, portsAvailable && threadPorts.isNotEmpty(), dockable, panelOpen = docked,
+                    issues = issueLinks.isNotEmpty(), fullScreen = canFullScreen)
                 val openAgents: () -> Unit = if (canDock) ({ openPanelTab(SidePanelTab.Agents) }) else ({ showAgents = true })
                 val openServers: () -> Unit = if (canDock) ({ openPanelTab(SidePanelTab.Preview) }) else ({ navigate(ShellDestination.Servers) })
                 // Changes: docked beside the conversation where a panel fits, otherwise a full-screen route. A run opens its own turn when it has a checkpoint.
@@ -687,8 +699,6 @@ fun TrefoilApp(
                     Modifier.onFocusChanged { if (it.hasFocus) paneFocus = pane else if (paneFocus == pane) paneFocus = PaneFocus.None }
                 }
                 val detailTitle = if (draft != null) "New thread" else selectedThread?.title
-                // Destinations that are not the thread list and conversation; the full-window screen viewer stays full-window even beside a hinge.
-                val secondaryHosted = showUsage || machines || browserHosted || (showPorts && portsAvailable) || showScreens || showIssues
                 val fullscreenViewer = showScreens && screenFullscreen && !showUsage && !machines && !browserHosted && !(showPorts && portsAvailable)
                 // Keyboard shortcuts (ui/shell/Shortcuts.kt): each calls the function its button calls, under the button's enabled rule; a shortcut whose
                 // target is absent or disabled has no binding and does nothing. Allow and Deny of an approval are deliberately not reachable from here.
@@ -697,7 +707,7 @@ fun TrefoilApp(
                 val threadsVisible = destination == ShellDestination.Threads && !secondaryHosted && draft == null && live
                 val conversationActions = selectedThreadActionsVisible(twoPane, showThread, draft, state.selectedThreadId) && !secondaryHosted
                 val railOrDrawer = nav == NavChrome.Rail || nav == NavChrome.Drawer
-                val showThreadList: Boolean = twoPane && !secondaryHosted && (listHidden || (nav != NavChrome.Header && policy.listCollapsible))
+                val showThreadList: Boolean = twoPane && !secondaryHosted && (listHidden || canFullScreen || (nav != NavChrome.Header && policy.listCollapsible))
                 val stepThread: (Int) -> Boolean = { step ->
                     val target = if (threadsVisible) adjacentThreadId(listedThreadIds(state.threads), state.selectedThreadId, step) else null
                     if (target != null && target != state.selectedThreadId) { select(target); true } else false
@@ -780,15 +790,20 @@ fun TrefoilApp(
                                         parentThread?.let { "$label of ${it.title}" } ?: label
                                     },
                                     actions = {
+                                        // A draft has no thread menu: its full-screen action shows only as the icon.
+                                        if (draft != null && budget.fullScreen) FullScreenButton(goFullScreen)
                                         if (selectedThreadActionsVisible(twoPane, showThread, draft, state.selectedThreadId)) {
                                             if (pill != null && budget.agentsChip) AgentsChip(pill, openAgents)
                                             if (portsAvailable && budget.serversChip) ThreadPortsChip(threadServers, onClick = openServers)
                                             if (prChipInHeader) PullRequestChip(state.threadPullRequests, live, pullRequests, openPullRequest)
                                             if (budget.issuesChip) ThreadIssueChip(issueLinks, onClick = { showIssueLinks = true })
+                                            if (budget.fullScreen) FullScreenButton(goFullScreen)
                                             if (budget.toggle) SidePanelToggle(docked, toggleOpen, toggleFocus)
                                             // Chips that do not fit lead the thread menu and do exactly what the chip would do.
                                             val prInMenu = hasPullRequests && !prChipInHeader
-                                            val demoted: (@Composable ColumnScope.(() -> Unit) -> Unit)? = if (!budget.menuAgents && !budget.menuServers && !prInMenu && !budget.menuIssues) null else ({ close ->
+                                            val demoted: (@Composable ColumnScope.(() -> Unit) -> Unit)? = if (!budget.menuAgents && !budget.menuServers && !prInMenu && !budget.menuIssues && !budget.menuFullScreen) null else ({ close ->
+                                                if (budget.menuFullScreen) DropdownMenuItem(text = { Text(FullScreenLabel) },
+                                                    leadingIcon = { Icon(TfIcons.Expand, null, Modifier.size(18.dp)) }, onClick = { close(); goFullScreen() })
                                                 if (prInMenu) DropdownMenuItem(text = { Text("Pull request #${state.threadPullRequests.first().key.number}") },
                                                     leadingIcon = { Icon(TfIcons.Branch, null, Modifier.size(18.dp)) }, onClick = { close(); openPullRequest() })
                                                 if (budget.menuAgents && pill != null) DropdownMenuItem(text = { Text("Agents (${pill.label})") },

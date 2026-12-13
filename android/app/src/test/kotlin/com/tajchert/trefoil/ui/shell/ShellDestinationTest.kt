@@ -106,12 +106,22 @@ class ShellDestinationTest {
     @Test fun bookPostureLeavesTheHingeEmptyAndLocksTheList() {
         val fold = Fold(FoldOrientation.Vertical, 330f, 343f, separating = true, halfOpened = true)
         val policy = shellPolicy(WindowSpec(673f, 841f, fold))
-        val panes = resolvePanes(policy, 999f, listCollapsed = true, sidePanelOpen = false)
+        val panes = resolvePanes(policy, 999f, listCollapsed = false, sidePanelOpen = false)
         assertEquals(HingeAt.BeforeConversation, panes.hingeAt)
         assertEquals(330f, panes.rail + panes.list)
         assertEquals(13f, panes.hinge)
         assertEquals(673f - 343f, panes.conversation)
         assertFalse(policy.listCollapsible)
+        // Full screen from the conversation header: the conversation spans the hinge; Back brings the list back.
+        val full = resolvePanes(policy, 999f, listCollapsed = true, sidePanelOpen = false)
+        assertEquals(HingeAt.None, full.hingeAt)
+        assertEquals(673f, full.rail + full.conversation)
+        assertEquals(0f, full.list + full.hinge)
+        assertEquals(ShellBack.ShowList, shellBack(ShellDestination.Threads, true, false, twoPane = true, showThread = true, hasBackParent = false, listHidden = full.list == 0f))
+        // With a side panel open the panel keeps the region the list had; Back closes the panel first.
+        val side = resolvePanes(policy, 999f, listCollapsed = true, sidePanelOpen = true)
+        assertEquals(HingeAt.BeforeSidePanel, side.hingeAt)
+        assertEquals(ShellBack.ClosePanel, shellBack(ShellDestination.Threads, true, false, twoPane = true, showThread = true, hasBackParent = false, panelDocked = true, listHidden = true))
         assertEquals(NavChrome.Drawer, navChrome(policy.rail, policy.twoPane, policy.compactHeight, connected = true))
     }
 
