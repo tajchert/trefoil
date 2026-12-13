@@ -29,12 +29,14 @@ class FullScreenShellTest {
         selectedThreadId = "t", localServers = LocalServerCatalog(supported = false))
     private val bookFold = Fold(FoldOrientation.Vertical, 330f, 343f, separating = true, halfOpened = true)
     private val fold = mutableStateOf<Fold?>(null)
+    private val current = mutableStateOf(state)
 
     private fun setApp(initial: Fold?, start: ShellStart = ShellStart(showThread = true), clientState: ClientState = state) {
         fold.value = initial
+        current.value = clientState
         compose.setContent {
             CompositionLocalProvider(LocalFold provides fold.value) {
-                TrefoilApp(clientState, listOf(environment), { _, _, _ -> }, {}, {}, {}, {}, { _, _, _ -> }, null, {}, {}, {}, {}, {}, {}, {}, start = start)
+                TrefoilApp(current.value, listOf(environment), { _, _, _ -> }, {}, {}, {}, {}, { _, _, _ -> }, null, {}, {}, {}, {}, {}, {}, {}, start = start)
             }
         }
     }
@@ -92,6 +94,23 @@ class FullScreenShellTest {
         showList().assertExists()
     }
 
+    @Test fun showThreadListBehindAPanelOnTheHingeRestoresTheListInOnePress() {
+        setApp(bookFold)
+        fullScreen().performClick()
+        compose.onNode(hasContentDescription("Open side panel") and hasClickAction()).performClick()
+        showList().performClick()
+        inList("Other thread").assertIsDisplayed()
+        fullScreen().assertExists()
+    }
+
+    @Test fun losingTheThreadInFullScreenOnTheHingeBringsTheListBack() {
+        setApp(bookFold)
+        fullScreen().performClick()
+        current.value = state.copy(selectedThreadId = null)
+        compose.waitForIdle()
+        inList("Other thread").assertIsDisplayed()
+    }
+
     @Test fun noThreadNoAction() {
         setApp(bookFold, ShellStart(), state.copy(selectedThreadId = null))
         fullScreen().assertDoesNotExist()
@@ -111,6 +130,23 @@ class FullScreenPhoneTest {
             localServers = LocalServerCatalog(supported = false))
         compose.setContent { TrefoilApp(state, listOf(environment), { _, _, _ -> }, {}, {}, {}, {}, { _, _, _ -> }, null, {}, {}, {}, {}, {}, {}, {}, start = ShellStart(showThread = true)) }
         compose.onNodeWithText("Fixture thread").assertExists()
+        compose.onNode(hasContentDescription(FullScreenLabel)).assertDoesNotExist()
+    }
+}
+
+/** Compact height two panes have no rail or drawer: the list header is the only navigation, so the list is never hidden from the header. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w900dp-h420dp")
+class FullScreenCompactHeightTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun headerChromeHasNoFullScreenAction() {
+        val environment = SavedEnvironment("fixture", "Fixture", "https://fixture.invalid", "fixture")
+        val state = ClientState(environment = environment, connection = ConnectionStatus.Connected, canWrite = true, canRead = true,
+            projects = listOf(Project("p", "Project")), threads = listOf(ThreadSummary("t", "p", "Fixture thread"), ThreadSummary("u", "p", "Other thread")),
+            selectedThreadId = "t", localServers = LocalServerCatalog(supported = false))
+        compose.setContent { TrefoilApp(state, listOf(environment), { _, _, _ -> }, {}, {}, {}, {}, { _, _, _ -> }, null, {}, {}, {}, {}, {}, {}, {}, start = ShellStart(showThread = true)) }
+        compose.onNode(hasText("Other thread") and hasAnyAncestor(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, "Thread list"))).assertExists()
         compose.onNode(hasContentDescription(FullScreenLabel)).assertDoesNotExist()
     }
 }

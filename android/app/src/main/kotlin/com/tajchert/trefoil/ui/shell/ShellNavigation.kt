@@ -13,6 +13,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -360,11 +362,11 @@ internal fun ParentBackButton(otherNeedsYou: Int, onClick: () -> Unit) {
 
 /** Leading conversation-header control while the thread list is collapsed: shows the list again, with the needs-you count. */
 @Composable
-internal fun ShowThreadListButton(needsYou: Int, onClick: () -> Unit) {
+internal fun ShowThreadListButton(needsYou: Int, onClick: () -> Unit, focus: FocusRequester? = null) {
     val c = Tf.colors
     val label = if (needsYou > 0) "Show thread list, $needsYou need you" else "Show thread list"
     TfTooltip(tooltipWithShortcut("Show thread list", ShortcutId.ToggleThreadList)) {
-        IconButton(onClick = onClick, modifier = Modifier.size(48.dp)) {
+        IconButton(onClick = onClick, modifier = Modifier.size(48.dp).then(if (focus != null) Modifier.focusRequester(focus) else Modifier)) {
             BadgedBox(badge = {
                 if (needsYou > 0) Badge(Modifier.clearAndSetSemantics {}, containerColor = c.amber, contentColor = c.onAccent) { BadgeText(if (needsYou > 9) "9+" else needsYou.toString()) }
             }) { Icon(TfIcons.PanelLeft, label, Modifier.size(22.dp)) }

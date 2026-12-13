@@ -535,6 +535,7 @@ fun TrefoilApp(
                 m, isAccessCurrent = isScreenAccessCurrent, panel = if (inPanel) panelHost else null)
         }
         val toggleFocus = remember { FocusRequester() }
+        val showListFocus = remember { FocusRequester() }
         val panelTabsFocus = remember { FocusRequester() }
         // Opening the panel moves focus to its tab row, closing returns it to the header toggle (after the frame that composes it).
         var focusRequest by remember { mutableStateOf<FocusRequester?>(null) }
@@ -658,7 +659,8 @@ fun TrefoilApp(
                     onSelectMachine = { navigate(ShellDestination.Threads); showThread = false; onConnect(it) })
                 // "Show thread list": a list the panel replaced comes back by closing the panel; a collapsed one by expanding it.
                 val showList: () -> Unit = {
-                    if (docked && (panelMode == SidePanelMode.ReplacesList || !listState.collapsed)) closePanelToToggle() else listState.collapsed = false
+                    // On a hinge a collapsed flag is full screen behind the panel: one press brings the list back, not full screen.
+                    if (docked && (panelMode == SidePanelMode.ReplacesList || !listState.collapsed)) { closePanelToToggle(); if (split) listState.collapsed = false } else listState.collapsed = false
                 }
                 // Compact height with the keyboard open: the pane holding focus takes the full width, only while the keyboard is up.
                 var paneFocus by remember { mutableStateOf(PaneFocus.None) }
@@ -671,9 +673,13 @@ fun TrefoilApp(
                 val dockable = canDock && panelTabs.isNotEmpty()
                 // "Full screen": the list shows beside an open thread or draft and may be hidden (on a hinged window the conversation then spans
                 // the hinge). Not while the keyboard layouts override the list, nor where a side panel already replaced it (the list is hidden).
+                // Never with the header chrome (compact height): the list header is then the only navigation, so the list must stay.
                 val canFullScreen = twoPane && !secondaryHosted && destination == ShellDestination.Threads && hasConversation && connected &&
-                    !listHidden && transient == TransientList.None && (policy.listCollapsible || split)
-                val goFullScreen: () -> Unit = { listState.collapsed = true }
+                    !listHidden && transient == TransientList.None && (policy.listCollapsible || split) && nav != NavChrome.Header
+                val goFullScreen: () -> Unit = { listState.collapsed = true; focusRequest = showListFocus }
+                // A hinge in full screen without a thread would centre the empty state across the hinge: the list comes back instead.
+                val emptyFullScreen = connected && split && !secondaryHosted && !hasConversation && listState.collapsed
+                LaunchedEffect(emptyFullScreen) { if (emptyFullScreen) listState.collapsed = false }
                 val budget = headerBudget(maxWidth.value, panes.conversation, density.fontScale, pill != null, portsAvailable && threadPorts.isNotEmpty(), dockable, panelOpen = docked,
                     issues = issueLinks.isNotEmpty(), fullScreen = canFullScreen)
                 val openAgents: () -> Unit = if (canDock) ({ openPanelTab(SidePanelTab.Agents) }) else ({ showAgents = true })
@@ -752,7 +758,8 @@ fun TrefoilApp(
                     onOpenNavigation = if (nav == NavChrome.Drawer) ({ uiScope.launch { drawerState.open() } }) else null,
                     railPresent = policy.rail)
                 // A pick from the list beside another destination goes to Threads with that thread, as the rail's Threads entry does.
-                val listSelect: (String) -> Unit = if (secondaryHosted) ({ id -> navigate(ShellDestination.Threads); onClosePortBrowser(); select(id) }) else select
+                // Beside a hinge that list is shown despite full screen, so picking from it leaves full screen too.
+                val listSelect: (String) -> Unit = if (secondaryHosted) ({ id -> if (split) listState.collapsed = false; navigate(ShellDestination.Threads); onClosePortBrowser(); select(id) }) else select
                 val list: @Composable (Modifier) -> Unit = { modifier ->
                     Box(modifier.statusBarsPadding().then(if (twoPane) Modifier.paneGroup("Thread list", PaneOrder.List).then(trackFocus(PaneFocus.List)) else Modifier)) {
                         conversationState.SaveableStateProvider("thread-list:${state.environment?.id}") {
@@ -775,7 +782,7 @@ fun TrefoilApp(
                                 if (twoPane && draft == null && state.selectedThreadId == null) EmptyDetail(
                                     needsYou = if (state.connection == ConnectionStatus.Connected) needsYouThreads else emptyList(),
                                     newThreadEnabled = navModel.entries.newThreadEnabled, onOpenThread = select, onNewThread = { creatingProject = null; creating = true },
-                                    leading = if (listHidden) ({ ShowThreadListButton(otherNeedsYou, showList) }) else null,
+                                    leading = if (listHidden) ({ ShowThreadListButton(otherNeedsYou, showList, showListFocus) }) else null,
                                 ) else Conversation(state, onSend, onStop, onRespond, submitMessage = onSubmitMessage, sendOutcomes = sendOutcomes, sendsInFlight = sendsInFlight, onConsumeSendOutcome = onConsumeSendOutcome, stopPendingKeys = stopPendingKeys, queueOperationKeys = queueOperationKeys, onCancelQueued = onCancelQueued, onSteerQueued = onSteerQueued, onReorderQueued = onReorderQueued, onResumeQueue = onResumeQueue, onLoadActivity = onLoadActivity, history = history, onLoadEarlierHistory = onLoadEarlierHistory, composerDrafts = composerDrafts, promptSuggestions = promptSuggestions, commands = composerCommands, fileDownloadUi = fileDownloadUi,
                                     sideChat = sideChat, handoff = handoff, workspace = workspace, answer = onAnswer, answersPending = answersPending, threadReferenceInsert = referenceInsert, onThreadReferenceInserted = { referenceInsert = null },
                                     onOpenIssueLink = openIssueLink(canDock),
@@ -790,8 +797,8 @@ fun TrefoilApp(
                                         parentThread?.let { "$label of ${it.title}" } ?: label
                                     },
                                     actions = {
-                                        // A draft has no thread menu: its full-screen action shows only as the icon.
-                                        if (draft != null && budget.fullScreen) FullScreenButton(goFullScreen)
+                                        // A draft has no thread menu to take a demoted action: it keeps the icon at every pane width.
+                                        if (draft != null && (budget.fullScreen || budget.menuFullScreen)) FullScreenButton(goFullScreen)
                                         if (selectedThreadActionsVisible(twoPane, showThread, draft, state.selectedThreadId)) {
                                             if (pill != null && budget.agentsChip) AgentsChip(pill, openAgents)
                                             if (portsAvailable && budget.serversChip) ThreadPortsChip(threadServers, onClick = openServers)
@@ -826,7 +833,7 @@ fun TrefoilApp(
                                     seedPrompt = seedPrompt.takeIf { draft != null }, onSeedConsumed = { seedPrompt = null },
                                     // A collapsed list: "Show thread list" first, then the parent arrow of a subagent child.
                                     navigationIcon = if (listHidden) ({ Row(verticalAlignment = Alignment.CenterVertically) {
-                                        ShowThreadListButton(otherNeedsYou, showList)
+                                        ShowThreadListButton(otherNeedsYou, showList, showListFocus)
                                         if (backParent != null) ParentBackButton(otherNeedsYou) { select(backParent.id) }
                                     } }) else null)
                             } }
