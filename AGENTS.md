@@ -18,7 +18,7 @@ Baseline profile: `:baselineprofile` generates `app/src/release/generated/baseli
 
 Instrumented tests (`app/src/androidTest`: the HTML render WebView and the limit card drag) need a running emulator: `./gradlew :app:connectedDebugAndroidTest`.
 
-Quick launch check without an emulator: `droidsim run app/build/outputs/apk/debug/app-debug.apk` (window) or `droidsim raw app/build/outputs/apk/debug/app-debug.apk --headless --timeout 10` (exit 124 = still running = OK, 1 = crash, 3 = ANR). `droidsim` is the machine-local apksim wrapper (Android 37 on the Mac, ~1 s, ~0.5 GB; not in this repo). Trefoil reaches `MainActivity` RESUMED there. Keep the emulator for: anything showing an HTML render (droidsim has no WebView: "No WebView installed"), `connectedDebugAndroidTest` (2026-12-14: 0/16 on droidsim; `HtmlRenderPageTest` needs WebView, and `UsageLimitDragTest` input injection fails with `NoSuchMethodException: InputManager.getInstance`), the baseline profile, and the smoke check before a release.
+Quick launch check without an emulator: `droidsim run app/build/outputs/apk/debug/app-debug.apk` (window) or `droidsim raw app/build/outputs/apk/debug/app-debug.apk --headless --timeout 10` (exit 124 = still running = OK, 1 = crash, 3 = ANR). `droidsim` is the machine-local apksim wrapper (Android 37 on the Mac, ~1 s, ~0.5 GB; not in this repo). Trefoil reaches `MainActivity` RESUMED there, and HTML renders work in the launched app (droidsim bundles Chromium 145 WebView; `droidsim start` sets `--enable-gpu-rasterization`, without which pages draw blank). Keep the emulator for `connectedDebugAndroidTest` (2026-12-14: 0/16 on droidsim, because droidsim does not hand the WebView to `am instrument` runs ("No WebView installed") and `UsageLimitDragTest` input injection fails with `NoSuchMethodException: InputManager.getInstance`), the baseline profile, and the smoke check before a release.
 
 Diff parser and review-order tests live in `:core:model:test`, PR and diff session tests in `:core:session:test`, and diff, Changes and PR-panel screenshots in `*DiffScreenshotsKt`, `*ChangesScreenshotsKt`, `*PullRequestScreenshotsKt`.
 
@@ -29,7 +29,7 @@ Focused thread image coverage belongs in `:core:model:test`, `:core:session:test
 - Run Gradle from `android/` and use paths relative to it (`app/build/...`, never `android/app/...`).
 - `ANDROID_HOME=/opt/homebrew/share/android-commandlinetools` (also `sdk.dir` in `android/local.properties`); fresh worktrees need `android/local.properties` and `android/keystore.properties` (listed in `.worktreeinclude`) or Gradle fails with "SDK location not found".
 - Release means `scripts/release.sh [--check] --notes FILE <version>`: bump, gate, apksigner check, commit, tag, push, `gh release`. Use `--check` for a dry run. Write the `docs/RELEASING.md` paragraph first (clean tree required).
-- Devices: droidsim for launch checks and non-WebView screens, an emulator for the cases above.
+- Devices: droidsim for launch checks and checking screens (HTML renders included), an emulator for instrumented tests and the cases above.
 - Emulators: export `ADB_MDNS=0 ADB_MDNS_OPENSCREEN=0` if the adb server keeps restarting; dismiss the crash-report consent dialog (it hangs the UI); stop any emulator you booted; never `adb kill-server`.
 
 ## Product and safety constraints
