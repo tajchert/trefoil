@@ -5,7 +5,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -27,7 +29,8 @@ import org.robolectric.annotation.Implements
 
 /**
  * A draft longer than the composer's six visible lines: a vertical drag inside the field scrolls its text, and moving the
- * selection to the edge of the visible lines (as a dragged handle does) reveals the hidden line beyond it.
+ * end of a selection to the edge of the visible lines (as a dragged handle does) reveals the hidden line beyond it, while a tap
+ * on an edge line does not scroll.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w400dp-h800dp", shadows = [NoOpMagnifier::class])
@@ -55,6 +58,22 @@ class ComposerScrollTest {
         val caret = field.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange].start
         return text.substring(0, caret).count { it == '\n' } + 1
     }
+
+    /** 1-based lines at least half visible, read from the scroll range (the verticalScroll in its modifier chain merges into its node) without touching the field. */
+    private fun visibleLines(): IntRange {
+        val node = field.fetchSemanticsNode()
+        val layout = mutableListOf<TextLayoutResult>().also { node.config[SemanticsActions.GetTextLayoutResult].action!!(it) }.single()
+        // The scrolled content is the text plus the composer's padding, 14dp above it and 2dp below; the viewport is what of it
+        // the scroll range leaves.
+        val range = node.config[SemanticsProperties.VerticalScrollAxisRange]
+        val dp = node.layoutInfo.density.density
+        val top = range.value() - 14f * dp
+        val bottom = top + (16f * dp + layout.size.height - range.maxValue())
+        val lines = (0 until layout.lineCount).filter { minOf(layout.getLineBottom(it), bottom) - maxOf(layout.getLineTop(it), top) >= (layout.getLineBottom(it) - layout.getLineTop(it)) / 2 }
+        return lines.first() + 1..lines.last() + 1
+    }
+
+    private fun offsetOf(line: Int) = long.indexOf("line $line\n")
 
     /** Taps the field just inside its top (or bottom) edge and returns the line the caret landed on. */
     private fun lineAt(top: Boolean): Int {
@@ -89,30 +108,56 @@ class ComposerScrollTest {
         assertEquals(20, lineAt(top = false))
     }
 
+    @Test fun aTapOnAnEdgeLineDoesNotScroll() {
+        show()
+        drag(down = true)
+        val shown = visibleLines()
+        assertEquals(shown.last, lineAt(top = false))
+        assertEquals(shown, visibleLines())
+        assertEquals(shown.first, lineAt(top = true))
+        assertEquals(shown, visibleLines())
+    }
+
     @Test fun movingTheSelectionToTheTopEdgeRevealsTheLineAbove() {
         show()
-        // The last lines show; a handle dragged onto the top visible line brings the line above it into view, and so on upward.
-        val topLine = lineAt(top = true)
-        field.performTextInputSelection(TextRange(long.indexOf("line $topLine\n")))
+        field.performTouchInput { click(center) }
         idle()
-        assertEquals(topLine - 1, lineAt(top = true))
+        // The last lines show; a selection anchored at the end, its handle dragged onto the top visible line, brings the line above it into view.
+        val shown = visibleLines()
+        assertEquals(20, shown.last)
+        field.performTextInputSelection(TextRange(long.length, offsetOf(shown.last - 1)))
+        idle()
+        assertEquals(shown, visibleLines())
+        field.performTextInputSelection(TextRange(long.length, offsetOf(shown.first)))
+        idle()
+        assertEquals(shown.first - 1, visibleLines().first)
     }
 
     @Test fun movingTheSelectionToTheBottomEdgeRevealsTheLineBelow() {
         show()
         drag(down = true)
         // The first lines show; a selection end dragged onto the bottom visible line brings the line below it into view.
-        val bottomLine = lineAt(top = false)
-        field.performTextInputSelection(TextRange(0, long.indexOf("line $bottomLine\n")))
+        val shown = visibleLines()
+        assertEquals(1, shown.first)
+        // Selection handles only exist on a focused field; focus it with a tap that does not scroll.
+        field.performTouchInput { click(center) }
         idle()
-        assertEquals(bottomLine + 1, lineAt(top = false))
+        assertEquals(shown, visibleLines())
+        field.performTextInputSelection(TextRange(0, offsetOf(2)))
+        idle()
+        assertEquals(shown, visibleLines())
+        field.performTextInputSelection(TextRange(0, offsetOf(shown.last)))
+        idle()
+        assertEquals(shown.last + 1, visibleLines().last)
     }
 
     @Test fun scrollTargetKeepsARangeInViewAndPrefersItsTop() {
         assertEquals(50, scrollToShow(scroll = 50, viewport = 100, top = 60f, bottom = 120f))
         assertEquals(20, scrollToShow(scroll = 50, viewport = 100, top = 20f, bottom = 60f))
         assertEquals(100, scrollToShow(scroll = 50, viewport = 100, top = 120f, bottom = 200f))
+        // A span taller than the viewport shows its top, or its bottom when the selection moved down.
         assertEquals(120, scrollToShow(scroll = 0, viewport = 100, top = 120f, bottom = 400f))
+        assertEquals(300, scrollToShow(scroll = 0, viewport = 100, top = 120f, bottom = 400f, preferBottom = true))
     }
 }
 

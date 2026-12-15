@@ -36,8 +36,11 @@ import kotlin.math.roundToInt
  * text, so lines above or below the visible ones cannot be reached), and a dragged selection handle stops at the first or last
  * visible line. So the field gets no `maxLines`: it lays out every line inside [modifier], a [verticalScroll] viewport capped at
  * the line limit, which a drag scrolls. [rememberMultilineFieldScroll] keeps the caret, or the selection end that moved, in view;
- * when only the selection moved (a handle drag, a tap, an arrow key) it also shows the line beyond it, so a handle held at the
- * top or bottom edge keeps revealing hidden lines as it moves.
+ * when one end of an existing selection moved (a dragged selection handle, or a long-press selection being extended) it also
+ * shows the line beyond it, so a handle moved onto the top or bottom edge reveals the hidden line past it. A plain caret (a tap,
+ * an arrow key, a dragged caret handle) gets no look-ahead, so a tap on an edge line never scrolls under the finger; a dragged
+ * caret handle stops at the visible edge, and a drag on the text scrolls further. While the field is empty it is not capped, so
+ * a long placeholder shows whole.
  *
  * The field asks to bring its caret into view when it gains focus, with the caret from before the tap that focused it (a tap on
  * line 1 of a field scrolled to the top would animate to the old caret at the end); the scroll to the new caret stops that.
@@ -74,18 +77,25 @@ internal fun rememberMultilineFieldScroll(value: TextFieldValue, maxLines: Int, 
     val linesHeight = remember(maxLines, textStyle, density) {
         with(density) { measurer.measure("\n".repeat((maxLines - 1).coerceAtLeast(0)), textStyle).size.height.toDp() }
     }
-    field.maxHeight = linesHeight + verticalPadding
+    // Empty, only a placeholder shows: let it grow to its full height. The cap stays finite, since a verticalScroll inside a
+    // scrolling parent may not be measured without a height limit.
+    field.maxHeight = if (value.text.isEmpty()) maxOf(linesHeight + verticalPadding, 1_000.dp) else linesHeight + verticalPadding
     val current by rememberUpdatedState(value)
     LaunchedEffect(field) {
         var shown: TextFieldValue? = null
+        var shownViewport = 0
         snapshotFlow { Triple(current, field.layout, scroll.viewportSize) }.collect { (now, layout, viewport) ->
-            // Wait for the layout of this text and a measured viewport; a value already shown is left alone, so a drag scroll sticks.
+            // Wait for the layout of this text and a measured viewport. A value already shown is left alone, so a drag scroll sticks,
+            // unless the viewport shrank (a window resized to fewer lines): then the caret is brought back into view.
             if (layout == null || viewport == 0 || layout.layoutInput.text.text != now.text) return@collect
+            val shrank = viewport < shownViewport
+            shownViewport = viewport
             val before = shown
-            if (before != null && before.text == now.text && before.selection == now.selection) return@collect
+            val unchanged = before != null && before.text == now.text && before.selection == now.selection
+            if (unchanged && !shrank) return@collect
             shown = now
-            val (top, bottom) = caretSpan(layout, now, before, field.textTop(), scroll.maxValue + viewport)
-            val target = scrollToShow(scroll.value, viewport, top, bottom)
+            val span = caretSpan(layout, now, before.takeUnless { unchanged }, field.textTop(), scroll.maxValue + viewport)
+            val target = scrollToShow(scroll.value, viewport, span.top, span.bottom, span.preferBottom)
             // Scroll even when already there: that also stops a bring-into-view still animating to the caret from before this value
             // (focusing asks for the caret as it was before the tap that focused). A drag in progress outranks this; skip it then.
             try { scroll.scrollTo(target) } catch (e: CancellationException) { currentCoroutineContext().ensureActive() }
@@ -94,28 +104,42 @@ internal fun rememberMultilineFieldScroll(value: TextFieldValue, maxLines: Int, 
     return field
 }
 
+/** What to keep in view, in content coordinates; [preferBottom] says which end wins when the viewport cannot show both. */
+internal data class CaretSpan(val top: Float, val bottom: Float, val preferBottom: Boolean)
+
 /**
- * The top and bottom, in content coordinates (the text starts [textTop] down content [contentHeight] high), of what shows the
- * moving end of [now]'s selection: the start when only the start changed since [before], else the end. With the text unchanged
- * (only the selection moved) one line beyond it on each side is included. The first and last lines reach the content's own edges
- * (the padding around the text).
+ * The span, in content coordinates (the text starts [textTop] down content [contentHeight] high), that shows the moving end of
+ * [now]'s selection: the start when only the start changed since [before], else the end. When [before] was already a selection
+ * over the same text and [now] still is one (a selection end being dragged), one line beyond the moving end on each side is
+ * included, and the side it moved toward wins when the viewport cannot show all of it. The first and last lines reach the
+ * content's own edges (the padding around the text).
  */
-internal fun caretSpan(layout: TextLayoutResult, now: TextFieldValue, before: TextFieldValue?, textTop: Float, contentHeight: Int): Pair<Float, Float> {
+internal fun caretSpan(layout: TextLayoutResult, now: TextFieldValue, before: TextFieldValue?, textTop: Float, contentHeight: Int): CaretSpan {
     val selection = now.selection
-    val moving = if (before != null && selection.start != before.selection.start && selection.end == before.selection.end) selection.start else selection.end
+    val startMoved = before != null && selection.start != before.selection.start && selection.end == before.selection.end
+    val moving = if (startMoved) selection.start else selection.end
     val line = layout.getLineForOffset(moving.coerceIn(0, now.text.length))
-    val context = if (before != null && before.text == now.text) 1 else 0
+    val extending = before != null && before.text == now.text && !before.selection.collapsed && !selection.collapsed
+    val context = if (extending) 1 else 0
     val last = layout.lineCount - 1
     val first = (line - context).coerceAtLeast(0)
     val end = (line + context).coerceAtMost(last)
     val top = if (first == 0) 0f else textTop + layout.getLineTop(first)
     val bottom = if (end == last) contentHeight.toFloat() else textTop + layout.getLineBottom(end)
-    return top to bottom
+    val was = before?.selection?.let { if (startMoved) it.start else it.end }
+    return CaretSpan(top, bottom, preferBottom = was != null && moving > was)
 }
 
-/** The scroll position nearest [scroll] at which a [viewport]-high window shows [top]..[bottom]; the top wins when both cannot show. */
-internal fun scrollToShow(scroll: Int, viewport: Int, top: Float, bottom: Float): Int = when {
-    top < scroll -> top.roundToInt()
-    bottom > scroll + viewport -> maxOf((bottom - viewport).roundToInt(), 0).let { if (it > top) top.roundToInt() else it }
-    else -> scroll
+/**
+ * The scroll position nearest [scroll] at which a [viewport]-high window shows [top]..[bottom]. When both cannot show, the top
+ * wins, or the bottom with [preferBottom].
+ */
+internal fun scrollToShow(scroll: Int, viewport: Int, top: Float, bottom: Float, preferBottom: Boolean = false): Int {
+    val toBottom = maxOf((bottom - viewport).roundToInt(), 0)
+    return when {
+        bottom - top > viewport -> if (preferBottom) toBottom else top.roundToInt()
+        top < scroll -> top.roundToInt()
+        bottom > scroll + viewport -> toBottom
+        else -> scroll
+    }
 }
