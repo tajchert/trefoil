@@ -1,5 +1,12 @@
 # Android releases
 
+Release `0.36.1` (`versionCode = 59`) handles a rejected sign-in. When the T3 host says a saved machine's session
+expired or was revoked (`{authenticated:false}` or a 401 with `credentialFailureReason`), Trefoil shows a persistent
+banner with the reason and a Pair again action instead of a flashing "Check the network" error, and stops reconnecting
+to that machine on its own until a user-started connect, a new pairing or a passing probe. A plain 401/403 from one
+route (a proxy) only fails that route. Pairings made before DPoP (mid-November) expire after 30 days and need pairing
+again. Check it against a host whose session has expired.
+
 Release `0.36.0` (`versionCode = 58`) adds a Full screen action to the thread's top bar on foldables and tablets
 when the thread sits beside the thread list. It hides the list so the thread fills the window and keeps the top bar;
 on a half-opened or separating hinge the thread spans the hinge. "Show thread list", Back and the shortcut bring the
