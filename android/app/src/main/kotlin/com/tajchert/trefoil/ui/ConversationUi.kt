@@ -914,14 +914,20 @@ internal fun ConversationComposer(
                     val attachments = LocalComposerAttachments.current
                     ComposerAttachmentChips(attachments.of(dictationKey), { id -> dictationKey?.let { attachments.onRemove(it, id) } }, { id -> dictationKey?.let { attachments.onRetry(it, id) } })
                 }
+                // Past 6 lines (2 on a short window) the text scrolls inside the field: a drag scrolls it, and the caret or a dragged
+                // selection handle stays in view. The legacy field's own maxLines scrolling ignores drags; see MultilineFieldScroll.
+                val fieldTop = if (compactHeight) 10.dp else 14.dp
+                val fieldScroll = rememberMultilineFieldScroll(value, if (compactHeight) 2 else 6, MaterialTheme.typography.bodyLarge, verticalPadding = fieldTop + 2.dp)
                 BasicTextField(
-                    value = value, onValueChange = ::edited, maxLines = if (compactHeight) 2 else 6, enabled = answerMode?.fieldEnabled ?: true,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = fieldColor), cursorBrush = SolidColor(c.accent),
+                    value = value, onValueChange = ::edited, enabled = answerMode?.fieldEnabled ?: true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = fieldColor), cursorBrush = SolidColor(c.accent), onTextLayout = fieldScroll.onTextLayout,
                     modifier = menu.keys.then(suggestionKeys).then(enterKeys).then(suggestionSwipe).focusRequester(focus)
                         // The size animation is only for the hint wrapping onto a second line; typed text must grow the field as before.
                         // It clips, so it wraps the field's padding, which has the room the 28dp accept pill overflows a line into.
                         .then(if (text.isEmpty() && !reducedMotion) Modifier.animateContentSize(tween(180)) else Modifier)
-                        .fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = if (compactHeight) 10.dp else 14.dp, bottom = 2.dp),
+                        // The scrolling viewport wraps the padding too, so the suggestion's dismiss button above the text is not clipped;
+                        // scrolled text shows through the top padding.
+                        .fillMaxWidth().then(fieldScroll.modifier).padding(start = 16.dp, end = 16.dp, top = fieldTop, bottom = 2.dp),
                     decorationBox = { inner ->
                         Box {
                             if (text.isEmpty()) Text(answerMode?.placeholder ?: composerPlaceholder(state, draft != null), Modifier.graphicsLayer { alpha = placeholderAlpha }.then(if (ghostOn) Modifier.clearAndSetSemantics {} else Modifier),
@@ -929,7 +935,7 @@ internal fun ConversationComposer(
                             PromptSuggestionPresence(ghostOn, reducedMotion) {
                                 hint.display?.let { PromptSuggestionGhost(it, promptSuggestionMaxLines(compactHeight), ::acceptSuggestion, ::dismissSuggestion, offset = { dragX }) }
                             }
-                            Box(Modifier.padding(start = fieldIndent)) { inner() }
+                            Box(Modifier.padding(start = fieldIndent).then(fieldScroll.textModifier)) { inner() }
                         }
                     },
                 )

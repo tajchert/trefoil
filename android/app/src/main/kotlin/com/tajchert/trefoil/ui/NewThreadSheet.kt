@@ -9,6 +9,10 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +35,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import com.tajchert.trefoil.ui.shell.isStartThreadChord
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -39,6 +44,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -407,16 +413,33 @@ internal fun NewThreadSheetContent(
         ComposerMenuPopover(menu, ::selectMenuItem, Modifier.padding(top = top, bottom = 6.dp))
         Column(Modifier.padding(top = if (menu.shown) 0.dp else top).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(c.s1).border(1.dp, c.line, RoundedCornerShape(24.dp))) {
             ComposerAttachmentChips(attachments.of(attachmentKey), { id -> attachmentKey?.let { attachments.onRemove(it, id) } }, { id -> attachmentKey?.let { attachments.onRetry(it, id) } })
-            TextField(
-                promptValue, ::editPrompt, Modifier.fillMaxWidth().heightIn(min = 140.dp).then(menu.keys).focusRequester(promptFocus).onFocusChanged { if (it.isFocused && collapsesPicker && selectedProject != null) collapsePicker() }, minLines = 5, maxLines = 10, enabled = promptEditable,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, lineHeight = 24.sp),
-                placeholder = { Text("What should the agent do?", fontSize = 17.sp, lineHeight = 24.sp) },
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent, disabledContainerColor = Color.Transparent,
-                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, disabledIndicatorColor = Color.Transparent,
-                    cursorColor = c.accent, focusedPlaceholderColor = c.muted, unfocusedPlaceholderColor = c.muted,
-                ),
+            // Material's TextField taken apart (BasicTextField plus its DecorationBox, same look) so the prompt scrolls past 10 lines
+            // with a drag and keeps the caret and dragged selection handles in view; see MultilineFieldScroll.
+            val promptStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp, lineHeight = 24.sp)
+            val promptColors = TextFieldDefaults.colors(
+                focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent, disabledContainerColor = Color.Transparent,
+                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, disabledIndicatorColor = Color.Transparent,
+                cursorColor = c.accent, focusedPlaceholderColor = c.muted, unfocusedPlaceholderColor = c.muted,
             )
+            val promptInteraction = remember { MutableInteractionSource() }
+            val promptFocused by promptInteraction.collectIsFocusedAsState()
+            val promptScroll = rememberMultilineFieldScroll(promptValue, 10, promptStyle, verticalPadding = 32.dp)
+            CompositionLocalProvider(LocalTextSelectionColors provides promptColors.textSelectionColors) {
+                BasicTextField(
+                    promptValue, ::editPrompt,
+                    Modifier.fillMaxWidth().defaultMinSize(TextFieldDefaults.MinWidth, TextFieldDefaults.MinHeight).heightIn(min = 140.dp).then(menu.keys).then(promptScroll.modifier)
+                        // After the scroll viewport, so both attach to the field's own focus target.
+                        .focusRequester(promptFocus).onFocusChanged { if (it.isFocused && collapsesPicker && selectedProject != null) collapsePicker() },
+                    enabled = promptEditable, minLines = 5, interactionSource = promptInteraction, onTextLayout = promptScroll.onTextLayout,
+                    textStyle = promptStyle.copy(color = when { !promptEditable -> promptColors.disabledTextColor; promptFocused -> promptColors.focusedTextColor; else -> promptColors.unfocusedTextColor }),
+                    cursorBrush = SolidColor(promptColors.cursorColor),
+                    decorationBox = { inner ->
+                        TextFieldDefaults.DecorationBox(promptValue.text, { Box(promptScroll.textModifier) { inner() } }, promptEditable, singleLine = false,
+                            visualTransformation = VisualTransformation.None, interactionSource = promptInteraction,
+                            placeholder = { Text("What should the agent do?", fontSize = 17.sp, lineHeight = 24.sp) }, colors = promptColors)
+                    },
+                )
+            }
             val actionRowPadding = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp, top = 2.dp)
             DictationActionRow(dictationTarget, ::insertDictation, actionRowPadding, editable = promptEditable) { Row(Modifier.fillMaxWidth().then(actionRowPadding), verticalAlignment = Alignment.CenterVertically) {
                 if (attachmentHold != null) Text(attachmentHold, Modifier.weight(1f).padding(start = 8.dp).testTag("attachment-hold-notice"), style = TrefoilType.meta.copy(fontSize = 12.sp), color = c.amber)
