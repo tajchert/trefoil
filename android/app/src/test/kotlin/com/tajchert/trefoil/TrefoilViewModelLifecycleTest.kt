@@ -164,7 +164,7 @@ class TrefoilViewModelLifecycleTest {
     /** As after a connect the host refused (expired or revoked sign-in): [TrefoilViewModel.authRejected] holds the machine. */
     private fun rejectSignIn(id: String) {
         @Suppress("UNCHECKED_CAST")
-        (field("_authRejected").get(model) as MutableStateFlow<Set<String>>).value = setOf(id)
+        (field("_authRejected").get(model) as MutableStateFlow<Map<String, String>>).value = mapOf(id to "Session expired; pair again.")
     }
 
     @Test fun aRejectedSignInNeverReconnectsAutomaticallyButTheUserMayConnect() {

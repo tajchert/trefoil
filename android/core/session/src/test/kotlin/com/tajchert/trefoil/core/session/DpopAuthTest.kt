@@ -200,9 +200,24 @@ class DpopAuthTest {
             val keyless = T3Client(scope, dpopKey = { error("keystore unavailable") })
             server.enqueue(json(descriptor))
             try { keyless.connect(dpopEnvironment(server.url("/").toString())); fail("A DPoP token without the key cannot be used") }
-            catch (error: PairingException) { assertTrue(error.message.orEmpty().contains("Pair again")) }
+            catch (error: PairingException) {
+                assertTrue(error.message.orEmpty().contains("Pair again"))
+                assertEquals("A missing key is local: never a host rejection", ConnectFailure.Other, error.failure)
+            }
             assertEquals("The token never leaves without its proof", 4, server.requestCount)
             keyless.close()
+        } finally { client.close(); scope.cancel(); server.shutdown() }
+    }
+
+    @Test fun aProofRefusedAgainAfterItsRetryIsNotARejectedSignIn() = runBlocking {
+        val server = MockWebServer(); server.start()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val client = T3Client(scope, dpopKey = { key })
+        try {
+            server.enqueue(json(descriptor)); server.enqueue(dpopRejection("replay")); server.enqueue(dpopRejection("replay"))
+            val error = try { client.connect(dpopEnvironment(server.url("/").toString())); fail("Refused twice"); error("unreachable") } catch (error: PairingException) { error }
+            assertNotEquals(ConnectFailure.AuthRejected, error.failure)
+            assertTrue(error.message, error.message.orEmpty().contains("date and time"))
         } finally { client.close(); scope.cancel(); server.shutdown() }
     }
 

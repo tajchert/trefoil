@@ -500,6 +500,8 @@ class T3Client(
      * [credentialFailureReason]: why a 401 rejected the credential; a known reason replaces the generic text.
      */
     private class HttpFailure(val status: Int, val dpopRetry: Boolean = false, val body: JsonObject? = null, val credentialFailureReason: String? = null) : IllegalStateException(when {
+        // A replay or clock miss that survived its one retry with a fresh proof: not a verdict on the sign-in.
+        dpopRetry -> DPOP_PROOF_REFUSED
         status == 401 && credentialFailureReason in KNOWN_CREDENTIAL_FAILURES -> credentialFailureMessage(credentialFailureReason)
         status == 401 || status == 403 -> "Authorization expired or denied; pair again"
         else -> "Server HTTP error $status"
@@ -594,9 +596,10 @@ class T3Client(
      * `environment.id` within its kind's timeout before the bearer may go to it. The best-ranked verified route wins;
      * once any route verifies, better-ranked routes still in flight get [ROUTE_HEAD_START_MS] (within their own
      * timeout) to answer before a worse one is chosen. The token goes to the chosen route only. A route that is
-     * blocked, silent, failing or another machine is skipped, and so is one whose session read fails; a session that
-     * rejects the token (401/403 or not authenticated) stops, since the token belongs to the host and is dead on every
-     * route. Losers are cancelled. When every route fails, the error reported is, as in T3 `connectOverRoutes`
+     * blocked, silent, failing or another machine is skipped, and so is one whose session read fails or is refused
+     * without T3's verdict (a bare 401/403 may be a proxy guarding that route only: [ConnectFailure.Denied]); a host that
+     * rejects the token itself (not authenticated, or a 401 with `credentialFailureReason`) stops, since the token belongs
+     * to the host and is dead on every route. Losers are cancelled. When every route fails, the error reported is, as in T3 `connectOverRoutes`
      * (#43674, #44365): this machine answering with an unsupported protocol (the same server on every route), else a
      * route that answered and then failed (it retries), else a direct route's refusal (URL policy or
      * another machine: a silent route cannot explain why an answering host refused), else a route that never answered,
@@ -650,14 +653,20 @@ class T3Client(
                 val session = try { authorizedFetch(environment, "GET", base.resolve("/api/auth/session")!!) }
                 catch (error: CancellationException) { throw error }
                 catch (error: HttpFailure) {
-                    if (error.status == 401 || error.status == 403) throw RouteSelectionFailed(ConnectFailure.AuthRejected, error)
-                    failures[index] = error; kinds[index] = ConnectFailure.Unreachable; answered[index] = true; continue
+                    // T3's own verdict on the credential holds on every route; a bare refusal may be a proxy on this one.
+                    if (error.status == 401 && error.credentialFailureReason != null) throw RouteSelectionFailed(ConnectFailure.AuthRejected, error)
+                    val refused = (error.status == 401 || error.status == 403) && !error.dpopRetry
+                    failures[index] = error; kinds[index] = if (refused) ConnectFailure.Denied else ConnectFailure.Unreachable; answered[index] = true; continue
                 }
-                catch (error: DpopKeyUnavailable) { throw RouteSelectionFailed(ConnectFailure.AuthRejected, error) }
-                catch (error: TokenRenewalRejected) { throw RouteSelectionFailed(ConnectFailure.AuthRejected, error) }
+                // This device's key is a local problem, the same on every route; it may come back (a locked keystore).
+                catch (error: DpopKeyUnavailable) { throw RouteSelectionFailed(ConnectFailure.Other, error) }
+                catch (error: TokenRenewalRejected) {
+                    if (error.credentialFailureReason != null) throw RouteSelectionFailed(ConnectFailure.AuthRejected, error)
+                    failures[index] = error; kinds[index] = ConnectFailure.Denied; answered[index] = true; continue
+                }
                 catch (error: Exception) { failures[index] = error; kinds[index] = ConnectFailure.Unreachable; answered[index] = true; continue }
                 if (session["authenticated"]?.jsonPrimitive?.booleanOrNull != true)
-                    throw RouteSelectionFailed(ConnectFailure.AuthRejected, PairingException(credentialFailureMessage("session_expired"), ConnectFailure.AuthRejected))
+                    throw RouteSelectionFailed(ConnectFailure.AuthRejected, PairingException(credentialFailureMessage(null), ConnectFailure.AuthRejected))
                 return@coroutineScope SelectedRoute(routes[index], base, session, ackWindows.get(index), slimShells.get(index) == 1)
             }
             routes.indices.forEach { index ->

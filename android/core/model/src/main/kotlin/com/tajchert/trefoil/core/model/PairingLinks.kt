@@ -13,8 +13,16 @@ class PairingException(message: String, val failure: ConnectFailure = ConnectFai
 enum class ConnectFailure {
     /** No route got as far as a successful session check: refused, reset, silent, timed out or answering with an error. */
     Unreachable,
-    /** The saved sign-in was rejected (401/403, not authenticated, renewal refused, or this device's key is gone). */
+    /**
+     * The T3 host itself rejected the saved sign-in after its identity was verified: the session check answered not
+     * authenticated, or a 401 (or a refused renewal) carried T3's `credentialFailureReason`. Only pairing again helps.
+     */
     AuthRejected,
+    /**
+     * A route answered and refused the credential without T3's verdict (a bare 401/403, perhaps a proxy in front of
+     * `/api`, or a refused renewal without a reason): the sign-in may still be valid elsewhere or later.
+     */
+    Denied,
     /** The shared URL policy refused an address before it was contacted. */
     UrlPolicy,
     /** A route answered as another machine or with an unsupported protocol. */

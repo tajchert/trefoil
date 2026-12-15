@@ -47,8 +47,11 @@ fun credentialFailureReason(body: JsonObject?): String? {
 }
 
 /** Renewal did not reach a definite answer (network, timeout, server error): keep the session and try again later. */
-class TokenRenewalUnavailable(cause: Throwable? = null) :
-    IllegalStateException("Could not renew this device's sign-in. Check the network and try again.", cause)
+class TokenRenewalUnavailable(cause: Throwable? = null, message: String = "Could not renew this device's sign-in. Check the network and try again.") :
+    IllegalStateException(message, cause)
+
+/** A DPoP proof refused again after its one retry (`replay` or `time_window`): the device clock, not the sign-in. */
+const val DPOP_PROOF_REFUSED = "The server did not accept this device's sign-in proof. Check the phone's date and time, then try again."
 
 /** The token fields of [renewed] on this saved environment; routes, name and SSH settings stay this copy's. */
 fun SavedEnvironment.withTokenOf(renewed: SavedEnvironment): SavedEnvironment =
@@ -211,6 +214,7 @@ class EnvironmentTokenRenewer(
         var (status, body) = exchange(request())
         // `replay` or clock skew: one retry with a fresh proof, as for any DPoP request.
         if (body === RETRY) { val retried = exchange(request()); status = retried.first; body = retried.second }
+        if (body === RETRY) throw TokenRenewalUnavailable(message = DPOP_PROOF_REFUSED)
         if (status == 400 || status == 401 || status == 403) throw TokenRenewalRejected(credentialFailureReason(body))
         if (status !in 200..299 || body == null || body === RETRY) throw TokenRenewalUnavailable()
         val token = (body["access_token"] as? JsonPrimitive)?.takeIf { it.isString }?.content

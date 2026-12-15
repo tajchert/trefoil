@@ -308,7 +308,7 @@ class ColdStartConnectTest {
         start(MemoryStore(listOf(alpha)), lastUsed = "alpha", probes = mapOf("alpha" to MachineProbe.AuthFailed))
         awaitTrue { model.connectionAttempt.value.phase == ConnectionPhase.Failed }
         assertTrue(model.connectionAttempt.value.message, model.connectionAttempt.value.message.contains("pair again", ignoreCase = true))
-        assertEquals(setOf("alpha"), model.authRejected.value)
+        assertEquals(setOf("alpha"), model.authRejected.value.keys)
         val sessionChecks = server.paths.count { it == "/api/auth/session" }
         // Nothing automatic tries the rejected sign-in again: not a foreground return, not a network change.
         model.pause(); model.resume()
@@ -320,7 +320,23 @@ class ColdStartConnectTest {
         model.connect(alpha)
         awaitTrue { server.paths.count { it == "/api/auth/session" } > sessionChecks && model.connectionAttempt.value.phase == ConnectionPhase.Failed }
         assertTrue(model.connectionAttempt.value.message.contains("pair again", ignoreCase = true))
-        assertEquals(setOf("alpha"), model.authRejected.value)
+        assertEquals(setOf("alpha"), model.authRejected.value.keys)
+    }
+
+    @Test(timeout = 30_000) fun aProbeThatSignsInClearsTheRejection() {
+        val server = AnsweringServer("alpha", 200, """{"authenticated":false}""")
+        val alpha = SavedEnvironment("alpha", "Alpha", server.url, "alpha-token", tokenType = AccessTokenType.Bearer)
+        val probes = java.util.concurrent.ConcurrentHashMap(mapOf("alpha" to MachineProbe.AuthFailed))
+        start(MemoryStore(listOf(alpha)), lastUsed = "alpha", probes = probes)
+        awaitTrue { model.connectionAttempt.value.phase == ConnectionPhase.Failed && !model.working.value }
+        assertEquals("Session expired or revoked: the host's own message", "This device's sign-in expired or was revoked; pair again.", model.authRejected.value["alpha"])
+        // A probe that still fails to sign in keeps it.
+        model.pause(); model.resume(); idleFor(300)
+        assertEquals(setOf("alpha"), model.authRejected.value.keys)
+        // The machine signs in again (paired on this host meanwhile): its probe passes the session check.
+        probes["alpha"] = MachineProbe.Online
+        model.pause(); model.resume()
+        awaitTrue { "alpha" !in model.authRejected.value }
     }
 
     private fun sshMachine(id: String, server: HangingServer) = SavedEnvironment(id, id.replaceFirstChar { it.uppercase() }, "", "$id-token",

@@ -300,6 +300,19 @@ class TokenRenewalTest {
         } finally { server.shutdown() }
     }
 
+    @Test fun aProofRefusedAgainAfterItsRetryIsUnavailableNotRejected() = runBlocking {
+        val server = MockWebServer(); server.start()
+        val tokens = EnvironmentTokenRenewer({ key })
+        val expired = environment(server.url("/").toString(), System.currentTimeMillis() - 1)
+        try {
+            repeat(2) { server.enqueue(json("""{"_tag":"EnvironmentAuthInvalidError","code":"auth_invalid","reason":"invalid_credential","dpopFailureReason":"replay"}""").setResponseCode(401).setHeader("WWW-Authenticate", "DPoP")) }
+            val outcome = runCatching { tokens.fresh(expired, server.url("/")) }.exceptionOrNull()
+            assertTrue("Got $outcome", outcome is TokenRenewalUnavailable)
+            assertTrue(outcome!!.message!!.contains("date and time"))
+            assertEquals(2, server.requestCount)
+        } finally { server.shutdown() }
+    }
+
     @Test fun refusalIsDefiniteAndNetworkFailureIsRetriable() = runBlocking {
         val server = MockWebServer(); server.start()
         val tokens = EnvironmentTokenRenewer({ key })

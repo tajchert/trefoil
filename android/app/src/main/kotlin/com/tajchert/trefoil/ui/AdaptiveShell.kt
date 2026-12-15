@@ -147,18 +147,18 @@ internal fun ColumnScope.ShellMenuItems(state: ClientState, actions: ShellAction
         leadingIcon = { Icon(TfIcons.Disconnect, null, Modifier.size(20.dp)) }, onClick = { close(); actions.onDisconnect.invoke() })
 }
 
-/** Shown while the current machine's sign-in is rejected ([com.tajchert.trefoil.TrefoilViewModel.authRejected]). */
-internal const val SIGN_IN_REJECTED_MESSAGE = "Session expired. Pair this machine again."
-
 /**
- * Slim connection notice under the list header: amber while connecting/offline, red on errors. With [pairAgain] (the
- * current machine's sign-in was rejected) it stays red with a Pair again action until the machine connects or pairs
- * again, instead of following each attempt: nothing reconnects such a machine on its own.
+ * Slim connection notice under the list header: amber while connecting/offline, red on errors. With [signInRejection]
+ * (the host's reason for rejecting the current machine's sign-in) and [pairAgain] it stays red with that reason and a
+ * Pair again action until the machine connects or pairs again, instead of following each attempt: nothing reconnects
+ * such a machine on its own. A later attempt that fails for another reason shows its own error with Reconnect, and Pair
+ * again stays.
  */
 @Composable
-internal fun ConnectionBanner(state: ClientState, reconnect: () -> Unit, modifier: Modifier = Modifier, pairAgain: (() -> Unit)? = null) {
-    if (pairAgain != null && state.environment != null && state.connection != ConnectionStatus.Connected) {
-        SignInRejectedBanner(state.busy, pairAgain, modifier)
+internal fun ConnectionBanner(state: ClientState, reconnect: () -> Unit, modifier: Modifier = Modifier, signInRejection: String? = null, pairAgain: (() -> Unit)? = null) {
+    val rejected = signInRejection != null && pairAgain != null && state.environment != null && state.connection != ConnectionStatus.Connected
+    if (rejected && (state.error == null || state.error == signInRejection)) {
+        SignInRejectedBanner(signInRejection!!, state.busy, pairAgain!!, modifier)
         return
     }
     val failed = state.error != null
@@ -182,18 +182,23 @@ internal fun ConnectionBanner(state: ClientState, reconnect: () -> Unit, modifie
         Text(message, Modifier.weight(1f).padding(vertical = 8.dp), style = TrefoilType.meta, color = c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (state.environment != null) TextButton(onClick = reconnect, enabled = !connecting && !state.busy, colors = ButtonDefaults.textButtonColors(contentColor = tone),
             contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Reconnect", fontFamily = InterFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp) }
+        if (rejected) PairAgainButton(state.busy, pairAgain!!)
     }
 }
 
 @Composable
-private fun SignInRejectedBanner(busy: Boolean, pairAgain: () -> Unit, modifier: Modifier = Modifier) {
+private fun PairAgainButton(busy: Boolean, pairAgain: () -> Unit) =
+    TextButton(onClick = pairAgain, enabled = !busy, colors = ButtonDefaults.textButtonColors(contentColor = Tf.colors.red),
+        contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Pair again", fontFamily = InterFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp) }
+
+@Composable
+private fun SignInRejectedBanner(reason: String, busy: Boolean, pairAgain: () -> Unit, modifier: Modifier = Modifier) {
     val c = Tf.colors
     val background = c.red.copy(alpha = if (c.isDark) .16f else .10f).compositeOver(c.bg)
     Row(modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).background(background, RoundedCornerShape(12.dp))
         .heightIn(min = 48.dp).padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         StatusDot(c.red)
-        Text(SIGN_IN_REJECTED_MESSAGE, Modifier.weight(1f).padding(vertical = 8.dp), style = TrefoilType.meta, color = c.text)
-        TextButton(onClick = pairAgain, enabled = !busy, colors = ButtonDefaults.textButtonColors(contentColor = c.red),
-            contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Pair again", fontFamily = InterFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp) }
+        Text(reason, Modifier.weight(1f).padding(vertical = 8.dp), style = TrefoilType.meta, color = c.text)
+        PairAgainButton(busy, pairAgain)
     }
 }

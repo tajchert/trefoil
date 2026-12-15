@@ -130,19 +130,27 @@ class ConnectionNavigationTest {
 
     @Test fun aRejectedSignInKeepsOnePersistentBannerWithPairAgain() {
         compose.mainClock.autoAdvance = false
-        var pairs = 0
-        val state = mutableStateOf(fixture.copy(connection = ConnectionStatus.Error, error = "Session expired; pair again."))
-        compose.setContent { TrefoilTheme { ConnectionBanner(state.value, {}, pairAgain = { pairs++ }) } }
-        compose.onNodeWithText(SIGN_IN_REJECTED_MESSAGE).assertExists()
+        var pairs = 0; var reconnects = 0
+        val rejection = "This device was revoked; pair again."
+        val state = mutableStateOf(fixture.copy(connection = ConnectionStatus.Error, error = rejection))
+        compose.setContent { TrefoilTheme { ConnectionBanner(state.value, { reconnects++ }, signInRejection = rejection, pairAgain = { pairs++ }) } }
+        // The host's own reason, once, with Pair again and no Reconnect.
+        compose.onNodeWithText(rejection).assertExists()
+        compose.onNodeWithText("Reconnect").assertDoesNotExist()
         // A connect the user starts clears the client's error; the banner neither hides nor flashes "Connecting…".
         compose.runOnIdle { state.value = fixture.copy(connection = ConnectionStatus.Connecting) }
         compose.mainClock.advanceTimeByFrame()
-        compose.onNodeWithText(SIGN_IN_REJECTED_MESSAGE).assertExists()
+        compose.onNodeWithText(rejection).assertExists()
         compose.onNodeWithText("Reconnect").assertDoesNotExist()
-        compose.runOnIdle { state.value = fixture.copy(connection = ConnectionStatus.Disconnected) }
+        // That connect failed for another reason (offline): its own error with Reconnect, and Pair again stays.
+        val offline = "Could not reach the server. Check the network."
+        compose.runOnIdle { state.value = fixture.copy(connection = ConnectionStatus.Error, error = offline) }
         compose.mainClock.advanceTimeByFrame()
+        compose.onNodeWithText(offline).assertExists()
+        compose.onNodeWithText(rejection).assertDoesNotExist()
+        compose.onNodeWithText("Reconnect").performClick()
         compose.onNodeWithText("Pair again").performClick()
-        assertEquals(1, pairs)
+        assertEquals(1, reconnects); assertEquals(1, pairs)
     }
 
     @Test fun errorsDuringInitialConnectionDoNotWaitForDelay() {
