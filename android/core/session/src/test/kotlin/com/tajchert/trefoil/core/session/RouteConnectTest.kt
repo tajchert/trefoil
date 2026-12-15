@@ -282,6 +282,19 @@ class RouteConnectTest {
         assertEquals("Authorization expired or denied; pair again", message(json("""{"error":"unauthorized"}""", 401)))
     }
 
+    @Test fun notAuthenticatedSessionSaysPairAgain() = runBlocking {
+        // An expired, non-renewable pairing: the session check answers 200 with `authenticated: false`.
+        val host = Host(session = json("""{"authenticated":false}"""))
+        val client = client(timeout = 300)
+        val error = try { client.connect(environment(host.url), listOf(host.route(RouteKind.Lan))); fail("The connect must fail"); error("unreachable") }
+            catch (error: PairingException) { error }
+        assertEquals(ConnectFailure.AuthRejected, error.failure)
+        val message = error.message.orEmpty()
+        assertTrue(message, message.contains("pair again", ignoreCase = true))
+        assertFalse(message, message.contains("Check the network"))
+        assertEquals(message, client.state.value.error)
+    }
+
     @Test fun aFailedConnectSaysWhetherTheMachineWasOnlyUnreachable() = runBlocking {
         val client = client(timeout = 300)
         suspend fun failure(environment: SavedEnvironment, routes: List<EnvironmentRoute>): ConnectFailure =

@@ -65,9 +65,9 @@ private fun Phone(dark: Boolean = false, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun BannerList(status: ConnectionStatus, error: String? = null, dark: Boolean = false) = Phone(dark) {
+private fun BannerList(status: ConnectionStatus, error: String? = null, dark: Boolean = false, signInRejected: Boolean = false) = Phone(dark) {
     val state = ShellFixtures.withConnection(status, error)
-    ThreadList(state, select = {}, create = {}, banner = { ConnectionBanner(state, reconnect = {}) })
+    ThreadList(state, select = {}, create = {}, banner = { ConnectionBanner(state, reconnect = {}, pairAgain = if (signInRejected) ({}) else null) })
 }
 
 @Composable
@@ -103,6 +103,9 @@ private fun Machines(saved: List<SavedEnvironment>, state: ClientState, dark: Bo
 
 @PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 800, uiMode = NIGHT)
 @Composable fun ThreadList_BannerError_Dark() = BannerList(ConnectionStatus.Error, "Could not reach the server. Check the network.", dark = true)
+
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 800)
+@Composable fun ThreadList_BannerSignInRejected_Light() = BannerList(ConnectionStatus.Error, "Session expired; pair again.", signInRejected = true)
 
 // Machines
 

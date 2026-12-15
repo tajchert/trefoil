@@ -107,9 +107,9 @@ class ColdStartConnectTest {
 
     /**
      * Plain HTTP on loopback (allowed by the URL policy): answers the descriptor as [environmentId] and every other path
-     * (the session check) with [sessionStatus]. One request per connection.
+     * (the session check) with [sessionStatus] and [sessionBody]. One request per connection.
      */
-    private inner class AnsweringServer(private val environmentId: String, private val sessionStatus: Int) : AutoCloseable {
+    private inner class AnsweringServer(private val environmentId: String, private val sessionStatus: Int, private val sessionBody: String = """{"error":"unauthorized"}""") : AutoCloseable {
         private val socket = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
         val paths = CopyOnWriteArrayList<String>()
         val url get() = "http://127.0.0.1:${socket.localPort}"
@@ -126,7 +126,7 @@ class ColdStartConnectTest {
                                 while (reader.readLine().orEmpty().isNotEmpty()) Unit
                                 paths += path
                                 val (status, body) = if (path == "/.well-known/t3/environment") 200 to """{"environmentId":"$environmentId","orchestrationProtocolVersion":2}"""
-                                    else sessionStatus to """{"error":"unauthorized"}"""
+                                    else sessionStatus to sessionBody
                                 val bytes = body.encodeToByteArray()
                                 it.getOutputStream().apply {
                                     write("HTTP/1.1 $status X\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".encodeToByteArray())
@@ -299,6 +299,28 @@ class ColdStartConnectTest {
         assertNotNull(model.notice.value ?: model.state.value.error)
         assertEquals("The machine stays selected with its error", "alpha", model.state.value.environment?.id)
         assertEquals(1L, connects())
+    }
+
+    @Test(timeout = 30_000) fun anExpiredSessionSaysPairAgainAndOnlyTheUserConnectsAgain() {
+        // An expired, non-renewable pairing: the session check answers 200 with `authenticated: false`.
+        val server = AnsweringServer("alpha", 200, """{"authenticated":false}""")
+        val alpha = SavedEnvironment("alpha", "Alpha", server.url, "alpha-token", tokenType = AccessTokenType.Bearer)
+        start(MemoryStore(listOf(alpha)), lastUsed = "alpha", probes = mapOf("alpha" to MachineProbe.AuthFailed))
+        awaitTrue { model.connectionAttempt.value.phase == ConnectionPhase.Failed }
+        assertTrue(model.connectionAttempt.value.message, model.connectionAttempt.value.message.contains("pair again", ignoreCase = true))
+        assertEquals(setOf("alpha"), model.authRejected.value)
+        val sessionChecks = server.paths.count { it == "/api/auth/session" }
+        // Nothing automatic tries the rejected sign-in again: not a foreground return, not a network change.
+        model.pause(); model.resume()
+        model.onDefaultNetwork(7); model.onDefaultNetwork(8)
+        idleFor(500)
+        assertFalse(model.working.value)
+        assertEquals(sessionChecks, server.paths.count { it == "/api/auth/session" })
+        // The user's own connect runs and shows its result; the machine stays rejected.
+        model.connect(alpha)
+        awaitTrue { server.paths.count { it == "/api/auth/session" } > sessionChecks && model.connectionAttempt.value.phase == ConnectionPhase.Failed }
+        assertTrue(model.connectionAttempt.value.message.contains("pair again", ignoreCase = true))
+        assertEquals(setOf("alpha"), model.authRejected.value)
     }
 
     private fun sshMachine(id: String, server: HangingServer) = SavedEnvironment(id, id.replaceFirstChar { it.uppercase() }, "", "$id-token",

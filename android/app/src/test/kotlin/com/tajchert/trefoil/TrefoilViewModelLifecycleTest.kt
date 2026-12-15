@@ -161,6 +161,45 @@ class TrefoilViewModelLifecycleTest {
         assertTrue(model.connectionAttempt.value.id > 0)
     }
 
+    /** As after a connect the host refused (expired or revoked sign-in): [TrefoilViewModel.authRejected] holds the machine. */
+    private fun rejectSignIn(id: String) {
+        @Suppress("UNCHECKED_CAST")
+        (field("_authRejected").get(model) as MutableStateFlow<Set<String>>).value = setOf(id)
+    }
+
+    @Test fun aRejectedSignInNeverReconnectsAutomaticallyButTheUserMayConnect() {
+        armLiveConnection(); rejectSignIn(environment.id)
+        dropConnection(); advance(30_000)
+        assertEquals("No backoff episode", ConnectionAttempt(), model.connectionAttempt.value)
+        model.onDefaultNetwork(1); model.onDefaultNetwork(2); advance(30_000)
+        assertEquals("No reconnect on a network change", ConnectionAttempt(), model.connectionAttempt.value)
+        model.connect(environment)
+        assertEquals("A connect the user starts still runs", ConnectionPhase.Testing, model.connectionAttempt.value.phase)
+    }
+
+    @Test fun aRejectedSignInDroppedWhileOfflineIsNotReconnectedWhenANetworkReturns() {
+        model.onDefaultNetwork(1); model.onDefaultNetworkLost(1)
+        armLiveConnection(); rejectSignIn(environment.id)
+        dropConnection(); advance(30_000)
+        model.onDefaultNetwork(2); advance(30_000)
+        assertEquals(ConnectionAttempt(), model.connectionAttempt.value)
+    }
+
+    @Test fun aRejectedSignInIsNotReconnectedOnResume() {
+        armLiveConnection()
+        model.pause()
+        rejectSignIn(environment.id)
+        dropConnection(); advance(1_000)
+        model.resume(); advance(30_000)
+        assertEquals(ConnectionAttempt(), model.connectionAttempt.value)
+    }
+
+    @Test fun anotherMachinesRejectedSignInLeavesThisOneReconnecting() {
+        armLiveConnection(); rejectSignIn("other")
+        dropConnection(); advance(2_000)
+        assertEquals(ConnectionPhase.Testing, model.connectionAttempt.value.phase)
+    }
+
     @Test fun reselectingTheLiveMachineFromTheListReusesTheSession() {
         armLiveConnection()
         // Back to the machine list leaves the session alone; tapping the same machine again must not reconnect.

@@ -657,7 +657,7 @@ class T3Client(
                 catch (error: TokenRenewalRejected) { throw RouteSelectionFailed(ConnectFailure.AuthRejected, error) }
                 catch (error: Exception) { failures[index] = error; kinds[index] = ConnectFailure.Unreachable; answered[index] = true; continue }
                 if (session["authenticated"]?.jsonPrimitive?.booleanOrNull != true)
-                    throw RouteSelectionFailed(ConnectFailure.AuthRejected, IllegalArgumentException("Authorization expired; pair again"))
+                    throw RouteSelectionFailed(ConnectFailure.AuthRejected, PairingException(credentialFailureMessage("session_expired"), ConnectFailure.AuthRejected))
                 return@coroutineScope SelectedRoute(routes[index], base, session, ackWindows.get(index), slimShells.get(index) == 1)
             }
             routes.indices.forEach { index ->

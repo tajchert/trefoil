@@ -98,6 +98,18 @@ class ConnectionPlanTest {
         assertTrue(walk.calls.isEmpty())
     }
 
+    @Test fun aRejectedSignInStopsTheWholePlan() = runBlocking {
+        val calls = mutableListOf<String>()
+        // The host refused the saved token: SSH and the tunnel would present the same token, so the walk ends here.
+        val error = runCatching {
+            walkConnectionPlan(listOf(lan, ssh, tunnel), true, {},
+                direct = { routes -> calls += routes.joinToString(",") { it.kind.name }; throw PairingException("Session expired; pair again.", ConnectFailure.AuthRejected) },
+                ssh = { calls += "ssh" })
+        }.exceptionOrNull()
+        assertTrue(error is PairingException && error.failure == ConnectFailure.AuthRejected)
+        assertEquals(listOf("Lan"), calls)
+    }
+
     @Test fun hintsArePersistedOnlyWhenTheyChangeTheMachine() {
         val env = SavedEnvironment("env", "Mac", "https://mac.example/", "token")
         val other = SavedEnvironment("other", "Other", "https://other.example/", "token")

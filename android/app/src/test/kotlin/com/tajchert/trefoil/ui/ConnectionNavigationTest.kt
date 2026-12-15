@@ -128,6 +128,23 @@ class ConnectionNavigationTest {
         assertEquals(height, compose.onRoot().fetchSemanticsNode().size.height)
     }
 
+    @Test fun aRejectedSignInKeepsOnePersistentBannerWithPairAgain() {
+        compose.mainClock.autoAdvance = false
+        var pairs = 0
+        val state = mutableStateOf(fixture.copy(connection = ConnectionStatus.Error, error = "Session expired; pair again."))
+        compose.setContent { TrefoilTheme { ConnectionBanner(state.value, {}, pairAgain = { pairs++ }) } }
+        compose.onNodeWithText(SIGN_IN_REJECTED_MESSAGE).assertExists()
+        // A connect the user starts clears the client's error; the banner neither hides nor flashes "Connecting…".
+        compose.runOnIdle { state.value = fixture.copy(connection = ConnectionStatus.Connecting) }
+        compose.mainClock.advanceTimeByFrame()
+        compose.onNodeWithText(SIGN_IN_REJECTED_MESSAGE).assertExists()
+        compose.onNodeWithText("Reconnect").assertDoesNotExist()
+        compose.runOnIdle { state.value = fixture.copy(connection = ConnectionStatus.Disconnected) }
+        compose.mainClock.advanceTimeByFrame()
+        compose.onNodeWithText("Pair again").performClick()
+        assertEquals(1, pairs)
+    }
+
     @Test fun errorsDuringInitialConnectionDoNotWaitForDelay() {
         compose.mainClock.autoAdvance = false
         compose.setContent { TrefoilTheme { ConnectionBanner(fixture.copy(connection = ConnectionStatus.Connecting, error = "Failed"), {}) } }
