@@ -109,16 +109,30 @@ internal fun fastModeOn(model: ModelOption?, explicit: ModelOptionValues): Boole
     return model.resolvedOptionValue(d, explicit) == true
 }
 
-/** Composer pill text: `<model>` plus ` · Fast` when Fast mode is on; effort has its own icon pill. */
+/** Composer pill text: the [shortModelLabel] plus ` · Fast` when Fast mode is on; effort has its own icon pill. */
 internal fun modelPillLabel(model: ModelOption?, explicit: ModelOptionValues, loading: Boolean = false, empty: String = "Model"): String {
     if (model == null) return if (loading) "Loading models…" else empty
-    val parts = listOfNotNull(model.label, if (fastModeOn(model, explicit)) "Fast" else null)
+    val parts = listOfNotNull(shortModelLabel(model), if (fastModeOn(model, explicit)) "Fast" else null)
     return parts.joinToString(" · ")
 }
 
-/** Accessibility text for the model pill: `Model: loading` while the catalog is on its way, `not set` without a model. */
+/** Accessibility text for the model pill (full model name): `Model: loading` while the catalog is on its way, `not set` without a model. */
 internal fun modelPillDescription(model: ModelOption?, explicit: ModelOptionValues, loading: Boolean): String =
-    "Model: " + if (model != null) modelPillLabel(model, explicit) else if (loading) "loading" else "not set"
+    "Model: " + if (model != null) listOfNotNull(model.label.ifBlank { model.model }, if (fastModeOn(model, explicit)) "Fast" else null).joinToString(" · ")
+    else if (loading) "loading" else "not set"
+
+/**
+ * Driver of [model]'s provider instance, for its [ProviderMark]. Before the provider list arrives, a default instance id
+ * (T3 names it after its driver: "codex", "claudeAgent") stands in; null when neither is known.
+ */
+internal fun modelDriver(model: ModelOption?, providers: List<ProviderInstance>): String? =
+    model?.let { m -> providers.firstOrNull { it.instanceId == m.instanceId }?.driver ?: m.instanceId.takeIf { providerMonoIcon(it) != null } }
+
+/** Pill leading icon: the provider mark of [driver], or the generic sparkle while no model or provider is known. */
+@Composable
+internal fun ModelPillIcon(driver: String?, size: Dp) {
+    if (driver != null) ProviderMark(driver, null, Modifier.size(size)) else Icon(TfIcons.Sparkle, null, Modifier.size(size))
+}
 
 /** Whether picking [model] leaves the sheet open for effort/Fast choices; [showFast] false means Fast mode has no control. */
 internal fun hasModelOptions(model: ModelOption?, showFast: Boolean = true): Boolean =

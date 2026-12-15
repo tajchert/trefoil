@@ -286,12 +286,12 @@ fun TfChip(
 
 /** Composer pill (model, access, branch): 32dp, filled s2. */
 @Composable
-fun TfPill(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, icon: ImageVector? = null, enabled: Boolean = true, mono: Boolean = false, contentDescription: String? = null) {
+fun TfPill(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, icon: ImageVector? = null, enabled: Boolean = true, mono: Boolean = false, contentDescription: String? = null, leading: (@Composable () -> Unit)? = null) {
     val c = Tf.colors
     Surface(onClick = onClick, enabled = enabled, shape = RoundedCornerShape(16.dp), color = c.s2, contentColor = c.text,
         modifier = modifier.then(if (contentDescription != null) Modifier.semantics { this.contentDescription = contentDescription } else Modifier)) {
         Row(Modifier.height(32.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (icon != null) Icon(icon, null, Modifier.size(14.dp))
+            if (leading != null) leading() else if (icon != null) Icon(icon, null, Modifier.size(14.dp))
             Text(label, style = if (mono) TrefoilType.mono else TrefoilType.meta.copy(color = c.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }

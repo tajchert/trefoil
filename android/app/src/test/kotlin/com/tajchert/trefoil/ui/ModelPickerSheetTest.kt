@@ -48,6 +48,25 @@ class ModelPickerSheetTest {
     @Test fun pillLabelShowsFast() = assertEquals("Opus · Fast", modelPillLabel(claude, mapOf("effort" to "low", "fastMode" to true)))
     @Test fun pillLabelWithoutOptions() = assertEquals("GPT-5", modelPillLabel(plain, mapOf("effort" to "low")))
     @Test fun pillLabelWithoutModel() = assertEquals("Model", modelPillLabel(null, emptyMap()))
+    @Test fun shortLabelDropsBrand() {
+        assertEquals("Opus 5.5", shortModelLabel(ModelOption("claude", "claude-opus-5-5", "Claude Opus 5.5")))
+        assertEquals("Sonnet 4.5 1M", shortModelLabel(ModelOption("claude", "s", "Claude Sonnet 4.5 (1M)")))
+        assertEquals("Sol 6.2", shortModelLabel(ModelOption("codex", "gpt-6.2-sol", "GPT-6.2-Sol")))
+        assertEquals("Luna 6", shortModelLabel(ModelOption("codex", "gpt-6-luna", "GPT-6 Luna")))
+    }
+    @Test fun shortLabelKeepsBrandOnlyNames() {
+        assertEquals("GPT-5.5", shortModelLabel(ModelOption("codex", "gpt-5.5", "GPT-5.5")))
+        assertEquals("Composer 2", shortModelLabel(ModelOption("cursor", "composer-2", "Composer 2")))
+        assertEquals("Opus", shortModelLabel(ModelOption("claude", "opus", "Opus")))
+    }
+    @Test fun pillDriverFromProviderOrDefaultInstance() {
+        assertEquals("claudeAgent", modelDriver(ModelOption("claude", "o"), listOf(ProviderInstance("claude", "claudeAgent"))))
+        assertEquals("codex", modelDriver(ModelOption("codex", "g"), emptyList()))
+        assertNull(modelDriver(ModelOption("custom", "g"), emptyList()))
+        assertNull(modelDriver(null, emptyList()))
+    }
+    @Test fun pillDescriptionKeepsFullName() =
+        assertEquals("Model: Claude Opus 5.5", modelPillDescription(ModelOption("claude", "o", "Claude Opus 5.5"), emptyMap(), loading = false))
     @Test fun pillReadsLoadingWhileCatalogIsOnItsWay() {
         assertEquals("Loading models…", modelPillLabel(null, emptyMap(), loading = true, empty = "No models"))
         assertEquals("Model: loading", modelPillDescription(null, emptyMap(), loading = true))

@@ -45,6 +45,23 @@ private fun parseName(model: ModelOption): ParsedName {
 /** Version of [model] as shown on a chip ("6.2", "5.5"), or null when unversioned. */
 internal fun versionLabel(model: ModelOption): String? = parseName(model).versionText
 
+/** Brand words the provider mark already says; dropped from the short label when a model name remains. */
+private val brandWords = setOf("claude", "anthropic", "gpt", "openai", "gemini", "grok")
+
+/**
+ * Compact model name for the composer pill, next to the provider mark: family plus version ("Claude Opus 5.5" -> "Opus 5.5",
+ * "GPT-6.2-Sol" -> "Sol 6.2"). A name that is only a brand and a version ("GPT-5.5") stays as written.
+ */
+internal fun shortModelLabel(model: ModelOption): String {
+    val full = model.label.ifBlank { model.model }
+    val tokens = full.split(separators).filter { it.isNotEmpty() }
+    val kept = tokens.filterNot { it.lowercase() in brandWords }
+    if (kept.size == tokens.size || kept.none { !numeric.matches(it) }) return full
+    // "6.2 Sol" (the brand stood before the version) reads as "Sol 6.2".
+    val leadingVersion = kept.takeWhile { numeric.matches(it) }
+    return (kept.drop(leadingVersion.size) + leadingVersion).joinToString(" ")
+}
+
 /** Component-wise numeric comparison; missing components count as 0. */
 private fun compareVersions(a: List<Long>, b: List<Long>): Int {
     for (i in 0 until maxOf(a.size, b.size)) {

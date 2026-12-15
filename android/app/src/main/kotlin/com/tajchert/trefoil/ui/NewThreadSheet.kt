@@ -24,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -459,7 +460,9 @@ internal fun NewThreadSheetContent(
             var modeMenu by remember { mutableStateOf(false) }
             Box {
                 val modelsLoading = modelPickerLoading(state.models, state.connection)
-                SheetPill(modelPillLabel(model, explicitOptions, modelsLoading, empty = "No models"), TfIcons.Sparkle, modelPillDescription(model, explicitOptions, modelsLoading), enabled = state.models.isNotEmpty() || modelsLoading) { modelMenu = true }
+                val driver = modelDriver(model, state.providers)
+                SheetPill(modelPillLabel(model, explicitOptions, modelsLoading, empty = "No models"), TfIcons.Sparkle, modelPillDescription(model, explicitOptions, modelsLoading), enabled = state.models.isNotEmpty() || modelsLoading,
+                    leading = { ModelPillIcon(driver, 16.dp) }) { modelMenu = true }
             }
             if (model != null && reasoning != null) {
                 val choices = reasoning.selectableChoices
@@ -587,7 +590,7 @@ private fun ProjectRow(project: Project, selected: Boolean, lastActive: String?,
 }
 
 @Composable
-private fun SheetPill(label: String?, icon: ImageVector, description: String, enabled: Boolean = true, onClick: () -> Unit) {
+private fun SheetPill(label: String?, icon: ImageVector, description: String, enabled: Boolean = true, leading: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
     val c = Tf.colors
     val shape = RoundedCornerShape(18.dp)
     Row(
@@ -595,7 +598,8 @@ private fun SheetPill(label: String?, icon: ImageVector, description: String, en
             .semantics(mergeDescendants = true) { contentDescription = description }.padding(horizontal = if (label == null) 10.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (label == null) 4.dp else 6.dp),
     ) {
-        Icon(icon, null, Modifier.size(if (label == null) 18.dp else 14.dp), tint = if (enabled) c.text else c.muted)
+        if (leading != null) Box(Modifier.alpha(if (enabled) 1f else .5f)) { leading() }
+        else Icon(icon, null, Modifier.size(if (label == null) 18.dp else 14.dp), tint = if (enabled) c.text else c.muted)
         if (label != null) Text(label, Modifier.weight(1f, fill = false), style = TrefoilType.meta, color = if (enabled) c.text else c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Icon(TfIcons.ChevronDown, null, Modifier.size(14.dp), tint = c.muted)
     }
