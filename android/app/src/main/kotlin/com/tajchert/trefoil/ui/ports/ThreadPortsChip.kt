@@ -25,9 +25,11 @@ import com.tajchert.trefoil.ui.TfIcons
 import com.tajchert.trefoil.ui.TrefoilType
 import com.tajchert.trefoil.ui.adaptive.handPointer
 import com.tajchert.trefoil.ui.adaptive.focusRing
+import com.tajchert.trefoil.ui.adaptive.TfTooltip
 
 /**
- * Thread-header entry point for the ports screen: "Dev server :5173", or "N dev servers" for several.
+ * Thread-header entry point for the ports screen: the globe and ":5173", or the globe and the count for several.
+ * The full wording ("2 dev servers") is the content description and the tooltip.
  * [servers] are the ones owned by this thread; the chip draws nothing when there are none.
  */
 @Composable
@@ -37,13 +39,15 @@ fun ThreadPortsChip(servers: List<DiscoveredLocalServer>, onClick: () -> Unit, m
     val c = Tf.colors
     val label = if (ports.size == 1) stringResource(R.string.ports_chip_single, ports[0]) else stringResource(R.string.ports_chip_multiple, ports.size)
     val description = if (ports.size == 1) stringResource(R.string.ports_chip_description_single, ports[0]) else stringResource(R.string.ports_chip_description_multiple, ports.size)
-    Surface(
-        onClick = onClick, shape = RoundedCornerShape(16.dp), color = c.s2, contentColor = c.text,
-        modifier = modifier.padding(end = 2.dp).focusRing(RoundedCornerShape(16.dp)).handPointer().semantics { contentDescription = description; role = Role.Button },
-    ) {
-        Row(Modifier.height(32.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Icon(TfIcons.Globe, null, Modifier.size(16.dp))
-            Text(label, style = TrefoilType.meta.copy(color = c.text), maxLines = 1)
+    TfTooltip(description) {
+        Surface(
+            onClick = onClick, shape = RoundedCornerShape(16.dp), color = c.s2, contentColor = c.text,
+            modifier = modifier.padding(end = 2.dp).focusRing(RoundedCornerShape(16.dp)).handPointer().semantics { contentDescription = description; role = Role.Button },
+        ) {
+            Row(Modifier.height(32.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Icon(TfIcons.Globe, null, Modifier.size(16.dp))
+                Text(label, style = TrefoilType.meta.copy(color = c.text), maxLines = 1)
+            }
         }
     }
 }
