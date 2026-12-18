@@ -92,7 +92,7 @@ private fun Card(
 @PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 300)
 @Composable fun ServerUpdate_DesktopManaged_Light() = Card(available, maintenance = selfUpdating.copy(selfUpdate = ServerSelfUpdateKind.DesktopManaged))
 
-@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 300)
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 340)
 @Composable fun ServerUpdate_Stale_Light() = Card(available, live = false)
 
 /** The tablet inspector of the connected machine, with the card between the summary tiles and the routes. */
