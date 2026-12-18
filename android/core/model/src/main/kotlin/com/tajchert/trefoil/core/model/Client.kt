@@ -469,7 +469,7 @@ val ClientState.threadBusy: Boolean get() {
 }
 
 /** A mutation may or may not have been applied; reconcile from server state, never resend it. */
-class UncertainOutcomeException(message: String) : IllegalStateException(message)
+open class UncertainOutcomeException(message: String) : IllegalStateException(message)
 
 /** All commands fail explicitly; implementations must never replay uncertain mutations. */
 interface TrefoilClient {

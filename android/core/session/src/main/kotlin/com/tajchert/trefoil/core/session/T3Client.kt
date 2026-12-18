@@ -236,6 +236,12 @@ class T3Client(
     private val optionalScreenStreams = mutableSetOf<String>()
     /** Request id of the live `subscribeDiscoveredLocalServers` stream; optional, never fails the session. */
     private var discoverySubscription: String? = null
+    /** Request id of the live `subscribeProjectClones` stream; optional, never fails the session. Guarded by [lifecycleLock]. */
+    private var cloneSubscription: String? = null
+    /** Connection generation the clone stream was started for; at most once per connection. */
+    private var cloneEpoch = -1L
+    /** The live connection's `ServerConfig`, with its latest `settings`, for [ClientState.addProjectConfig]. Guarded by [lifecycleLock]. */
+    private var addProjectSource: JsonObject? = null
     /** Connection generation the discovery stream was started (or rejected) for; it starts at most once per connection. */
     private var discoveryEpoch = -1L
     /** Loopback forwards of the live connection by remote port; see [LoopbackPortForwarder]. */
@@ -419,7 +425,7 @@ class T3Client(
             retainedRawThreads.remove(id)
             retainedRawThreads[id] = rawShellThreads
             environmentStates.remove(id)
-            environmentStates[id] = current.copy(canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, pullRequestsSupported = false, pullRequestChecksSupported = false, canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = null, screens = ScreenCatalog(), localServers = LocalServerCatalog(), portForwards = emptyList(), promptSuggestion = null, inspector = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, canManageProviders = false, usageAccessAnswers = null, threads = visibleShellThreads(rawShellThreads, false), olderSettled = current.olderSettled?.idle(), threadGroupsSupported = false, threadGroupsEnabled = false)
+            environmentStates[id] = current.copy(canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), pullRequestsSupported = false, pullRequestChecksSupported = false, canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = null, screens = ScreenCatalog(), localServers = LocalServerCatalog(), portForwards = emptyList(), promptSuggestion = null, inspector = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, canManageProviders = false, usageAccessAnswers = null, threads = visibleShellThreads(rawShellThreads, false), olderSettled = current.olderSettled?.idle(), threadGroupsSupported = false, threadGroupsEnabled = false)
             evictRetained()
         }
     }
@@ -797,7 +803,7 @@ class T3Client(
             clearProjection()
             // The inspector's stream ended with the old connection; a reconnect to the same environment keeps its stale rows.
             val staleInspector = state.value.inspector?.takeIf { state.value.environment?.id == environment.id }?.copy(ready = false)
-            update { retained.copy(inspector = staleInspector, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, canManageProviders = false, usageAccessAnswers = null, environment = environment, connection = ConnectionStatus.Connecting, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = null, settlementUndo = null, threadActionsConfigured = false, activeRoute = null,
+            update { retained.copy(inspector = staleInspector, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, canManageProviders = false, usageAccessAnswers = null, environment = environment, connection = ConnectionStatus.Connecting, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = null, settlementUndo = null, threadActionsConfigured = false, activeRoute = null,
                 localServers = LocalServerCatalog(), previewTunnelSetting = null, previewTunnelDisabled = false, portForwards = emptyList(), promptSuggestion = null, threads = shownShellThreads(rawShellThreads, false), olderSettled = retained.olderSettled?.let { if (shellExtras.isEmpty) it.copy(pages = emptyMap()) else it.idle() }, threadGroupsSupported = false, threadGroupsEnabled = false) }
         }
         // Set once the session check succeeded: any later failure is [ConnectFailure.AfterSession].
@@ -814,6 +820,7 @@ class T3Client(
                 (session["permissions"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
                 (session["scopes"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty())
             val mayWriteSourceControl = permissions?.any { (it as? JsonPrimitive)?.contentOrNull == "source-control:write" } == true
+            val mayReadFiles = permissions?.any { (it as? JsonPrimitive)?.contentOrNull == "filesystem:read" } == true
             synchronized(lifecycleLock) { check(epoch == generation) { "Connection was cancelled" }; activeBase = base; chunkAcks = ChunkAcks(ackWindow); slimShell = slim }
             val socketBase = base.newBuilder().encodedPath("/ws").query(null).build()
             // `frameParts` (T3 `socketFrameParts.ts`): the server splits a large frame into parts, each a frame of its own, so
@@ -919,6 +926,7 @@ class T3Client(
             val threadGroupsSupported = threadGroupsCapability(config)
             val groupsEnabled = threadGroupsSetting(config["settings"] as? JsonObject)
             val uploads = attachmentUploadSupport(config)
+            val addProject = addProjectConfig(config)
             beforeConnectPublished?.invoke()
             synchronized(lifecycleLock) {
                 check(epoch == generation) { "Connection was cancelled" }
@@ -931,6 +939,8 @@ class T3Client(
                 providerSnapshotsOnDemand = snapshotsOnDemand
                 agentMcpServerUpdates = (config.obj("environment").obj("capabilities")["agentMcpServerUpdates"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true
                 applyScratchRoot(scratchWorkspaceRoot(config))
+                addProjectSource = config
+                update { it.copy(addProjectConfig = addProject, canReadFiles = mayReadFiles) }
                 settingsProviderInstances = providerInstanceSettings(config["settings"] as? JsonObject)
                 update { it.copy(canManageProviders = mayManageProviders, usageAccessAnswers = settingsProviderInstances?.let(::usageAccessAnswers)) }
                 // An early shell synchronized before its origin was known has a checkpoint without its cursor.
@@ -1106,8 +1116,8 @@ class T3Client(
         if (event.string("type") == PROVIDER_CHECK_STAMPS_EVENT) { applyProviderCheckStamps(event); return }
         streamProviders(event, configProviders)?.let(::applyConfigProviders)
         when (event.string("type")) {
-            "settingsUpdated" -> ((event["payload"] as? JsonObject)?.get("settings") as? JsonObject)?.let { applyTunnelConfig(tunnelConfig.withSettings(it)); applyModelPreferences(it); applyPromptSuggestionsSetting(promptSuggestionsSetting(it)); applyThreadGroupsSetting(threadGroupsSetting(it)) }
-            "snapshot" -> (event["config"] as? JsonObject)?.let { applyTunnelConfig(tunnelConfig.withConfig(it)); applyModelPreferences(it["settings"] as? JsonObject); applyPromptSuggestionsSetting(promptSuggestionsSetting(it["settings"] as? JsonObject)); applyThreadGroupsConfig(it); parseHostPressure(it["hostPressure"])?.let(::applyHostPressure) }
+            "settingsUpdated" -> ((event["payload"] as? JsonObject)?.get("settings") as? JsonObject)?.let { applyAddProjectSource(addProjectSource?.let { source -> JsonObject(source + ("settings" to it)) }); applyTunnelConfig(tunnelConfig.withSettings(it)); applyModelPreferences(it); applyPromptSuggestionsSetting(promptSuggestionsSetting(it)); applyThreadGroupsSetting(threadGroupsSetting(it)) }
+            "snapshot" -> (event["config"] as? JsonObject)?.let { applyAddProjectSource(it); applyTunnelConfig(tunnelConfig.withConfig(it)); applyModelPreferences(it["settings"] as? JsonObject); applyPromptSuggestionsSetting(promptSuggestionsSetting(it["settings"] as? JsonObject)); applyThreadGroupsConfig(it); parseHostPressure(it["hostPressure"])?.let(::applyHostPressure) }
             "hostPressureUpdated" -> parseHostPressure(event["payload"])?.let(::applyHostPressure)
         }
         if (event.string("type") != "snapshot") return
@@ -1494,6 +1504,8 @@ class T3Client(
                 // The suggestion stream's items may be `null` (no suggestion); it gets them as an empty object.
                 else if (id == suggestionSubscription) (frame["values"] as? JsonArray)?.forEach { streams[id]?.invoke(it as? JsonObject ?: JsonObject(emptyMap())) }
                 else if (id == shellSubscription) applyShellChunk(id, frame.objects("values"))
+                // Each clone value is the full list (a JSON array), not an object.
+                else if (id == cloneSubscription) (frame["values"] as? JsonArray)?.lastOrNull()?.let(::applyProjectClones)
                 else frame.objects("values").forEach { streams[id]?.invoke(it) }
                 // One Ack per Chunk, or per window of Chunks when the server advertised `wsAckWindow`.
                 if (chunkAcks.chunk(id)) send(EffectRpc.signal("Ack", id))
@@ -1516,6 +1528,8 @@ class T3Client(
                     // The `html_render` theme stream is optional too: it ends silently and stays unsubscribed for that thread and theme.
                     else if (id == themeSubscription) themeSubscription = null
                     else if (id == discoverySubscription) discoveryEnded(exit)
+                    // The clone stream is optional: its end clears the rows it kept current, and the session stays.
+                    else if (id == cloneSubscription) { cloneSubscription = null; if (state.value.projectClones.isNotEmpty()) update { it.copy(projectClones = emptyMap()) } }
                     else if (optionalScreenStreams.remove(id)) {
                         if (id == previewScreenSubscription) { previewScreenSubscription = null; browserScreensFresh = false }
                         if (id == deviceScreenSubscription) { deviceScreenSubscription = null; deviceScreensFresh = false }
@@ -1566,13 +1580,13 @@ class T3Client(
         stopPortForwards()
         undoPlan = null; pendingModelSelections = null; serverPreferences = ModelPreferences(); pendingFavorites.clear()
         threadGroupsEnabled = false
-        update { it.copy(connection =ConnectionStatus.Error, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = message, threadActionsConfigured = false, settlementUndo = null, activeRoute = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, issuesSupported = false, issueLinkedThreadsSupported = false, canManageProviders = false, usageAccessAnswers = null, threadGroupsSupported = false, threadGroupsEnabled = false, threads = shownShellThreads(rawShellThreads, false)) }
+        update { it.copy(connection =ConnectionStatus.Error, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = message, threadActionsConfigured = false, settlementUndo = null, activeRoute = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, issuesSupported = false, issueLinkedThreadsSupported = false, canManageProviders = false, usageAccessAnswers = null, threadGroupsSupported = false, threadGroupsEnabled = false, threads = shownShellThreads(rawShellThreads, false)) }
         pending.values.forEach { it.completeExceptionally(IllegalStateException(message)) }; pending.clear()
         streams.clear(); heartbeat?.cancel(); stopReplyWatch(); socket?.cancel(); socket = null
         pullRequestSessionLost()
     }
     private fun stopReplyWatch() { replyWatch?.cancel(); replyWatch = null; awaitingReply = false }
-    private fun resetRoute() { endDiscovery(); tunnelConfig = PreviewTunnelConfig(); activeBase = null; liveShellOrigin = null; pendingRouteHints = null; directEndpoints = null; initialHintSent = false; endpointsProvisional = false; configSubscription = null
+    private fun resetRoute() { endDiscovery(); cloneSubscription = null; addProjectSource = null; tunnelConfig = PreviewTunnelConfig(); activeBase = null; liveShellOrigin = null; pendingRouteHints = null; directEndpoints = null; initialHintSent = false; endpointsProvisional = false; configSubscription = null
         firstConfig?.completeExceptionally(IllegalStateException("Connection was cancelled")); firstConfig = null; configPublished = false; earlyConfigEvents.clear(); configProviders = emptyList(); commandCatalogs.clear(); providerSnapshotsOnDemand = false; scratchRoot = null; settingsProviderInstances = null; linkStateJob?.cancel(); linkStateJob = null; renewJob?.cancel(); renewJob = null
         // The socket is gone with its streams; the next connection reads the setting again.
         promptSuggestionsEnabled = false; stopPromptSuggestion()
@@ -1601,7 +1615,7 @@ class T3Client(
         stopPortForwards()
         undoPlan = null; pendingModelSelections = null; serverPreferences = ModelPreferences(); pendingFavorites.clear()
         threadGroupsEnabled = false
-        update { it.copy(connection =ConnectionStatus.Disconnected, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = reason ?: it.error, threadActionsConfigured = false, settlementUndo = null, activeRoute = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, issuesSupported = false, issueLinkedThreadsSupported = false, canManageProviders = false, usageAccessAnswers = null, threadGroupsSupported = false, threadGroupsEnabled = false, threads = shownShellThreads(rawShellThreads, false), olderSettled = it.olderSettled?.idle()) }
+        update { it.copy(connection =ConnectionStatus.Disconnected, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = reason ?: it.error, threadActionsConfigured = false, settlementUndo = null, activeRoute = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, issuesSupported = false, issueLinkedThreadsSupported = false, canManageProviders = false, usageAccessAnswers = null, threadGroupsSupported = false, threadGroupsEnabled = false, threads = shownShellThreads(rawShellThreads, false), olderSettled = it.olderSettled?.idle()) }
     }
 
     private fun usageEnvironment(): SavedEnvironment {
@@ -2538,6 +2552,7 @@ class T3Client(
     private fun shellLive() {
         if (!shellReady || state.value.connection != ConnectionStatus.Connected) return
         startDiscovery()
+        startProjectClones()
         pullRequestSessionLive()
         pendingRouteHints?.let { pendingRouteHints = null; it() }
     }
@@ -3198,6 +3213,31 @@ class T3Client(
         val rejected = exit.string("_tag") != "Success" && !exitInterruptedOnly(exit)
         update { it.copy(localServers = LocalServerCatalog(supported = !rejected)) }
     }
+    /**
+     * `subscribeProjectClones {}` once the shell is live, at most once per connection, when the server tracks clones
+     * (`projectCloneTracking`). Each value replaces [ClientState.projectClones]. Caller holds [lifecycleLock].
+     */
+    private fun startProjectClones() {
+        if (cloneEpoch == generation || socket == null || state.value.connection != ConnectionStatus.Connected) return
+        if (state.value.addProjectConfig?.cloneSupported != true) return
+        val epoch = generation
+        cloneEpoch = epoch
+        cloneSubscription = runCatching { subscribe(PROJECT_CLONES_STREAM_TAG, buildJsonObject {}) {} }.getOrNull()
+    }
+    /** Caller holds [lifecycleLock]. */
+    private fun applyProjectClones(value: JsonElement) {
+        val clones = projectClones(value)
+        if (clones != state.value.projectClones) update { it.copy(projectClones = clones) }
+    }
+    /** A newer config or settings: republishes [ClientState.addProjectConfig]. Caller holds [lifecycleLock]. */
+    private fun applyAddProjectSource(source: JsonObject?) {
+        source ?: return
+        addProjectSource = source
+        val config = addProjectConfig(source)
+        if (config != state.value.addProjectConfig) update { it.copy(addProjectConfig = config) }
+        // A server that starts tracking clones mid-connection gets its stream.
+        if (config.cloneSupported && cloneSubscription == null && shellReady) startProjectClones()
+    }
     /** Drops the stream with its connection; the next connection asks again. Caller holds [lifecycleLock]. */
     private fun endDiscovery() {
         discoverySubscription = null
@@ -3578,6 +3618,119 @@ class T3Client(
         check(epoch == generation) { "Connection changed; try again" }
         return filesystemPathIsDirectory(reply)
     }
+    /* Add project adapted from T3 Code mobile `AddProjectScreen` and client-runtime `operations/projects.ts` (MIT).
+     * Copyright (c) 2026 T3 Tools Inc. See licenses/T3-Code-MIT.txt.
+     * Reads never fail the session. Writes go through [refusableMutation]: sent once, never replayed; an unknown outcome
+     * fails the session and throws [ProjectCreationUncertain] with the client's project id, to reconcile with [awaitProject].
+     */
+    private fun projectReadEpoch(environmentId: String, subject: String): Long = synchronized(lifecycleLock) {
+        check(state.value.environment?.id == environmentId) { "Switch to that machine to $subject" }
+        check(socket != null && state.value.connection == ConnectionStatus.Connected) { "Reconnect to $subject" }
+        generation
+    }
+    override suspend fun discoverSourceControl(environmentId: String): List<SourceControlProvider> {
+        val epoch = projectReadEpoch(environmentId, "check source control")
+        val reply = try { rpc(DISCOVER_SOURCE_CONTROL_TAG, buildJsonObject {}, epoch) }
+        catch (error: CancellationException) { throw error }
+        // An older server or a missing scope: no providers to offer.
+        catch (_: ServerRejected) { return emptyList() }
+        catch (_: Exception) { error("Could not check source control.") }
+        check(epoch == generation) { "Connection changed; try again" }
+        return sourceControlProviders(reply)
+    }
+    override suspend fun lookupRepository(environmentId: String, provider: String, repository: String): RepositoryInfo {
+        val epoch = projectReadEpoch(environmentId, "look up the repository")
+        val payload = buildJsonObject { put("provider", provider); put("repository", repository.trim()) }
+        val reply = try { rpc(LOOKUP_REPOSITORY_TAG, payload, epoch) }
+        catch (error: CancellationException) { throw error }
+        catch (rejected: ServerRejected) { throw ProjectCreationRefused(refusalReason(rejected.error) ?: "Could not find that repository.") }
+        catch (_: Exception) { error("Could not look up the repository.") }
+        check(epoch == generation) { "Connection changed; try again" }
+        return repositoryInfo(reply) ?: error("Could not look up the repository.")
+    }
+    override suspend fun browseDirectories(environmentId: String, partialPath: String): BrowseResult {
+        val epoch = projectReadEpoch(environmentId, "browse folders")
+        val reply = try { rpc(FILESYSTEM_BROWSE_TAG, browsePayload(partialPath), epoch) }
+        catch (error: CancellationException) { throw error }
+        catch (rejected: ServerRejected) {
+            return missingBrowseResult(rejected.error, partialPath) ?: throw ProjectCreationRefused(refusalReason(rejected.error) ?: "Could not open that folder.")
+        }
+        catch (_: Exception) { error("Could not open that folder.") }
+        check(epoch == generation) { "Connection changed; try again" }
+        return browseResult(reply, partialPath)
+    }
+    /** T3 `resolveHomePath`: `~` expands on the host, so a registered root asks the host for its home; else [path] as given. */
+    private suspend fun resolveHomePath(environmentId: String, path: String): String {
+        if (!Regex("""^~(?:[\\/]|$)""").containsMatchIn(path) || !state.value.canReadFiles) return path
+        val home = try { browseDirectories(environmentId, "~").parentPath } catch (error: CancellationException) { throw error } catch (_: Exception) { return path }
+        return home.trimEnd('/', '\\').takeIf { it.isNotEmpty() }?.let { it + path.substring(1) } ?: path
+    }
+    private suspend fun projectWrite(environmentId: String, subject: String, tag: String, payload: JsonObject, projectId: String?, fallback: String,
+        precheck: () -> Unit = {}): JsonElement = try {
+        refusableMutation(environmentId, subject, tag, payload, PROJECT_CREATION_ERROR_TAGS, fallback, ::ProjectCreationRefused, ::refusalReason) {
+            if (!state.value.canCreateProjects) throw CommandNotSent()
+            precheck()
+        }
+    } catch (_: CommandNotSent) { throw IllegalStateException("Reconnect and try again; nothing was sent") }
+    catch (error: ProjectCreationUncertain) { throw error }
+    catch (error: UncertainOutcomeException) { throw ProjectCreationUncertain(projectId, error.message ?: "The outcome is uncertain. Reconnect and check the projects.") }
+
+    override suspend fun addLocalProject(environmentId: String, path: String): CreatedProject {
+        val requested = path.trim()
+        AddProjectRules.resolvePathError(requested, state.value.addProjectConfig?.windowsHost == true)?.let { throw ProjectCreationRefused(it) }
+        val root = resolveHomePath(environmentId, requested)
+        // T3 opens an already added folder instead of adding it twice.
+        synchronized(lifecycleLock) {
+            check(state.value.environment?.id == environmentId) { "Switch to that machine first" }
+            state.value.projects.firstOrNull { normalizeProjectPath(it.path) == normalizeProjectPath(root) }
+        }?.let { return CreatedProject(it.id, it.path) }
+        val projectId = UUID.randomUUID().toString()
+        projectWrite(environmentId, "project creation", PROJECTS_MUTATE_TAG,
+            projectCreatePayload(UUID.randomUUID().toString(), projectId, AddProjectRules.titleFromPath(root), root), projectId,
+            "T3 could not add this project.") {
+            AddProjectRules.resolvePathError(root, state.value.addProjectConfig?.windowsHost == true)?.let { throw ProjectCreationRefused(it) }
+        }
+        return CreatedProject(projectId, root)
+    }
+    override suspend fun createNewProject(environmentId: String, name: String): CreatedProject {
+        val trimmed = name.trim()
+        val reply = projectWrite(environmentId, "project creation", PROJECTS_CREATE_NEW_TAG, createNewProjectPayload(trimmed), null,
+            "T3 could not create this project.") {
+            if (state.value.addProjectConfig?.newProjectsRoot == null) throw ProjectCreationRefused("This server cannot create new projects")
+            if (trimmed.isEmpty()) throw ProjectCreationRefused("Enter a project name.")
+            if (trimmed.length > 200) throw ProjectCreationRefused("Use a project name of at most 200 characters.")
+        }
+        return try { createdProject(reply) } catch (_: IllegalStateException) {
+            throw ProjectCreationUncertain(null, "T3 answered without the new project. Check the project list before trying again.")
+        }
+    }
+    override suspend fun startProjectClone(environmentId: String, remoteUrl: String, destinationPath: String, title: String, repository: RepositoryInfo?): CreatedProject {
+        val url = remoteUrl.trim()
+        val requested = destinationPath.trim()
+        AddProjectRules.resolvePathError(requested, state.value.addProjectConfig?.windowsHost == true)?.let { throw ProjectCreationRefused(it) }
+        val destination = resolveHomePath(environmentId, requested)
+        val projectId = UUID.randomUUID().toString()
+        val reply = projectWrite(environmentId, "clone", PROJECT_CLONE_START_TAG,
+            projectCloneStartPayload(projectId, title.trim().ifEmpty { AddProjectRules.titleFromPath(destination) }, Instant.now().toString(), url, destination, repository),
+            projectId, "T3 could not start the clone.") {
+            if (!state.value.canCloneProjects) throw ProjectCreationRefused("This server cannot clone repositories")
+            if (url.isEmpty()) throw ProjectCreationRefused("Enter a repository URL.")
+        }
+        val row = reply as? JsonObject
+        return CreatedProject(row?.string("projectId")?.takeIf { it.isNotBlank() } ?: projectId, row?.string("cwd")?.takeIf { it.isNotBlank() } ?: destination)
+    }
+    override suspend fun cancelProjectClone(environmentId: String, projectId: String): Boolean = cloneAction(environmentId, PROJECT_CLONE_CANCEL_TAG, projectId, "clone cancel")
+    override suspend fun retryProjectClone(environmentId: String, projectId: String): Boolean = cloneAction(environmentId, PROJECT_CLONE_RETRY_TAG, projectId, "clone retry")
+    private suspend fun cloneAction(environmentId: String, tag: String, projectId: String, subject: String): Boolean =
+        cloneApplied(projectWrite(environmentId, subject, tag, projectClonePayload(projectId), projectId, "T3 could not change the clone.") {
+            if (state.value.addProjectConfig?.cloneSupported != true) throw ProjectCreationRefused("This server cannot clone repositories")
+        })
+    override suspend fun removeProject(environmentId: String, projectId: String) {
+        projectWrite(environmentId, "project removal", PROJECTS_MUTATE_TAG, projectDeletePayload(UUID.randomUUID().toString(), projectId), projectId,
+            "T3 could not remove this project.")
+    }
+    override suspend fun awaitProject(environmentId: String, projectId: String, timeoutMillis: Long): Boolean =
+        withTimeoutOrNull(timeoutMillis) { state.first { it.environment?.id == environmentId && it.projects.any { project -> project.id == projectId } } } != null
     // Workspace file reads (wire in T3ClientWorkspaceFiles.kt): scoped to the request, never fail the session.
     override suspend fun listWorkspaceEntries(environmentId: String, cwd: String, directoryPath: String): WorkspaceListing =
         workspaceListing(workspaceRequest(environmentId, WORKSPACE_LIST_TAG, workspaceListPayload(cwd, directoryPath)))
@@ -3697,7 +3850,8 @@ class T3Client(
      * reply may follow a persisted change, so it fails the session and throws [UncertainOutcomeException].
      */
     private suspend fun refusableMutation(environmentId: String, subject: String, tag: String, payload: JsonObject, definiteTags: Set<String>, fallback: String,
-        refused: (String) -> IllegalStateException, precheck: () -> Unit = {}): JsonElement = mutating {
+        refused: (String) -> IllegalStateException, reason: (JsonObject?) -> String? = { it?.string("message")?.trim()?.takeIf { text -> text.isNotEmpty() }?.take(300) },
+        precheck: () -> Unit = {}): JsonElement = mutating {
         val epoch = synchronized(lifecycleLock) {
             check(state.value.environment?.id == environmentId) { "Switch to that machine first" }
             precheck()
@@ -3715,7 +3869,7 @@ class T3Client(
             }
         } catch (error: IllegalStateException) {
             val rejected = error.cause as? ServerRejected ?: throw error
-            throw refused(rejected.error?.string("message")?.trim()?.takeIf { it.isNotEmpty() }?.take(300) ?: fallback)
+            throw refused(reason(rejected.error) ?: fallback)
         }
     }
     /**
@@ -4388,7 +4542,7 @@ class T3Client(
         retainedRawThreads[id] = shell.threads
         if (shown) { rawShellThreads = shell.threads; threadGroupsEnabled = false }
         val restored = base.copy(projects = shell.projects, threads = visibleShellThreads(shell.threads, groupsEnabled = false), shellLoaded = true, shellLive = false,
-            canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, pullRequestsSupported = false, pullRequestChecksSupported = false, canRead = false, canReadUsage = false, busy = false, promptSuggestion = null, hostPressure = null, canManageProviders = false, usageAccessAnswers = null, threadGroupsSupported = false, threadGroupsEnabled = false)
+            canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), pullRequestsSupported = false, pullRequestChecksSupported = false, canRead = false, canReadUsage = false, busy = false, promptSuggestion = null, hostPressure = null, canManageProviders = false, usageAccessAnswers = null, threadGroupsSupported = false, threadGroupsEnabled = false)
         if (shown) mutable.value = restored
         environmentStates.remove(id)
         environmentStates[id] = restored

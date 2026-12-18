@@ -54,6 +54,12 @@ data class CreatedProject(val projectId: String, val workspaceRoot: String, val 
 /** Refusals are definite: nothing changed on the server. [message] is the server's reason, safe to show. */
 class ProjectCreationRefused(message: String) : IllegalStateException(message)
 
+/**
+ * An add-project write was sent but its outcome is unknown (the session failed; nothing is resent). [projectId] is the id the
+ * client sent, when it chose one: after a reconnect, [TrefoilClient.awaitProject] tells whether the project exists.
+ */
+class ProjectCreationUncertain(val projectId: String?, message: String) : UncertainOutcomeException(message)
+
 /** Pure add-project rules (T3 mobile `AddProjectScreen` and client-runtime `operations/projects.ts`). */
 object AddProjectRules {
     /** T3 default source control host: offered unless switched off. */

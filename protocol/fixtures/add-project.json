@@ -1,0 +1,24 @@
+{
+  "_comment": "Add-project wire shapes at T3 pin 59b69dff. Effect 4 Schema.Option encodes as {\"_tag\":\"Some\",\"value\":x} / {\"_tag\":\"None\"} (no _id). Synthetic values only.",
+  "discoverSourceControl": {
+    "versionControlSystems": [{"kind": "git", "label": "Git", "status": "available", "version": {"_tag": "Some", "value": "2.47.0"}, "installHint": "Install Git"}],
+    "sourceControlProviders": [
+      {"kind": "github", "label": "GitHub", "executable": "gh", "status": "available", "version": {"_tag": "Some", "value": "2.60.0"}, "installHint": "Install the GitHub CLI", "detail": {"_tag": "None"},
+       "auth": {"status": "authenticated", "account": {"_tag": "Some", "value": "octo"}, "host": {"_tag": "Some", "value": "github.com"}, "detail": {"_tag": "None"}}},
+      {"kind": "gitlab", "label": "GitLab", "executable": "glab", "status": "available", "version": {"_tag": "None"}, "installHint": "Install glab", "detail": {"_tag": "None"},
+       "auth": {"status": "unauthenticated", "account": {"_tag": "None"}, "host": {"_tag": "None"}, "detail": {"_tag": "Some", "value": "Run glab auth login."}}},
+      {"kind": "bitbucket", "label": "Bitbucket", "status": "missing", "version": {"_tag": "None"}, "installHint": "Bitbucket needs an API token.", "detail": {"_tag": "None"},
+       "auth": {"status": "unknown", "account": {"_tag": "None"}, "host": {"_tag": "None"}, "detail": {"_tag": "None"}}}
+    ]
+  },
+  "lookupRepository": {"provider": "github", "nameWithOwner": "octo/demo", "url": "https://github.com/octo/demo.git", "sshUrl": "git@github.com:octo/demo.git"},
+  "browse": {"parentPath": "/home/dev/code", "entries": [{"name": "alpha", "fullPath": "/home/dev/code/alpha"}, {"name": "beta", "fullPath": "/home/dev/code/beta"}]},
+  "browseMissing": {"_tag": "FilesystemBrowseError", "failure": "read_directory_failed", "parentPath": "/home/dev/new", "pathMissing": true, "message": "Directory does not exist"},
+  "createNew": {"projectId": "p-new", "workspaceRoot": "/home/dev/projects/demo-app", "commitError": "Author identity unknown"},
+  "projectClones": [
+    {"projectId": "p-clone", "remoteUrl": "https://github.com/octo/demo.git", "destinationPath": "/home/dev/code/demo", "repository": {"provider": "github", "nameWithOwner": "octo/demo", "url": "https://github.com/octo/demo.git", "sshUrl": "git@github.com:octo/demo.git"},
+     "phase": "running", "stage": "receiving", "percent": 42, "detail": "Receiving objects", "stalled": false, "error": null, "startedAt": "2026-12-18T10:00:00.000Z", "endedAt": null, "sequence": 7},
+    {"projectId": "p-failed", "remoteUrl": "git@gitlab.com:g/p.git", "destinationPath": "/home/dev/code/p", "repository": null,
+     "phase": "failed", "stage": "connecting", "percent": null, "detail": null, "error": "Permission denied (publickey).", "startedAt": "2026-12-18T10:00:00.000Z", "endedAt": "2026-12-18T10:00:05.000Z", "sequence": 3}
+  ]
+}
