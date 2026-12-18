@@ -478,6 +478,24 @@ open class UncertainOutcomeException(message: String) : IllegalStateException(me
 /** All commands fail explicitly; implementations must never replay uncertain mutations. */
 interface TrefoilClient {
     val state: StateFlow<ClientState>
+    /** Self-update capabilities of the connected server; null when not connected. */
+    val serverMaintenance: StateFlow<ServerMaintenance?> get() = MutableStateFlow(null)
+    /** Read-only. server.getNpmRelease when npmReleaseLookup, else GitHub releases. Throws ServerUpdateException. */
+    suspend fun checkServerRelease(environmentId: String): ServerReleaseCheck = throw ServerUpdateException("Server updates are unavailable")
+    /** One lifecycle `ready` from subscribeServerLifecycle {} (replayed on subscribe), then unsubscribes. Read-only. */
+    suspend fun serverLifecycleReady(environmentId: String, timeoutMillis: Long = 10_000): ServerLifecycleReady =
+        throw ServerUpdateException("Server updates are unavailable")
+    /**
+     * Sends server.updateServerWithProgress (or server.updateServer) ONCE; returns when the server accepted (complete event,
+     * or transport loss after progress / unary on boot-service|respawn). Throws ServerUpdateException (refused or not sent)
+     * or UncertainOutcomeException. Never replayed.
+     */
+    suspend fun updateServer(
+        environmentId: String,
+        targetVersion: String,
+        targetDatabaseMigration: Int? = null,
+        onStage: (ServerUpdateStage) -> Unit = {},
+    ): ServerUpdateAccepted = throw ServerUpdateException("Server updates are unavailable")
     suspend fun pair(pairingUrl: String, name: String, allowInsecureHttp: Boolean = false): SavedEnvironment
     /** Connects to `environment.baseUrl` as a single route; sets [ClientState.activeRoute] to the classified paired route. */
     suspend fun connect(environment: SavedEnvironment)
