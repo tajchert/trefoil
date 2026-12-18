@@ -145,6 +145,8 @@ internal class FramePresenter<S : Any, D>(
     private val capture: () -> S?,
     private val derive: (S) -> D,
     private val publish: (S, D) -> Unit,
+    /** A derivation threw: nothing was published, and the source needs repairing (the client refetches). Under [lock]. */
+    private val failed: (S, Exception) -> Unit = { _, _ -> },
 ) {
     private var job: Job? = null
     private var dirty = false
@@ -166,8 +168,22 @@ internal class FramePresenter<S : Any, D>(
     fun pause(value: Boolean) {
         if (paused == value) return
         paused = value
-        if (value) { job?.cancel(); job = null }
-        else if (dirty && job == null) start(0)
+        if (value) {
+            // A frame under way already took its source: it is due again once resumed.
+            job?.let { it.cancel(); job = null; dirty = true }
+        } else if (dirty && job == null) start(0)
+    }
+
+    /**
+     * Derives and publishes what is due now, on the caller's thread (with [lock] held), even while paused: before the
+     * source is dropped (a disconnect) or a command validates against the published state.
+     */
+    fun flush() {
+        if (!pending) return
+        job?.cancel(); job = null; dirty = false
+        val source = capture() ?: return
+        // A disconnect flushes too: a failure is reported, never thrown into it.
+        try { publish(source, derive(source)) } catch (error: CancellationException) { throw error } catch (error: Exception) { failed(source, error) }
     }
 
     private fun start(wait: Long) {
@@ -179,28 +195,30 @@ internal class FramePresenter<S : Any, D>(
     private suspend fun frames(firstWait: Long) {
         val self = kotlin.coroutines.coroutineContext[Job]
         var wait = firstWait
-        while (true) {
-            if (wait > 0) delay(wait)
-            val source = synchronized(lock) {
-                if (job !== self) return
-                dirty = false
-                capture() ?: run { job = null; return }
-            }
-            val derived = try { derive(source) } catch (error: CancellationException) { throw error } catch (_: Exception) {
-                // A derivation that throws publishes nothing; a request made meanwhile (or the next one) tries again.
+        try {
+            while (true) {
+                if (wait > 0) delay(wait)
+                val source = synchronized(lock) {
+                    if (job !== self) return
+                    dirty = false
+                    capture() ?: return
+                }
+                val derived = try { derive(source) } catch (error: CancellationException) { throw error } catch (error: Exception) {
+                    // A derivation that throws publishes nothing; the client repairs the source, and its next request retries.
+                    synchronized(lock) { if (job === self) failed(source, error) }
+                    return
+                }
                 synchronized(lock) {
                     if (job !== self) return
-                    job = null
-                    if (dirty && !paused) start(windowMillis)
+                    // A throwing publish must not escape into the client's scope (it would cancel it); it is a failed frame.
+                    try { publish(source, derived) } catch (error: CancellationException) { throw error } catch (error: Exception) { failed(source, error); return }
+                    if (!dirty || paused) return
                 }
-                return
+                wait = windowMillis
             }
-            synchronized(lock) {
-                if (job !== self) return
-                publish(source, derived)
-                if (!dirty || paused) { job = null; return }
-            }
-            wait = windowMillis
+        } finally {
+            // However the loop ends (done, stale, a throwing publish, cancellation), a current job no longer runs.
+            synchronized(lock) { if (job === self) job = null }
         }
     }
 }

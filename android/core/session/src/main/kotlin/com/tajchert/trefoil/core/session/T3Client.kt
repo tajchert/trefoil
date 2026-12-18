@@ -387,7 +387,12 @@ class T3Client(
      * following the stream, notifications read only the shell, and the newest state is derived once on return.
      */
     private val presenter = FramePresenter(scope, lifecycleLock, presentationFrameMillis, presentationContext,
-        capture = ::captureFrame, derive = ::deriveFrame, publish = ::publishFrame)
+        capture = ::captureFrame, derive = ::deriveFrame, publish = ::publishFrame, failed = ::frameFailed)
+    /**
+     * Repairs the selected thread after its rows failed to derive: the subscription's refetch, set per subscription in
+     * [selectThreadNow]. Guarded by [lifecycleLock].
+     */
+    private var refetchSelected: ((epoch: Long, selection: Long) -> Unit)? = null
     /** The shell rows plus the slim shell's on-demand rows ([shellExtras]), as [visibleShellThreads] shows them. */
     private fun shownShellThreads(threads: List<ThreadSummary>, groupsEnabled: Boolean = threadGroupsEnabled): List<ThreadSummary> =
         visibleShellThreads(shellExtras.merge(threads), groupsEnabled)
@@ -1504,6 +1509,8 @@ class T3Client(
     }
     private fun fail(epoch: Long, message: String) = synchronized(lifecycleLock) {
         if (epoch != generation) return@synchronized
+        // The rows the stream already applied stay shown (and cached) while the connection is down.
+        presenter.flush()
         fileDownloads.forEach { it.cancel() }; fileDownloads.clear()
         attachmentCalls.forEach { it.cancel() }; attachmentCalls.clear()
         generation++
@@ -1533,6 +1540,8 @@ class T3Client(
     override suspend fun disconnect() = disconnectNow()
     /** [reason] replaces any stale error when the disconnect was not requested by the user. */
     private fun disconnectNow(reason: String? = null) = synchronized(lifecycleLock) {
+        // Cache what the stream already applied, not the last frame shown.
+        presenter.flush()
         cacheState()
         fileDownloads.forEach { it.cancel() }; fileDownloads.clear()
         attachmentCalls.forEach { it.cancel() }; attachmentCalls.clear()
@@ -1830,6 +1839,8 @@ class T3Client(
      * marker only while the shell still lists it; otherwise the selection is cleared.
      */
     private fun selectThreadNow(threadId: String): Unit = synchronized(lifecycleLock) {
+        // The open thread is cached (and a reselect repainted) with every item its stream applied, not the last frame.
+        presenter.flush()
         if (state.value.selectedThreadId != threadId) { fileDownloads.forEach { it.cancel() }; fileDownloads.clear(); resetScreens(interrupt = true); inspector.close(); resetHistory() }
         if (state.value.connection != ConnectionStatus.Connected) {
             val cached = state.value.environment?.id?.let { threadProjections[it to threadId] }
@@ -1868,6 +1879,10 @@ class T3Client(
         var appliedRevision = 0L
         var synchronizedSeen = false
         refreshSignals = signals
+        // Rows that failed to derive are read again, as an item that does not apply is (the Refetch outcome below).
+        refetchSelected = { failedEpoch, failedSelection ->
+            if (failedEpoch == epoch && failedSelection == selection) { revision++; projectionRevision++; threadReady = false; writable(); signals.trySend(Unit) }
+        }
         refreshJob = scope.launch {
             var lastFetchAt = Long.MIN_VALUE / 2
             for (signal in signals) {
@@ -2627,6 +2642,14 @@ class T3Client(
         return FrameRows(threadPresentation(frame.projection),
             ThreadLists(threadCheckpoints(frame.projection), threadPullRequestLinks(frame.projection.obj("thread"), frame.projectId)))
     }
+    /** The rows could not be derived: nothing is shown, writes wait, and the thread's window is read again. */
+    private fun frameFailed(frame: Frame, @Suppress("UNUSED_PARAMETER") error: Exception) {
+        frameOpen = false; presented = null
+        if (frame.epoch != generation || frame.selection != threadGeneration || state.value.selectedThreadId != frame.threadId) return
+        refetchSelected?.invoke(frame.epoch, frame.selection)
+    }
+    /** Shows what the presenter still owes before the selected thread's state is cached, dropped or checked. */
+    private fun flushFrames() = synchronized(lifecycleLock) { presenter.flush() }
     private fun publishFrame(frame: Frame, rows: FrameRows) {
         frameOpen = false
         if (frame.epoch != generation || frame.selection != threadGeneration || state.value.selectedThreadId != frame.threadId) { presented = null; return }
@@ -3127,7 +3150,8 @@ class T3Client(
             runCatching { rpc("attachments.delete", buildJsonObject { put("attachmentId", attachmentId) }, epoch, { synchronized(lifecycleLock) { epoch == generation } }) }
         }
     }
-    private fun requireWrite() { check(state.value.canWrite) { "Wait for a fresh connection before writing" } }
+    /** Also shows any frame still due, so a command validates against rows that include every applied stream item. */
+    private fun requireWrite() { flushFrames(); check(state.value.canWrite) { "Wait for a fresh connection before writing" } }
     /** T3 `threadHandoffClosesComposer`: a thread moving, or moved, to another machine takes no messages here. */
     private fun requireNotMoved() { check(!state.value.selectedHandoff.closesComposer) { "This thread moved to another machine" } }
     /**
@@ -3137,6 +3161,7 @@ class T3Client(
      * session or another thread; [requireWrite] still decides.
      */
     private suspend fun awaitFreshThread() {
+        flushFrames()
         if (state.value.canWrite) return
         val (epoch, selection) = synchronized(lifecycleLock) { generation to threadGeneration }
         withTimeoutOrNull(FRESH_THREAD_WAIT_MS) { state.first { it.canWrite || it.connection != ConnectionStatus.Connected } }

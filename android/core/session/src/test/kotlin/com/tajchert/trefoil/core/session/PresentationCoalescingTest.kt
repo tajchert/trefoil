@@ -172,20 +172,78 @@ class PresentationCoalescingTest {
         }
     }
 
-    @Test fun aFailedDerivationPublishesNothingAndTheNextRequestRetries() = runBlocking {
+    @Test fun aFailedDerivationPublishesNothingReportsItAndTheNextRequestRetries() = runBlocking {
         val lock = Any()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
             var source = 0
             val published = ArrayList<Int>()
+            val failures = ArrayList<Int>()
             val presenter = FramePresenter<Int, Int>(scope, lock, 10, Dispatchers.Default,
-                capture = { source }, derive = { if (it == 1) error("boom") else it }, publish = { s, _ -> published += s })
+                capture = { source }, derive = { if (it == 1) error("boom") else it }, publish = { s, _ -> published += s },
+                failed = { s, _ -> failures += s })
             synchronized(lock) { source = 1; presenter.request() }
             withTimeout(5_000) { while (synchronized(lock) { presenter.pending }) delay(5) }
             assertTrue(synchronized(lock) { published.isEmpty() })
+            assertEquals(listOf(1), synchronized(lock) { failures.toList() })
             synchronized(lock) { source = 2; presenter.request() }
             withTimeout(5_000) { while (synchronized(lock) { presenter.pending }) delay(5) }
             assertEquals(listOf(2), synchronized(lock) { published.toList() })
         } finally { scope.cancel() }
+    }
+
+    @Test fun aThrowingPublishDoesNotStallThePresenter() = runBlocking {
+        val lock = Any()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            var source = 0
+            val published = ArrayList<Int>()
+            val failures = ArrayList<Int>()
+            val presenter = FramePresenter<Int, Int>(scope, lock, 10, Dispatchers.Default,
+                capture = { source }, derive = { it }, publish = { s, _ -> if (s == 1) error("boom"); published += s },
+                failed = { s, _ -> failures += s })
+            synchronized(lock) { source = 1; presenter.request() }
+            withTimeout(5_000) { while (synchronized(lock) { presenter.pending }) delay(5) }
+            assertEquals(listOf(1), synchronized(lock) { failures.toList() })
+            assertTrue("the scope survives", scope.coroutineContext[kotlinx.coroutines.Job]!!.isActive)
+            synchronized(lock) { source = 2; presenter.request() }
+            withTimeout(5_000) { while (synchronized(lock) { presenter.pending }) delay(5) }
+            assertEquals(listOf(2), synchronized(lock) { published.toList() })
+        } finally { scope.cancel() }
+    }
+
+    @Test fun pausingDuringADerivationKeepsItsSourceDue() = runBlocking {
+        val lock = Any()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            var source = 0
+            val published = ArrayList<Int>()
+            val entered = java.util.concurrent.CountDownLatch(1)
+            val release = java.util.concurrent.CountDownLatch(1)
+            val presenter = FramePresenter<Int, Int>(scope, lock, 5, Dispatchers.Default,
+                capture = { source }, derive = { if (it == 1) { entered.countDown(); release.await() }; it }, publish = { s, _ -> published += s })
+            synchronized(lock) { source = 1; presenter.request() }
+            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            // Backgrounded while the frame derives: the frame is dropped, but what it took is still owed.
+            synchronized(lock) { presenter.pause(true) }
+            release.countDown()
+            delay(100)
+            assertTrue(synchronized(lock) { published.isEmpty() && presenter.pending })
+            synchronized(lock) { source = 2; presenter.pause(false) }
+            withTimeout(5_000) { while (synchronized(lock) { presenter.pending }) delay(5) }
+            assertEquals(listOf(2), synchronized(lock) { published.toList() })
+        } finally { scope.cancel() }
+    }
+
+    @Test fun flushPublishesWhatIsDueAtOnceEvenWhilePaused() = runBlocking {
+        Harness(window = 10_000).use { h ->
+            h.push(1); h.push(2)
+            synchronized(h.lock) { h.presenter.pause(true); h.push(3); h.presenter.flush() }
+            assertEquals(listOf(3), synchronized(h.lock) { h.published.toList() })
+            assertTrue(!synchronized(h.lock) { h.presenter.pending })
+            // Nothing due: a flush does nothing.
+            synchronized(h.lock) { h.presenter.flush() }
+            assertEquals(1, h.derived.get())
+        }
     }
 }
