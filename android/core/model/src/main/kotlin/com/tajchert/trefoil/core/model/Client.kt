@@ -502,9 +502,11 @@ interface TrefoilClient {
     ): ServerUpdateAccepted = throw ServerUpdateException("Server updates are unavailable")
     /**
      * Sends server.updateProvider {provider: driver, instanceId, targetVersion?} ONCE (agent CLI update, e.g. Codex, Claude).
-     * Requires the same maintain permission as a server update, a current Connected machine and a live shell. Returns when the
-     * server replied; the refreshed providers arrive through the normal provider catalog. Throws ServerUpdateException (refused,
-     * with the server's reason) or UncertainOutcomeException. Never replayed.
+     * Requires `providers:manage` ([ClientState.canManageProviders]; T3 authorizes this RPC with it, not `environment:maintain`),
+     * a current Connected machine and a live, fresh shell. Returns when the server replied with the instance's update
+     * `succeeded` (the install can take minutes); progress and the refreshed providers arrive through the normal provider
+     * catalog. Throws ServerUpdateException (not sent, refused, or failed, with the server's reason) or
+     * UncertainOutcomeException (sent, no reply). Never replayed.
      */
     suspend fun updateProvider(environmentId: String, driver: String, instanceId: String, targetVersion: String? = null): Unit =
         throw ServerUpdateException("Agent updates are unavailable")

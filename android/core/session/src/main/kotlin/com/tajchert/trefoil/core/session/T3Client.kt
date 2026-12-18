@@ -3957,6 +3957,43 @@ class T3Client(
         return serverUpdateResult(reply) ?: throw UncertainOutcomeException(SERVER_UPDATE_UNKNOWN)
     }
 
+    /* Agent (provider) update (`protocol/SERVER_UPDATE.md`), adapted from T3 Code `ProviderUpdatesAction` and
+     * `getProviderUpdateRunOutcome` (MIT). Copyright (c) 2026 T3 Tools Inc. See licenses/T3-Code-MIT.txt.
+     */
+    /**
+     * Sends `server.updateProvider {provider, instanceId, targetVersion?}` once, on the live, fresh connection to
+     * [environmentId] with `providers:manage` (T3 `RpcAuthorization`; legacy sessions get it from `orchestration:operate`).
+     * The server runs the install to the end (no timeout, and an Interrupt would only stop the wait), then replies with all
+     * providers; the instance's `updateState` decides the outcome, as in T3. Progress (`queued`, `running`) and the result
+     * reach [ClientState.providers] through the config stream. Never queued or replayed; its failure never fails the session.
+     */
+    override suspend fun updateProvider(environmentId: String, driver: String, instanceId: String, targetVersion: String?): Unit = mutating {
+        val epoch = synchronized(lifecycleLock) {
+            if (!providersWritable(environmentId) || socket == null || linkStale()) throw ServerUpdateException(PROVIDER_UPDATE_NOT_SENT)
+            val instance = state.value.providers.firstOrNull { it.instanceId == instanceId && it.driver == driver }
+                ?: throw ServerUpdateException("This agent is not available on this machine.")
+            if (instance.updateState?.isActive == true) throw ServerUpdateException("An update is already running for this provider.")
+            generation
+        }
+        val payload = providerUpdatePayload(driver, instanceId, targetVersion)
+        var sent = false
+        val reply = try {
+            rpc("server.updateProvider", payload, epoch, guard = { providersWritable(environmentId) && socket != null },
+                timeoutMillis = serverUpdateTimeoutMillis, onSent = { sent = true }, interruptOnAbandon = false)
+        }
+        catch (error: CancellationException) { throw error }
+        catch (error: ServerRejected) { throw ServerUpdateException(providerUpdateRefusal(error.error) ?: PROVIDER_UPDATE_FAILED) }
+        catch (error: Exception) {
+            if (!sent) throw ServerUpdateException(PROVIDER_UPDATE_NOT_SENT)
+            throw UncertainOutcomeException(PROVIDER_UPDATE_UNKNOWN)
+        }
+        when (val outcome = providerUpdateOutcome(reply, instanceId)) {
+            ProviderUpdateOutcome.Updated -> Unit
+            is ProviderUpdateOutcome.Failed -> throw ServerUpdateException(outcome.reason)
+            null -> throw UncertainOutcomeException(PROVIDER_UPDATE_UNKNOWN)
+        }
+    }
+
     /* MCP server settings (`protocol/MCP_SERVERS.md`). */
     override suspend fun readMcpSettings(environmentId: String): McpSettings {
         val epoch = synchronized(lifecycleLock) {

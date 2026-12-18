@@ -18,6 +18,8 @@ internal fun providerInstances(providers: List<JsonObject>): List<ProviderInstan
         displayName = provider.optionalText("displayName"), accentColor = provider.optionalText("accentColor"),
         enabled = (provider["enabled"] as? JsonPrimitive)?.booleanOrNull != false,
         usageLimits = (provider["usageLimits"] as? JsonObject)?.let(::providerUsageLimits),
+        versionAdvisory = providerVersionAdvisory(provider["versionAdvisory"]),
+        updateState = providerUpdateState(provider["updateState"]),
     )
 }
 

@@ -1,0 +1,23 @@
+{
+  "request": { "_tag": "Request", "id": "9", "tag": "server.updateProvider", "payload": { "provider": "codex", "instanceId": "codex" } },
+  "success": {
+    "providers": [
+      {
+        "instanceId": "codex", "driver": "codex", "enabled": true, "installed": true, "version": "0.80.0", "status": "ready",
+        "auth": { "status": "authenticated" }, "checkedAt": "2026-12-18T18:05:00.000Z", "models": [],
+        "versionAdvisory": { "status": "current", "currentVersion": "0.80.0", "latestVersion": "0.80.0", "updateCommand": "npm install -g @openai/codex@latest", "canUpdate": true, "checkedAt": "2026-12-18T18:05:00.000Z", "message": null },
+        "updateState": { "status": "succeeded", "startedAt": "2026-12-18T18:04:10.000Z", "finishedAt": "2026-12-18T18:05:00.000Z", "message": "Updated to 0.80.0.", "output": "added 1 package in 3s" }
+      }
+    ]
+  },
+  "failedSuccess": {
+    "providers": [
+      {
+        "instanceId": "codex", "driver": "codex", "enabled": true, "installed": true, "version": "0.79.0", "status": "ready",
+        "auth": { "status": "authenticated" }, "checkedAt": "2026-12-18T18:05:00.000Z", "models": [],
+        "updateState": { "status": "failed", "startedAt": "2026-12-18T18:04:10.000Z", "finishedAt": "2026-12-18T18:05:00.000Z", "message": "npm exited with code 243.", "output": "npm ERR! code EACCES" }
+      }
+    ]
+  },
+  "refusal": { "_tag": "Failure", "cause": [ { "_tag": "Fail", "error": { "_tag": "ServerProviderUpdateError", "provider": "codex", "reason": "This provider does not support one-click updates." } } ] }
+}

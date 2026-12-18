@@ -58,3 +58,37 @@ Fixture: `fixtures/server-update-progress.json`.
 `subscribeServerLifecycle {}` replays the last `ready` event `{at, environment {serverVersion, …},
 updateOutcome? {id, fromVersion, targetVersion, status: committed|rolled-back|failed, reason?}}`; the client reads the
 first `ready` and interrupts the stream. Its end never fails the session. Fixture: `fixtures/server-lifecycle-ready.json`.
+
+## Agent (provider) updates
+
+Agents such as Codex or Claude are updated by the server, like in T3 Code (`ProviderUpdatesAction`). Code:
+`core/model/.../ProviderUpdate.kt`, `core/session/.../ProviderUpdate.kt` and `T3Client.updateProvider`.
+
+- Each `ServerProvider` (config snapshot, `providerStatuses`, `providerStatusDeltas`, `server.refreshProviders`) may carry
+  `versionAdvisory {status: unknown|current|behind_latest, currentVersion, latestVersion, updateCommand, canUpdate
+  (missing = false), canInstallVersion?, checkedAt, message}` and `updateState {status: idle|queued|running|succeeded|
+  failed|unchanged, startedAt, finishedAt, message, output (≤ 10 000 chars)}`. Both are optional; an unknown status or
+  shape reads as absent. They become `ProviderInstance.versionAdvisory` / `updateState`. `output` is install output:
+  shown on request, never logged. Fixture: `fixtures/server-providers-advisory.json`.
+- `server.updateProvider {provider: <driver>, instanceId, targetVersion?}` is authorized by `providers:manage` (T3
+  `RpcAuthorization`; legacy sessions without `permissions` get it from `orchestration:operate`), not
+  `environment:maintain`. Sent once, for the current environment while connected, shell-live and not stale, for a known
+  instance with no update queued or running.
+- The server queues the install per installation, mirrors `updateState` (`queued`, `running`, then the result) to every
+  enabled instance sharing that installation through the provider status stream, runs it to the end without a timeout,
+  and only then replies `{providers}` (the whole list). As in T3 `getProviderUpdateRunOutcome`, the update succeeded only
+  when that instance's `updateState.status` is `succeeded`; otherwise its `message` (or "Provider update did not
+  finish.") is the failure. The reply is not applied directly: the config stream already carries the same providers.
+- `ServerProviderUpdateError {provider, reason}` (e.g. "This provider does not support one-click updates.", "An update
+  is already running for this provider.") and `EnvironmentAuthorizationError {message}` are refusals that keep the
+  session. A request that never left is "not sent"; a sent request without a reply (timeout, lost socket) has an unknown
+  outcome and is never resent, also not after reconnect: the provider's `updateState` shows how it ended. The client stops
+  waiting without an Interrupt (it would only stop the wait; the install keeps running).
+- T3 candidates (`ProviderUpdateLaunchNotification.logic.ts`): an enabled provider whose advisory is `behind_latest` with a
+  `latestVersion` (and whose `compatibilityAdvisory.latestVersionStatus` is not `broken`/`unsupported`), one per driver
+  (the default instance `instanceId == driver` wins, else the latest `checkedAt`). One-click only when it has no active
+  update, `canUpdate` is true and every candidate of that driver is `canUpdate` with one shared `updateCommand`;
+  otherwise the `updateCommand` is shown to run by hand. "Update all" sends one request per one-click candidate at once
+  (`Promise.all`); the server serializes installs that share a lock.
+
+Fixture: `fixtures/server-provider-update.json`.

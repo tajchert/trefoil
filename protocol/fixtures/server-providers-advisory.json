@@ -1,0 +1,24 @@
+{
+  "type": "providerStatuses",
+  "payload": {
+    "providers": [
+      {
+        "instanceId": "codex", "driver": "codex", "enabled": true, "installed": true, "version": "0.79.0", "status": "ready",
+        "auth": { "status": "authenticated" }, "checkedAt": "2026-12-18T18:00:00.000Z", "models": [],
+        "versionAdvisory": { "status": "behind_latest", "currentVersion": "0.79.0", "latestVersion": "0.80.0", "updateCommand": "npm install -g @openai/codex@latest", "canUpdate": true, "canInstallVersion": true, "checkedAt": "2026-12-18T18:00:00.000Z", "message": "Codex 0.80.0 is available." },
+        "updateState": { "status": "running", "startedAt": "2026-12-18T18:04:10.000Z", "finishedAt": null, "message": "Installing Codex 0.80.0.", "output": null }
+      },
+      {
+        "instanceId": "claudeAgent", "driver": "claudeAgent", "enabled": true, "installed": true, "version": "2.1.0", "status": "ready",
+        "auth": { "status": "authenticated" }, "checkedAt": "2026-12-18T18:00:00.000Z", "models": [],
+        "versionAdvisory": { "status": "behind_latest", "currentVersion": "2.1.0", "latestVersion": "2.2.0", "updateCommand": "claude update", "checkedAt": "2026-12-18T18:00:00.000Z", "message": null }
+      },
+      {
+        "instanceId": "cursor", "driver": "cursor", "enabled": true, "installed": true, "version": "1.0.0", "status": "ready",
+        "auth": { "status": "authenticated" }, "checkedAt": "2026-12-18T18:00:00.000Z", "models": [],
+        "versionAdvisory": { "status": "someday", "currentVersion": "1.0.0", "latestVersion": null, "updateCommand": null, "canUpdate": false, "checkedAt": null, "message": null },
+        "updateState": { "status": "idle", "startedAt": null, "finishedAt": null, "message": null, "output": null }
+      }
+    ]
+  }
+}
