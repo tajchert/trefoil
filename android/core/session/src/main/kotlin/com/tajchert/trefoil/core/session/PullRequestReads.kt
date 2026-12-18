@@ -58,10 +58,11 @@ interface PullRequestTransport {
     suspend fun request(tag: String, payload: JsonObject): JsonElement
 
     /**
-     * `pullRequests.subscribeRefreshes {}`: emits the server's refresh counter. Collecting opens the stream and
-     * cancelling the collector interrupts it; an Interrupt-only Exit completes the flow normally.
+     * `pullRequests.subscribeRefreshes {scoped: true}`: emits each refresh signal (a scoped event, or a bare revision
+     * from an older server). Collecting opens the stream and cancelling the collector interrupts it; an
+     * Interrupt-only Exit completes the flow normally.
      */
-    fun refreshes(): Flow<Long>
+    fun refreshes(): Flow<PullRequestRefreshSignal>
 
     /** `POST /api/pull-requests/diff` through the authorized client and shared URL policy; returns the JSON body. */
     suspend fun postDiff(body: JsonObject): JsonObject
@@ -344,8 +345,13 @@ class PullRequestReads(
                 if (stream?.isActive == true) return
                 val epoch = generation
                 stream = scope.launch {
+                    var previous: PullRequestRefreshSignal? = null
                     try {
-                        transport.refreshes().collect { if (epoch == generation) tick() }
+                        transport.refreshes().collect { signal ->
+                            val last = previous
+                            previous = signal
+                            if (epoch == generation && !signal.replays(last)) tick(signal.takeUnless { it.missedSince(last) })
+                        }
                     } catch (error: CancellationException) {
                         throw error
                     } catch (_: Exception) {
@@ -358,9 +364,10 @@ class PullRequestReads(
         }
     }
 
-    private fun tick() {
+    /** Revalidates watched panels [signal] covers; a null [signal] (earlier signals may be missed) covers them all. */
+    private fun tick(signal: PullRequestRefreshSignal?) {
         val watched = synchronized(lock) { entries.filterValues { it.flow.subscriptionCount.value > 0 }.keys.toList() }
-        watched.forEach { refresh(it) }
+        watched.filter { signal == null || signal.matches(it) }.forEach { refresh(it) }
     }
 
     internal companion object {

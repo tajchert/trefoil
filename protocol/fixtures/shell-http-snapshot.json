@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 2,
+  "snapshotSequence": 42,
+  "projects": [
+    { "id": 0, "title": "Widgets", "workspaceRoot": 1, "createdAt": "2026-10-01T00:00:00.000Z" }
+  ],
+  "threads": [
+    {
+      "id": "t1",
+      "projectId": 0,
+      "title": "Fix the build",
+      "modelSelection": { "instanceId": 2, "model": 3 },
+      "createdAt": "2026-10-01T00:00:00.000Z"
+    }
+  ],
+  "compactShell": true,
+  "ids": ["proj-1", "/work/widgets", "codex-1", "gpt-5.4"],
+  "projectIdentities": "v1:proj-1@/work/widgets"
+}

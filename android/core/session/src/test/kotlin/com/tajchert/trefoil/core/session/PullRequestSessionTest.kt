@@ -54,13 +54,13 @@ class PullRequestSessionTest {
         var handler: suspend (String, JsonObject) -> JsonElement = { tag, _ -> error("unexpected $tag") }
         var diffReply: suspend (JsonObject) -> JsonObject = { error("no diff") }
         val diffBodies = mutableListOf<JsonObject>()
-        val ticks = MutableSharedFlow<Long>()
+        val ticks = MutableSharedFlow<PullRequestRefreshSignal>()
         var opens = 0
         var closes = 0
 
         override fun isLive() = live
         override suspend fun request(tag: String, payload: JsonObject): JsonElement { calls += tag to payload; return handler(tag, payload) }
-        override fun refreshes(): Flow<Long> = ticks.onStart { opens++ }.onCompletion { closes++ }
+        override fun refreshes(): Flow<PullRequestRefreshSignal> = ticks.onStart { opens++ }.onCompletion { closes++ }
         override suspend fun postDiff(body: JsonObject): JsonObject { diffBodies += body; return diffReply(body) }
 
         fun count(tag: String) = calls.count { it.first == tag }
@@ -168,10 +168,40 @@ class PullRequestSessionTest {
         runCurrent(); advanceUntilIdle()
         transport.calls.clear()
 
-        transport.ticks.emit(1); advanceUntilIdle()
+        transport.ticks.emit(PullRequestRefreshSignal(1)); advanceUntilIdle()
         assertEquals(listOf("pullRequests.detail", "pullRequests.checks"), transport.calls.map { it.first })
         assertEquals(7, (transport.calls.first().second["number"] as JsonPrimitive).content.toInt())
         assertNull(transport.calls.first().second["allowStale"])
+    }
+
+    @Test fun scopedRefreshRefetchesOnlyMatchingWatchedPanels() = runTest {
+        val transport = FakeTransport().apply { answerDetail() }
+        val reads = reads(transport)
+        val first = reads.panel(key, snapshot)
+        val second = reads.panel(otherKey, null)
+        backgroundScope.launch { first.collect {} }
+        backgroundScope.launch { second.collect {} }
+        runCurrent(); advanceUntilIdle()
+
+        // The first signal past revision 1 may follow missed ones: every watched panel refetches.
+        transport.ticks.emit(PullRequestRefreshSignal(4, "s1")); advanceUntilIdle()
+        assertEquals(setOf(7, 8), transport.calls.filter { it.first == "pullRequests.detail" }.map { (it.second["number"] as JsonPrimitive).content.toInt() }.toSet())
+        transport.calls.clear()
+
+        val onlyEight = PullRequestRefreshScope(reference = PullRequestRefreshReference("project-1", "github.com", "acme/widgets", 8))
+        transport.ticks.emit(PullRequestRefreshSignal(5, "s1", onlyEight, "turn-pushed")); advanceUntilIdle()
+        assertEquals(listOf(8), transport.calls.filter { it.first == "pullRequests.detail" }.map { (it.second["number"] as JsonPrimitive).content.toInt() })
+        transport.calls.clear()
+
+        // An exact replay (quiet reconnect) refetches nothing; another repository's refresh neither.
+        transport.ticks.emit(PullRequestRefreshSignal(5, "s1", onlyEight, "turn-pushed")); advanceUntilIdle()
+        val elsewhere = PullRequestRefreshScope(projectIds = listOf("project-2"), repositories = listOf(PullRequestRefreshRepository("gitlab.com", "other/repo")))
+        transport.ticks.emit(PullRequestRefreshSignal(6, "s1", elsewhere)); advanceUntilIdle()
+        assertEquals(0, transport.count("pullRequests.detail"))
+
+        // A new server stream id means signals may be missed: everything refetches.
+        transport.ticks.emit(PullRequestRefreshSignal(1, "s2", elsewhere)); advanceUntilIdle()
+        assertEquals(2, transport.count("pullRequests.detail"))
     }
 
     @Test fun atMostOneReadInFlightPerKey() = runTest {

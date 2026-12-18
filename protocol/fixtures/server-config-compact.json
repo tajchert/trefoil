@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "type": "compactSnapshot",
+  "config": {
+    "environment": { "environmentId": "env-1", "label": "Laptop" },
+    "cwd": "/work",
+    "sparseSettings": {
+      "storageCleanup": { "worktreeAfterDays": 14 },
+      "defaultRuntimeMode": "approval-required",
+      "projectSettingsOverrides": { "proj-1": { "defaultAutoPull": true, "enableAgentBrowserAccess": false } },
+      "threadGroupsEnabled": true,
+      "promptSuggestionsEnabled": false
+    },
+    "modelCapabilityProfiles": {
+      "p0": [{ "id": "reasoningEffort", "type": "select", "options": ["low", "medium", "high"] }]
+    },
+    "keybindingsOverridesOnly": true,
+    "providers": [
+      {
+        "instanceId": "codex-1",
+        "driver": "codex",
+        "status": "ready",
+        "checkedAt": "2026-12-01T10:00:00.000Z",
+        "usageLimits": { "checkedAt": "2026-12-01T10:00:00.000Z", "windows": [] },
+        "models": [
+          { "slug": "gpt-5.4", "name": "GPT-5.4", "capabilities": { "optionProfileId": "p0", "supportsImages": true } },
+          { "slug": "gpt-5.4-mini", "name": "GPT-5.4 mini", "capabilities": { "optionProfileId": "missing" } }
+        ]
+      }
+    ],
+    "availableEditors": ["vscode"],
+    "shellRevealInFileManager": true,
+    "shellRevealInFileManagerKind": "finder",
+    "remoteOpenTargets": []
+  }
+}

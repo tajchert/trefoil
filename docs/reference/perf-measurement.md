@@ -112,3 +112,25 @@ against parsing plus `ThreadWire.decodeSnapshot` of the compact one.
 Decoding costs about what the smaller parse saves, so the gain is in bytes over the network (and in the WebSocket frame for
 the subscription snapshot). Real windows hold fewer duplicated bodies than this fixture, so expect a smaller ratio. The 304
 path is checked by `unchangedBoundedWindowIsReusedOnNotModified` (`ThreadHistorySessionTest`).
+
+### Config stream opt-ins (`ConfigOptInPayloadTest`, `:core:session`)
+
+The server config subscription opts into sparse settings, model capability profiles, and check-stamp and discovery deltas
+([protocol/CONFIG_SHELL_OPT_INS.md](../../protocol/CONFIG_SHELL_OPT_INS.md)). The test builds a config with 4 providers x 12
+models (option descriptors repeated per provider) and the sparse-settings fixture's settings, encodes each event both ways,
+and checks that the normalizer turns the opt-in event back into exactly the legacy one.
+
+```sh
+./gradlew :core:session:test --tests '*ConfigOptInPayloadTest' -Ptrefoil.perf=true
+```
+
+| Event (Mac, JDK 21) | Legacy (before) | Opt-in (after) |
+| --- | --- | --- |
+| Config snapshot | 47,973 B | 8,833 B (18%) |
+| Provider check that only moves time stamps | 43,899 B | 335 B (1%) |
+| Discovery update (one more direct endpoint) | 48,021 B | 178 B (0.4%) |
+| One-key settings change | 3,827 B | 86 B (2%) |
+
+Real catalogs vary, so the snapshot ratio depends on how many models share descriptors; the delta events are small
+regardless of catalog size. The shell's HTTP snapshot fallback moves a resume's snapshot from a WebSocket frame to a
+compressed HTTP response; it was not measured.

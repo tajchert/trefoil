@@ -185,6 +185,8 @@ class T3Client(
     private var deferredThread: String? = null
     /** Request id of the live `orchestration.subscribeShell` stream; replaced by [refreshThreads]. */
     private var shellSubscription: String? = null
+    /** The shell stream that asked for `httpSnapshotFallback`, whose `snapshot-required` loads the HTTP snapshot. */
+    private var shellHttpFallbackStream: String? = null
     /** Completes when the current shell stream's snapshot is synchronized; shared by concurrent [refreshThreads] calls. */
     private var shellRefresh: CompletableDeferred<Unit>? = null
     /** The live shell subscription sent `afterSequence` and is still replaying deltas; a full refresh upgrades it. */
@@ -1040,7 +1042,8 @@ class T3Client(
         synchronized(lifecycleLock) {
             check(epoch == generation) { "Connection was cancelled" }
             firstConfig = first; configPublished = false; earlyConfigEvents.clear()
-            configSubscription = subscribe("subscribeServerConfig", SERVER_CONFIG_SUBSCRIPTION_INPUT) { event -> serverConfigEvent(epoch, environmentId, event) }
+            val normalizer = ConfigStreamNormalizer()
+            configSubscription = subscribe("subscribeServerConfig", SERVER_CONFIG_SUBSCRIPTION_INPUT) { event -> normalizer.normalize(event)?.let { serverConfigEvent(epoch, environmentId, it) } }
         }
         val snapshot = try { withTimeoutOrNull(requestTimeoutMillis) { first.await() } ?: throw RequestTimedOut() } catch (_: ConfigStreamUnavailable) { null }
         // getConfig resolves discovery fully; the stream's first snapshot may not have.
@@ -1457,7 +1460,7 @@ class T3Client(
             "Pong" -> { pongAt = System.currentTimeMillis(); pongs.update { it + 1 } }
             "Chunk" -> {
                 val pullRequestStream = pullRequestStreams[id]
-                // PR refresh ticks are bare numbers.
+                // PR refresh signals are bare numbers or scoped event objects.
                 if (pullRequestStream != null) (frame["values"] as? JsonArray)?.forEach(pullRequestStream.onValue)
                 // The suggestion stream's items may be `null` (no suggestion); it gets them as an empty object.
                 else if (id == suggestionSubscription) (frame["values"] as? JsonArray)?.forEach { streams[id]?.invoke(it as? JsonObject ?: JsonObject(emptyMap())) }
@@ -2312,7 +2315,7 @@ class T3Client(
     private fun subscribeResumedShell() {
         val environmentId = state.value.environment?.id ?: error("Connect before refreshing threads")
         val afterSequence = shellResume.begin(environmentId, liveShellOrigin, ShellRows(state.value.projects, rawShellThreads), environmentStates.keys.toSet())
-        shellSubscription = subscribeShellStream(afterSequence)
+        shellSubscription = subscribeShellStream(afterSequence, httpSnapshotFallback = true)
         shellReplaying = afterSequence != null
     }
     private fun endShellStream(message: String) {
@@ -2469,7 +2472,7 @@ class T3Client(
         // A pull made while the config was on its way wants the stale rows corrected, not caught up.
         val afterSequence = if (shellFullWanted) { shellResume.invalidate(); null } else resumable
         shellFullWanted = false
-        shellSubscription = subscribeShellStream(afterSequence)
+        shellSubscription = subscribeShellStream(afterSequence, httpSnapshotFallback = true)
         shellReplaying = afterSequence != null
     }
     /**
@@ -2490,9 +2493,10 @@ class T3Client(
         pendingRouteHints?.let { pendingRouteHints = null; it() }
     }
     /** Every shell stream starts unsynchronized: its rows become a checkpoint only from its own marker on. */
-    private fun subscribeShellStream(afterSequence: Long?): String {
+    private fun subscribeShellStream(afterSequence: Long?, httpSnapshotFallback: Boolean = false, knownProjectIdentities: String? = null): String {
         shellSynced = false
-        return subscribe("orchestration.subscribeShell", shellSubscribeInput(afterSequence, slimShell)) {}
+        return subscribe("orchestration.subscribeShell", shellSubscribeInput(afterSequence, slimShell, httpSnapshotFallback, knownProjectIdentities)) {}
+            .also { shellHttpFallbackStream = it.takeIf { httpSnapshotFallback && afterSequence != null } }
     }
     /**
      * Records the shown rows and cursor as the environment's checkpoint ([shellCacheEntry]) and emits
@@ -2519,6 +2523,41 @@ class T3Client(
         shellReady = false; shellReplaying = false; writable()
         shellSubscription = subscribeShellStream(null)
     }
+    /**
+     * `snapshot-required` on a resume that asked for `httpSnapshotFallback`: the stream ends here, the shell snapshot
+     * loads over HTTP (verified route base re-checked against the URL policy, DPoP/bearer like every read), and a new
+     * stream resumes from its cursor with its `knownProjectIdentities` and no fallback, so a refusal cannot loop. Any
+     * failure loads the socket snapshot instead. False when the HTTP load cannot start. Caller holds [lifecycleLock].
+     */
+    private fun loadShellOverHttp(): Boolean {
+        val environment = state.value.environment ?: return false
+        val url = try { shellHttpSnapshotUrl((activeBase ?: return false).toString(), environment.allowInsecureHttp, slimShell) } catch (_: Exception) { return false }
+        val epoch = generation
+        shellResume.invalidate()
+        shellSubscription?.let { streams.remove(it); runCatching { send(EffectRpc.signal("Interrupt", it)) } }
+        shellSubscription = null; shellHttpFallbackStream = null
+        shellReady = false; shellReplaying = false; writable()
+        scope.launch {
+            val body = try { authorizedFetch(environment, "GET", url, requestTimeoutMillis, headers = ORCHESTRATION_HEADERS) }
+                catch (error: CancellationException) { throw error } catch (_: Exception) { null }
+            synchronized(lifecycleLock) {
+                // A reconnect, switch or user refresh since then owns the shell now.
+                if (epoch != generation || shellSubscription != null || state.value.environment?.id != environment.id) return@launch
+                val loaded = body?.let(::parseShellHttpSnapshot)
+                if (loaded == null) { runCatching { triggerShellSnapshotReload() }; return@launch }
+                try {
+                    val id = subscribeShellStream(loaded.sequence, knownProjectIdentities = loaded.projectIdentities)
+                    shellSubscription = id
+                    // Applied before any frame of the new stream: those wait for this lock.
+                    applyShellChunk(id, listOf(loaded.item))
+                } catch (_: Exception) {
+                    // A malformed body (bad `ids`) or a socket gone mid-load: fall back to a socket snapshot.
+                    runCatching { triggerShellSnapshotReload() }
+                }
+            }
+        }
+        return true
+    }
     private fun applyShellChunk(streamId: String, rawValues: List<JsonObject>) {
         if (streamId != shellSubscription || streams[streamId] == null) return
         val items = rawValues.map(ShellWire::expandStreamItem)
@@ -2526,7 +2565,7 @@ class T3Client(
         for (item in items) {
             if (streamId != shellSubscription) return
             when (item.string("kind")) {
-                "snapshot-required" -> { triggerShellSnapshotReload(); return }
+                "snapshot-required" -> { if (streamId != shellHttpFallbackStream || !loadShellOverHttp()) triggerShellSnapshotReload(); return }
                 "snapshot" -> {
                     if (!flushShellDeltas(deltas)) { triggerShellSnapshotReload(); return }
                     deltas.clear()
@@ -4281,12 +4320,12 @@ class T3Client(
             }
         }
 
-        override fun refreshes(): Flow<Long> = callbackFlow<Long> {
+        override fun refreshes(): Flow<PullRequestRefreshSignal> = callbackFlow<PullRequestRefreshSignal> {
             val id = synchronized(lifecycleLock) {
                 if (!isLive()) throw PrRequestNotSent()
                 val id = serial.incrementAndGet().toString()
                 pullRequestStreams[id] = PullRequestStream(
-                    onValue = { value -> (value as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull?.let { trySend(it) } },
+                    onValue = { value -> PullRequestRefreshSignal.decode(value)?.let { trySend(it) } },
                     // A Success or Interrupt-only Exit (and the session's end) closes normally; anything else is an error
                     // the reads layer ignores, since the stream is optional.
                     onEnd = { exit ->
@@ -4294,7 +4333,7 @@ class T3Client(
                         else close(IllegalStateException("Pull request refreshes ended"))
                     },
                 )
-                try { this@T3Client.send(EffectRpc.request(id, "pullRequests.subscribeRefreshes", JsonObject(emptyMap()))) }
+                try { this@T3Client.send(EffectRpc.request(id, "pullRequests.subscribeRefreshes", PULL_REQUEST_REFRESHES_INPUT)) }
                 catch (error: Exception) { pullRequestStreams.remove(id); throw error }
                 id
             }

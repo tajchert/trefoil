@@ -47,7 +47,7 @@ class ServerConfigStreamTest {
     }
 
     @Test fun theSubscriptionAsksForTheSlimShapeAndNeverOmitsProviders() {
-        assertEquals(setOf("workspaceSnapshotsOnDemand", "providerCatalogsOnDemand", "providerCatalogDigests", "providerStatusDeltas", "omitKeybindings", "hostPressure"), SERVER_CONFIG_SUBSCRIPTION_INPUT.keys)
+        assertEquals(setOf("workspaceSnapshotsOnDemand", "providerCatalogsOnDemand", "providerCatalogDigests", "providerStatusDeltas", "omitKeybindings", "hostPressure", "modelCapabilityProfiles", "sparseSettings", "settingsDefaultsDigest", "checkStampDeltas", "discoveryDeltas"), SERVER_CONFIG_SUBSCRIPTION_INPUT.keys)
         assertNull(SERVER_CONFIG_SUBSCRIPTION_INPUT["omitProviders"])
     }
 

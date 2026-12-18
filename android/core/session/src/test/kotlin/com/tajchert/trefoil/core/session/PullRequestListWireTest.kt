@@ -186,7 +186,7 @@ class PullRequestListWireTest {
         val requests = mutableListOf<Pair<String, JsonObject>>()
         override fun isLive() = live
         override suspend fun request(tag: String, payload: JsonObject): JsonElement { requests += tag to payload; return reply() }
-        override fun refreshes(): Flow<Long> = emptyFlow()
+        override fun refreshes(): Flow<PullRequestRefreshSignal> = emptyFlow()
         override suspend fun postDiff(body: JsonObject): JsonObject = error("unused")
     }
 

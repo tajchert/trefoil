@@ -54,11 +54,21 @@ internal data class ShellCursor(val origin: ShellOrigin?, val sequence: Long, va
 
 /**
  * `OrchestrationV2SubscribeShellInput`. Without `httpSnapshotFallback`, a gap the server cannot replay answers a socket
- * snapshot. [slim] ([slimShellSupported]) leaves idle subagents and older settled threads to on-demand reads
- * (ShellOlderSettled.kt); otherwise the complete shell is asked for, exactly as before.
+ * snapshot; with it (only when resuming held rows) the server answers the single item `snapshot-required` and the client
+ * loads the HTTP shell snapshot instead (ShellHttpSnapshot.kt). [knownProjectIdentities] is the `projectIdentities` of
+ * the HTTP snapshot whose cursor is [afterSequence], so the server skips resending repository identities it holds.
+ * [slim] ([slimShellSupported]) leaves idle subagents and older settled threads to on-demand reads
+ * (ShellOlderSettled.kt); otherwise the complete shell is asked for, exactly as before. Older servers drop the keys.
  */
-internal fun shellSubscribeInput(afterSequence: Long?, slim: Boolean = false): JsonObject = buildJsonObject {
+internal fun shellSubscribeInput(
+    afterSequence: Long?,
+    slim: Boolean = false,
+    httpSnapshotFallback: Boolean = false,
+    knownProjectIdentities: String? = null,
+): JsonObject = buildJsonObject {
     afterSequence?.let { put("afterSequence", it) }
+    if (afterSequence != null && httpSnapshotFallback) put("httpSnapshotFallback", true)
+    if (afterSequence != null) knownProjectIdentities?.let { put("knownProjectIdentities", it) }
     put("requestCompletionMarker", true)
     put("omitIdleSubagents", slim); put("omitOlderSettled", slim)
     put("compactShell", true); put("compactIds", true); put("acceptShellDeltas", true)

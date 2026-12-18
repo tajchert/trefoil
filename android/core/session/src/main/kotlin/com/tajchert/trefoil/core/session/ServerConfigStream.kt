@@ -31,6 +31,12 @@ import kotlinx.serialization.json.put
  * `hostPressure` (the server then streams `hostPressureUpdated`). The `hostPressure` capability is only advertised in
  * the config this very subscription returns, so the opt-in cannot wait for it: like the others it is optional and an
  * older server drops it, sending no such events. Everything that consumes the events checks they arrive.
+ *
+ * Compact encodings (53262fd9d93, see protocol/CONFIG_SHELL_OPT_INS.md), all rebuilt by [ConfigStreamNormalizer]:
+ * `modelCapabilityProfiles` (repeated option descriptors once per stream event), `sparseSettings` with
+ * `settingsDefaultsDigest` (settings without their defaults, patched with `settingsPatched`; the server sends them only
+ * when the digest equals its own, so other defaults keep full settings), `checkStampDeltas` (check-time-only provider
+ * refreshes as `checkStampsUpdated`) and `discoveryDeltas` (late discovery as `discoveryUpdated`, not a full snapshot).
  */
 internal val SERVER_CONFIG_SUBSCRIPTION_INPUT: JsonObject = buildJsonObject {
     put("workspaceSnapshotsOnDemand", true)
@@ -39,6 +45,11 @@ internal val SERVER_CONFIG_SUBSCRIPTION_INPUT: JsonObject = buildJsonObject {
     put("providerStatusDeltas", true)
     put("omitKeybindings", true)
     put("hostPressure", true)
+    put("modelCapabilityProfiles", true)
+    put("sparseSettings", true)
+    put("settingsDefaultsDigest", SERVER_SETTINGS_DEFAULTS_DIGEST)
+    put("checkStampDeltas", true)
+    put("discoveryDeltas", true)
 }
 
 /**

@@ -162,7 +162,7 @@ class ModelFavoritesTest {
         Fixture().use { f ->
             f.connect()
             val payload = withTimeout(30_000) { f.configPayloads.receive() }
-            assertEquals(JsonObject(listOf("workspaceSnapshotsOnDemand", "providerCatalogsOnDemand", "providerCatalogDigests", "providerStatusDeltas", "omitKeybindings", "hostPressure").associateWith { JsonPrimitive(true) }), payload)
+            assertEquals(SERVER_CONFIG_SUBSCRIPTION_INPUT, payload)
             assertFalse("omitProviders is never sent", "omitProviders" in payload)
             assertEquals(listOf("sol", "luna"), f.client.state.value.models.map { it.model })
         }

@@ -156,6 +156,9 @@ class ShellResumeTest {
         @Volatile var rejectConfigStream = false
         /** Socket request tags and HTTP paths in arrival order. */
         val log = java.util.concurrent.CopyOnWriteArrayList<String>()
+        /** The `GET /api/orchestration/shell` body; null answers 404, like a server without the route. */
+        @Volatile var shellHttpBody: String? = null
+        val shellHttpRequests = Channel<RecordedRequest>(Channel.UNLIMITED)
         init {
             server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse = log.add(request.path.orEmpty().substringBefore("?")).let { when {
@@ -182,6 +185,10 @@ class ShellResumeTest {
                             }
                         }
                     })
+                    request.path.orEmpty().startsWith("/api/orchestration/shell?") && shellHttpBody != null -> {
+                        shellHttpRequests.trySend(request)
+                        json(shellHttpBody!!)
+                    }
                     else -> MockResponse().setResponseCode(404)
                 } }
             }
@@ -596,6 +603,54 @@ class ShellResumeTest {
             assertFalse(f.client.state.value.canWrite)
             f.chunk(fresh, """${Fixture.shell(30, Fixture.project, Fixture.thread("b"))}, {"kind":"synchronized"}""")
             assertEquals(listOf("b"), f.client.state.value.threads.map { it.id })
+            assertTrue(f.client.state.value.canWrite)
+        }
+    }
+
+    @Test fun snapshotRequiredLoadsTheShellOverHttpAndResumesFromItsCursor() = runBlocking {
+        Fixture().use { f ->
+            f.chunk(f.connect(), """${Fixture.shell(10, Fixture.project, Fixture.thread("a"))}, {"kind":"synchronized"}""")
+            f.client.disconnect()
+            f.shellHttpBody = """{"schemaVersion":2,"snapshotSequence":30,"compactShell":true,"ids":["p","/fixture/p"],
+                "projects":[{"id":0,"title":"Project","workspaceRoot":1,"createdAt":"2026-10-01T00:00:00.000Z"}],
+                "threads":[{"id":"b","projectId":0,"title":"b","createdAt":"2026-10-01T00:00:00.000Z"}],
+                "projectIdentities":"v1:identities"}"""
+            val resumed = f.connect()
+            assertEquals(10L, resumed.afterSequence)
+            assertEquals(JsonPrimitive(true), resumed.third["httpSnapshotFallback"])
+            resumed.first.send("""{"_tag":"Chunk","requestId":"${resumed.second}","values":[{"kind":"snapshot-required"}]}""")
+            assertEquals(resumed.second, withTimeout(30_000) { f.interrupts.receive() })
+            val request = withTimeout(30_000) { f.shellHttpRequests.receive() }
+            assertEquals("GET", request.method)
+            assertEquals("2", request.getHeader("x-t3-orchestration-protocol"))
+            assertEquals("Bearer fixture-token", request.getHeader("Authorization"))
+            assertEquals("1", request.requestUrl!!.queryParameter("compactIds"))
+            val next = f.nextShell()
+            assertEquals("The new stream resumes from the HTTP snapshot", 30L, next.afterSequence)
+            assertEquals(JsonPrimitive("v1:identities"), next.third["knownProjectIdentities"])
+            assertFalse("No second fallback, so a refusal cannot loop", "httpSnapshotFallback" in next.third)
+            assertFalse(f.client.state.value.canWrite)
+            f.chunk(next, """{"kind":"synchronized"}""")
+            assertEquals(listOf("b"), f.client.state.value.threads.map { it.id })
+            assertTrue(f.client.state.value.canWrite)
+            // A snapshot-required on the stream that already took the HTTP path goes to the socket snapshot.
+            next.first.send("""{"_tag":"Chunk","requestId":"${next.second}","values":[{"kind":"snapshot-required"}]}""")
+            assertNull(f.nextShell().afterSequence)
+        }
+    }
+
+    @Test fun failedHttpShellLoadFallsBackToTheSocketSnapshot() = runBlocking {
+        Fixture().use { f ->
+            f.chunk(f.connect(), """${Fixture.shell(10, Fixture.project, Fixture.thread("a"))}, {"kind":"synchronized"}""")
+            f.client.disconnect()
+            f.shellHttpBody = """{"resumable":true}"""
+            val resumed = f.connect()
+            resumed.first.send("""{"_tag":"Chunk","requestId":"${resumed.second}","values":[{"kind":"snapshot-required"}]}""")
+            withTimeout(30_000) { f.shellHttpRequests.receive() }
+            val fresh = f.nextShell()
+            assertNull(fresh.afterSequence)
+            f.chunk(fresh, """${Fixture.shell(40, Fixture.project, Fixture.thread("c"))}, {"kind":"synchronized"}""")
+            assertEquals(listOf("c"), f.client.state.value.threads.map { it.id })
             assertTrue(f.client.state.value.canWrite)
         }
     }
