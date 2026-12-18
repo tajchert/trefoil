@@ -27,7 +27,9 @@ import com.tajchert.trefoil.core.session.ComposerDraftKey
 import com.tajchert.trefoil.core.session.hasContent
 import java.time.Instant
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -310,6 +312,61 @@ internal fun threadFilterCounts(shelves: List<ThreadShelf>): Map<ThreadFilter, I
     ThreadFilter.Working to threadSections(shelves, ThreadFilter.Working).sumOf { it.threads.size },
 )
 
+/** Everything the thread list's rows, shelves and chip counts derive from (besides drafts). */
+internal data class ThreadListInputs(
+    val threads: List<ThreadSummary>, val environmentId: String?, val projects: Map<String, Project>, val projectId: String?,
+    val query: String, val filter: ThreadFilter, val now: Long, val older: OlderSettledThreads?,
+)
+
+/** The derived thread list: what [ThreadList] shows for its [ThreadListInputs]. */
+internal data class ThreadListModel(
+    val sections: List<ThreadSection>, val olderUnloaded: Int, val olderHidden: Int, val counts: Map<ThreadFilter, Int>, val liveTiming: Boolean,
+)
+
+/**
+ * The thread list in one pure pass: rows for the machine, the project filter, the search (every field against the trimmed query),
+ * shelves at [ThreadListInputs.now], sections for the filter with the slim shell's Settled fitting, and the chip counts.
+ */
+internal fun threadListModel(inputs: ThreadListInputs): ThreadListModel = with(inputs) {
+    val listed = threadListRows(threads, environmentId)
+    val inProject = if (projectId == null) listed else listed.filter { it.projectId == projectId }
+    val needle = query.trim()
+    val filtered = if (query.isBlank()) inProject else inProject.filter { thread ->
+        listOf(thread.title, thread.latestMessage, projects[thread.projectId]?.title.orEmpty(), thread.branch.orEmpty()).any { it.contains(needle, ignoreCase = true) }
+    }
+    val shelves = threadShelves(filtered, now)
+    val sections = olderSettledSections(threadSections(shelves, filter), older, projectId, threads, filter, query)
+    val olderUnloaded = older?.unloaded(projectId, threads) ?: 0
+    // Held rows below the frontier are not listed yet but belong to the shelf's count (a search lists them).
+    val olderHidden = if (query.isBlank()) older?.hidden(projectId, threads) ?: 0 else 0
+    // "All" also counts older settled threads still on the server (slim shells); the shelves hold only loaded rows.
+    val counts = threadFilterCounts(shelves).let { if (olderUnloaded > 0 && query.isBlank()) it + (ThreadFilter.All to it.getValue(ThreadFilter.All) + olderUnloaded) else it }
+    val liveTiming = filtered.any { thread ->
+        (threadIndicator(thread).kind == "working" && threadWorkStartedAt(thread) != null) ||
+            (threadIndicator(thread).kind == "waiting" && validThreadInstant(thread.latestRunCompletedAt) != null)
+    }
+    ThreadListModel(sections, olderUnloaded, olderHidden, counts, liveTiming)
+}
+
+/** Shells at least this large derive the list off the main thread; smaller ones (and every first frame) derive it in place. */
+internal const val THREAD_LIST_OFF_MAIN_THRESHOLD = 200
+
+/**
+ * [threadListModel] for [inputs], memoized. Below [THREAD_LIST_OFF_MAIN_THRESHOLD] threads it is computed in composition (cheap,
+ * and deterministic for tests and screenshots). A larger shell computes its first model in place and every later one on
+ * [Dispatchers.Default], showing the previous model until the new one is ready (the latest inputs win).
+ */
+@Composable
+internal fun rememberThreadListModel(inputs: ThreadListInputs): ThreadListModel {
+    if (inputs.threads.size < THREAD_LIST_OFF_MAIN_THRESHOLD) return remember(inputs) { threadListModel(inputs) }
+    val initial = remember { threadListModel(inputs) }
+    val model by produceState(initial, inputs) {
+        val next = withContext(Dispatchers.Default) { threadListModel(inputs) }
+        value = next
+    }
+    return model
+}
+
 private val defaultExpanded = listOf("Drafts", "Needs you", "Pinned", "Working", "Recent")
 
 /**
@@ -365,6 +422,7 @@ internal fun ThreadList(
     chrome: ThreadListChrome = ThreadListChrome(),
     onLoadOlder: (String?) -> Unit = {},
 ) {
+    LocalRecompositionProbe.current?.invoke("ThreadList")
     var query by rememberSaveable(state.environment?.id) { mutableStateOf("") }
     var searching by rememberSaveable(state.environment?.id) { mutableStateOf(false) }
     // Ctrl+K / Ctrl+F: the Search button's state change, then the query field takes focus (an open field is just focused, not closed).
@@ -376,37 +434,24 @@ internal fun ThreadList(
     var filter by rememberSaveable(state.environment?.id) { mutableStateOf(ThreadFilter.All) }
     val projects = remember(state.projects) { state.projects.associateBy { it.id } }
     LaunchedEffect(projects, projectId) { if (projectId != null && projectId !in projects) projectId = null }
-    val listed = remember(state.threads, state.environment?.id) { threadListRows(state.threads, state.environment?.id) }
-    val inProject = remember(listed, projectId) { listed.filter { projectId == null || it.projectId == projectId } }
-    val filtered = remember(query, inProject, projects) {
-        inProject.filter { thread -> query.isBlank() || listOf(thread.title, thread.latestMessage, projects[thread.projectId]?.title.orEmpty(), thread.branch.orEmpty()).any { it.contains(query.trim(), ignoreCase = true) } }
-    }
     var expanded by rememberSaveable(state.environment?.id) { mutableStateOf(defaultExpanded) }
     val fixedClock = LocalFixedClock.current
     var now by remember { mutableLongStateOf(fixedClock ?: System.currentTimeMillis()) }
-    val shelves = remember(filtered, now) { threadShelves(filtered, now) }
     val older = state.olderSettled
-    val sections = remember(shelves, filter, older, projectId, state.threads, query) {
-        olderSettledSections(threadSections(shelves, filter), older, projectId, state.threads, filter, query)
-    }
-    val olderUnloaded = remember(older, projectId, state.threads) { older?.unloaded(projectId, state.threads) ?: 0 }
-    // Held rows below the frontier are not listed yet but belong to the shelf's count (a search lists them).
-    val olderHidden = remember(older, projectId, state.threads, query) { if (query.isBlank()) older?.hidden(projectId, state.threads) ?: 0 else 0 }
+    // Rows, shelves, sections and counts in one pure pass; a large shell computes it off the main thread (see rememberThreadListModel).
+    val model = rememberThreadListModel(ThreadListInputs(state.threads, state.environment?.id, projects, projectId, query, filter, now, older))
+    val sections = model.sections
+    val olderUnloaded = model.olderUnloaded
+    val olderHidden = model.olderHidden
+    val counts = model.counts
+    val liveTiming = model.liveTiming
     // Drafts belong to "All": the Needs you and Working chips are about threads.
     // Keyed on the new-thread drafts only (equal maps): typing a reply does not rebuild the shelf.
     val newThreadDrafts = remember(composerDrafts.drafts) { composerDrafts.drafts.filterKeys { it is ComposerDraftKey.NewThread } }
     val draftRows = remember(newThreadDrafts, state.environment?.id, projects, projectId, query, filter) {
         if (filter == ThreadFilter.All) threadDraftRows(newThreadDrafts, state.environment?.id, projects, projectId, query) else emptyList()
     }
-    // "All" also counts older settled threads still on the server (slim shells); the shelves hold only loaded rows.
-    val counts = remember(shelves, olderUnloaded, query) {
-        threadFilterCounts(shelves).let { if (olderUnloaded > 0 && query.isBlank()) it + (ThreadFilter.All to it.getValue(ThreadFilter.All) + olderUnloaded) else it }
-    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val liveTiming = remember(filtered) { filtered.any { thread ->
-        (threadIndicator(thread).kind == "working" && threadWorkStartedAt(thread) != null) ||
-            (threadIndicator(thread).kind == "waiting" && validThreadInstant(thread.latestRunCompletedAt) != null)
-    } }
     LaunchedEffect(lifecycle, liveTiming, state.threads) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (coroutineContext.isActive) {

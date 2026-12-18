@@ -165,6 +165,12 @@ class TrefoilViewModel internal constructor(
     fun externalOpenFailed() { _notice.value = "No browser found to open the dev server." }
     private val _working = MutableStateFlow(false)
     val working = _working.asStateFlow()
+    /**
+     * What the UI shows: [state] with this view model's overlays (a [notice] as the error, local [working] as busy). The same
+     * instance as [state] while neither applies, so the root composes one state object per client update and nothing else.
+     */
+    val uiState: StateFlow<ClientState> = combine(state, notice, working, ::withUiOverlays)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, withUiOverlays(state.value, notice.value, working.value))
     private val _isRefreshing = MutableStateFlow(false)
     /** True while a [refresh] the user asked for runs (pull-to-refresh indicator); silent resume refreshes never set it. */
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
@@ -2000,3 +2006,7 @@ internal inline fun <T> AtomicInteger.tracked(block: () -> T): T {
     incrementAndGet()
     try { return block() } finally { decrementAndGet() }
 }
+
+/** [state] with a view-model [notice] shown as its error and local [working] as busy; [state] itself when neither applies. */
+internal fun withUiOverlays(state: ClientState, notice: String?, working: Boolean): ClientState =
+    if (notice == null && !working) state else state.copy(error = notice ?: state.error, busy = working || state.busy)

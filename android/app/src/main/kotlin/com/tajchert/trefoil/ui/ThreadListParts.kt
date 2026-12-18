@@ -75,6 +75,7 @@ internal fun ThreadListHeader(
     state: ClientState, shell: ShellActions?, onSearch: () -> Unit,
     chrome: ThreadListChrome = ThreadListChrome(), compactHeight: Boolean = false,
 ) {
+    LocalRecompositionProbe.current?.invoke("ThreadListHeader")
     val c = Tf.colors
     BoxWithConstraints {
         val minHeight = if (compactHeight) 48.dp else 64.dp
@@ -292,6 +293,7 @@ internal fun threadRowTime(thread: ThreadSummary, now: Long, connection: Connect
 internal fun ThreadRow(state: ClientState, thread: ThreadSummary, project: Project?, now: Long, selected: Boolean,
                        onAction: (ThreadTarget, ThreadAction, String?) -> Unit, replyDraft: ComposerDraft? = null, tabletChrome: Boolean = false,
                        outline: ThreadGroupRow? = null, select: () -> Unit) {
+    LocalRecompositionProbe.current?.invoke("ThreadRow")
     val c = Tf.colors
     val indicator = threadIndicator(thread, state.connection)
     val mark = threadRowMark(thread, state.connection)

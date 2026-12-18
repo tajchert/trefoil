@@ -512,6 +512,19 @@ internal fun Conversation(
     // One stable callback, so the row does not recompose on every streaming delta.
     val latestLoadEarlier by rememberUpdatedState(::loadEarlier)
     val onLoadEarlier = remember { { latestLoadEarlier() } }
+    // The composer's own narrow state and stable callbacks: a streaming delta changes the transcript, not the composer's view
+    // (see composerView), so with these the composer skips it. The callbacks always call the latest closures.
+    val composerState = remember(state) { state.composerView() }
+    val latestState by rememberUpdatedState(state)
+    val latestStateProvider = remember { { latestState } }
+    val latestEditText by rememberUpdatedState<(String) -> Unit>({ value -> editText(value) })
+    val onComposerText = remember { { value: String -> latestEditText(value) } }
+    val latestComposerSend by rememberUpdatedState<(FollowUpMode?) -> Unit>({ mode -> submit(text, mode) })
+    val onComposerSend = remember { { mode: FollowUpMode? -> latestComposerSend(mode) } }
+    val latestStartSideChat by rememberUpdatedState<(String) -> Unit>({ question -> startSideChat(question) })
+    val onComposerSideChat = remember { { question: String -> latestStartSideChat(question) } }
+    val latestInterrupt by rememberUpdatedState(interrupt)
+    val onComposerStop = remember { { latestInterrupt() } }
     // Server history row: above the loaded rows once the client window shows all of them. Never in a new-thread draft.
     val historyRow = if (draft == null) historyRowState(window, history, state.selectedThreadId) else null
     val historyRowShown = historyRow != null
@@ -651,17 +664,18 @@ internal fun Conversation(
                     else if (answerRequest != null) {
                         val answerDraftNow = answerDraft(answerRequest.id)
                         val question = answerDraftNow.activeQuestion(answerRequest)!!
-                        ConversationComposer(state, null, answerDraftNow.composerText(answerRequest),
+                        ConversationComposer(composerState, null, answerDraftNow.composerText(answerRequest),
                             { typed -> updateAnswerDraft(answerRequest.id) { it.withCustom(question, typed) } }, answeringNow(answerRequest.id), stopPending,
-                            onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, onSetEnvMode = onSetEnvMode, stop = interrupt, onSend = {}, canWriteNow = rawState.canWrite,
+                            onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, onSetEnvMode = onSetEnvMode, stop = onComposerStop, onSend = {}, canWriteNow = rawState.canWrite,
                             onCancelQueued = onCancelQueued, onSteerQueued = onSteerQueued, onReorderQueued = onReorderQueued, onResumeQueue = onResumeQueue,
                             answerMode = AnswerComposerMode(answerPlaceholder(question), answerButtonLabel(answerRequest, answerDraftNow),
                                 fieldEnabled = canAnswer(answerRequest.id) && question.acceptsCustom, canAdvance = canAnswer(answerRequest.id) && answerDraftNow.resolves(question),
-                                onAdvance = { advanceAnswer(answerRequest) }))
+                                onAdvance = { advanceAnswer(answerRequest) }), latestState = latestStateProvider)
                     }
-                    else ConversationComposer(state, draft, text, ::editText, submitted != null, stopPending, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, onSetEnvMode = onSetEnvMode,
-                        stop = interrupt, onSend = { mode -> submit(text, mode) }, canWriteNow = rawState.canWrite, queueBusy = stopKey(state.environment?.id, state.selectedThreadId) in queueOperationKeys, onCancelQueued = onCancelQueued, onSteerQueued = onSteerQueued, onReorderQueued = onReorderQueued, onResumeQueue = onResumeQueue, promptSuggestions = promptSuggestions, commands = commands,
-                        sideInFlight = sideChat.inFlight, sideNotice = sideNotice, onStartSideChat = ::startSideChat, sendHeldNotice = WORKSPACE_MISSING_SEND_NOTICE.takeIf { workspaceHold } ?: attachmentHold)
+                    else ConversationComposer(composerState, draft, text, onComposerText, submitted != null, stopPending, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, onSetEnvMode = onSetEnvMode,
+                        stop = onComposerStop, onSend = onComposerSend, canWriteNow = rawState.canWrite, queueBusy = stopKey(state.environment?.id, state.selectedThreadId) in queueOperationKeys, onCancelQueued = onCancelQueued, onSteerQueued = onSteerQueued, onReorderQueued = onReorderQueued, onResumeQueue = onResumeQueue, promptSuggestions = promptSuggestions, commands = commands,
+                        sideInFlight = sideChat.inFlight, sideNotice = sideNotice, onStartSideChat = onComposerSideChat, sendHeldNotice = WORKSPACE_MISSING_SEND_NOTICE.takeIf { workspaceHold } ?: attachmentHold,
+                        latestState = latestStateProvider)
                 }
             }
         }
@@ -770,7 +784,13 @@ internal fun ConversationComposer(
     answerMode: AnswerComposerMode? = null,
     /** The provider commands and skills offered by `/` and `$` completion; see [ComposerCommandMenu]. */
     commands: ComposerCommandsUi = ComposerCommandsUi(),
+    /**
+     * The full, latest state, read only when needed (dictation hints read the transcript). [state] may be a narrow view
+     * (see [composerView]) that leaves the transcript out, so streaming deltas do not recompose the composer.
+     */
+    latestState: () -> ClientState = { state },
 ) {
+    LocalRecompositionProbe.current?.invoke("ConversationComposer")
     val c = Tf.colors
     val compactHeight = LocalCompactHeight.current
     val layout = LocalConversationLayout.current
@@ -963,7 +983,7 @@ internal fun ConversationComposer(
                             if (layout.wide && button.offersAlternate && fullText.isNotBlank()) FollowUpChoice(button.action, state.canSteer, button.enabled, send)
                             if (sideQuestion == null) AttachButton(dictationKey)
                             DictationMicButton(dictationTarget, enabled = true,
-                                hints = { dictationHintInput(state, dictationKey!!, value.text.substring(0, value.selection.min.coerceIn(0, value.text.length))) })
+                                hints = { dictationHintInput(latestState(), dictationKey!!, value.text.substring(0, value.selection.min.coerceIn(0, value.text.length))) })
                             PrimaryComposerButton(button, state.canSteer, stop, send)
                         }
                     }
@@ -1119,6 +1139,7 @@ private fun ComposerPickers(state: ClientState, draft: ThreadDraft?, onSetRuntim
     /** Each increase opens the model picker, as `/model` does, when the model pill itself could be opened. */
     openModelRequest: Int = 0,
 ) {
+    LocalRecompositionProbe.current?.invoke("ComposerPickers")
     val c = Tf.colors
     var envOpen by remember { mutableStateOf(false) }
     val mode = if (draft != null) draft.runtimeMode else state.selectedRuntimeMode

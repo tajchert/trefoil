@@ -321,6 +321,9 @@ fun TrefoilApp(
         LaunchedEffect(environmentId) {
             if (environmentId != null && destinationEnvironment != environmentId) { if (savedDestination.environmentScoped) savedDestination = ShellDestination.Threads; destinationEnvironment = environmentId }
         }
+        // The shell's view of the state (no transcript): the thread list and the connection banners take it, so a streaming reply
+        // in the open thread does not recompose them; see threadListView.
+        val shellState = remember(state) { state.threadListView() }
         val choosingEnvironment = destination == ShellDestination.Machines
         val showUsage = destination == ShellDestination.Usage
         val showScreens = destination == ShellDestination.Screens
@@ -449,6 +452,8 @@ fun TrefoilApp(
         val threadServers = remember(state.localServers, state.selectedThreadId) {
             threadServers(state.localServers, state.selectedThreadId)
         }
+        // Captured as a value, not the whole state: ShellActions stays equal across streaming deltas, so the list header skips them.
+        val canReadUsage = state.canReadUsage
         val shell = ShellActions(
             onMachines = { navigate(ShellDestination.Machines); showThread = false },
             onConnectMachine = { adding = true },
@@ -456,7 +461,7 @@ fun TrefoilApp(
             onDevServers = if (portsAvailable) ({ navigate(ShellDestination.Servers) }) else null,
             // Offline the screen shows cached limits; only a connection that can read usage fetches (the effect above covers a later connect).
             onIssues = if (issuesAvailable) ({ issueDetailOpen = false; navigate(ShellDestination.Issues) }) else null,
-            onUsage = if (connected) ({ usageTab = 0; navigate(ShellDestination.Usage); if (state.canReadUsage) onOpenUsage() }) else null,
+            onUsage = if (connected) ({ usageTab = 0; navigate(ShellDestination.Usage); if (canReadUsage) onOpenUsage() }) else null,
             onDisconnect = if (connected) ({ onDisconnect(); navigate(ShellDestination.Machines); showThread = false }) else null,
             keepConnected = keepConnected,
             onKeepConnectedChange = onKeepConnectedChange,
@@ -775,20 +780,20 @@ fun TrefoilApp(
                 val list: @Composable (Modifier) -> Unit = { modifier ->
                     Box(modifier.statusBarsPadding().then(if (twoPane) Modifier.paneGroup("Thread list", PaneOrder.List).then(trackFocus(PaneFocus.List)) else Modifier)) {
                         conversationState.SaveableStateProvider("thread-list:${state.environment?.id}") {
-                            ThreadList(state, listSelect, { creatingProject = null; creating = true }, onThreadAction,
+                            ThreadList(shellState, listSelect, { creatingProject = null; creating = true }, onThreadAction,
                                 selectedId = if (twoPane && draft == null) state.selectedThreadId else null,
                                 shell = shell,
                                 isRefreshing = isRefreshing, onRefresh = onRefresh, onLoadOlder = onLoadOlderThreads,
                                 composerDrafts = composerDrafts, onOpenDraft = { creatingProject = it; creating = true }, onDiscardDraft = discardDraft,
                                 // Two panes show one banner above both panes (ShellPanes); the phone keeps it in the list.
-                                banner = { if (!twoPane) ConnectionBanner(state, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain) }, chrome = listChrome)
+                                banner = { if (!twoPane) ConnectionBanner(shellState, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain) }, chrome = listChrome)
                         }
                     }
                 }
                 val detail: @Composable (Modifier) -> Unit = { modifier ->
                     Column(modifier.statusBarsPadding().windowInsetsPadding(BottomBarsAndIme)
                         .then(if (twoPane) Modifier.paneGroup(detailPaneTitle(destination, detailTitle), PaneOrder.Detail).then(trackFocus(PaneFocus.Conversation)) else Modifier)) {
-                        if (!twoPane || split) ConnectionBanner(state, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain)
+                        if (!twoPane || split) ConnectionBanner(shellState, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain)
                         Box(Modifier.weight(1f)) {
                             CompositionLocalProvider(LocalTimelineFoldMemo provides timelineFolds, LocalChangesEntry provides changesEntry) { conversationState.SaveableStateProvider("${state.environment?.id}:${if (draft != null) draftComposerKey(draft) else state.selectedThreadId}") {
                                 if (twoPane && draft == null && state.selectedThreadId == null) EmptyDetail(
@@ -887,7 +892,7 @@ fun TrefoilApp(
                                 limitOrder = limitOrder, onLimitOrderChange = onLimitOrderChange)
                         }
                         machines -> Column(m.statusBarsPadding()) {
-                            ConnectionBanner(state, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain)
+                            ConnectionBanner(shellState, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain)
                             MachinesScreen(state, savedEnvironments, { navigate(ShellDestination.Threads); onConnect(it) }, onForget, { pairing = true }, { sshConnecting = true },
                                 { onDisconnect(); navigate(ShellDestination.Machines); showThread = false },
                                 onBack = if (connected && !besideRail) ({ navigate(ShellDestination.Threads) }) else null,
@@ -896,16 +901,16 @@ fun TrefoilApp(
                         }
                         // The browser page, or the server list: one surface shared with the side panel's Preview tab.
                         browserHosted || (showPorts && portsAvailable) -> Column(m.windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Vertical))) {
-                            ConnectionBanner(state, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain)
+                            ConnectionBanner(shellState, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain)
                             devServersSurface(Modifier.weight(1f))
                         }
                         // One pane: the list, or on a phone the opened detail in its place.
                         showIssues -> Column(m.windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Vertical))) {
-                            ConnectionBanner(state, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain)
+                            ConnectionBanner(shellState, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain)
                             if (issueOpen) issueDetail(Modifier.weight(1f)) else issueList(Modifier.weight(1f))
                         }
                         showScreens -> Column(m.then(if (screenFullscreen) Modifier else Modifier.windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Vertical)))) {
-                            if (!screenFullscreen) ConnectionBanner(state, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain)
+                            if (!screenFullscreen) ConnectionBanner(shellState, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain)
                             screensSurface(Modifier.weight(1f))
                         }
                         else -> Unit
@@ -917,7 +922,7 @@ fun TrefoilApp(
                     when {
                         // A separating hinge splits every destination: Threads' start region on the left (a brand panel without a machine), the destination on the right.
                         // Issues beside the rail or drawer: the list and the opened issue side by side, with a width of their own (not the thread list's).
-                        issuesTwoPane -> ShellPanes(policy.copy(listCollapsible = false), panes, issuesPaneState, banner = { ConnectionBanner(state, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain) },
+                        issuesTwoPane -> ShellPanes(policy.copy(listCollapsible = false), panes, issuesPaneState, banner = { ConnectionBanner(shellState, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain) },
                             list = { issueList(Modifier.fillMaxSize().statusBarsPadding().paneGroup("Issues", PaneOrder.List)) },
                             detail = { issueDetail(Modifier.fillMaxSize().statusBarsPadding().windowInsetsPadding(BottomBarsAndIme).paneGroup(detailPaneTitle(destination, null), PaneOrder.Detail)) })
                         secondaryHosted && split && !fullscreenViewer -> ShellPanes(policy, panes, listState, banner = {},
@@ -925,10 +930,10 @@ fun TrefoilApp(
                         secondaryHosted -> secondary(secondaryModifier)
                         // Narrow windows: Changes is a full-screen route over the conversation, with a back arrow.
                         presentation.changesRoute && panelTab == SidePanelTab.Changes -> Column(Modifier.fillMaxSize().statusBarsPadding().windowInsetsPadding(BottomBarsAndIme)) {
-                            ConnectionBanner(state, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain)
+                            ConnectionBanner(shellState, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain)
                             changesSurface(Modifier.weight(1f), closePanel)
                         }
-                        twoPane -> ShellPanes(policy, panes, listState, banner = { ConnectionBanner(state, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain) },
+                        twoPane -> ShellPanes(policy, panes, listState, banner = { ConnectionBanner(shellState, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain) },
                             list = { list(Modifier.fillMaxSize()) }, detail = { detail(Modifier.fillMaxSize()) }, transient = transient,
                             sidePanel = if (docked && panelTab != null) ({
                                 SidePanel(panelTabs, panelTab, panelDisabled, openPanelTab, closePanelToToggle, panelTabsFocus,

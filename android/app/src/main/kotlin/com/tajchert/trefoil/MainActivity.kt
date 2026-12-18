@@ -240,18 +240,17 @@ class MainActivity : ComponentActivity() {
             model.keepAliveActive.collect { active -> if (!active && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) unregisterNetworkCallback() }
         }
         setContent {
-            val state by model.state.collectAsStateWithLifecycle()
+            // The client state with the view model's notice and working overlays (see uiState).
+            val state by model.uiState.collectAsStateWithLifecycle()
             val screenViewer by model.screenSessions.state.collectAsStateWithLifecycle()
             val downloads by model.fileDownloads.state.collectAsStateWithLifecycle()
             val environments by model.environments.collectAsStateWithLifecycle()
             val draft by model.draft.collectAsStateWithLifecycle()
-            val notice by model.notice.collectAsStateWithLifecycle()
             val sendOutcomes by model.sendOutcomes.collectAsStateWithLifecycle()
             val sendsInFlight by model.sendsInFlight.collectAsStateWithLifecycle()
             val stopPending by model.stopPending.collectAsStateWithLifecycle()
             val answersPending by model.answersPending.collectAsStateWithLifecycle()
             val queueOperations by model.queueOperationPending.collectAsStateWithLifecycle()
-            val working by model.working.collectAsStateWithLifecycle()
             val sshHostKey by model.sshHostKey.collectAsStateWithLifecycle()
             val sshLogin by model.sshLogin.collectAsStateWithLifecycle()
             val connectionAttempt by model.connectionAttempt.collectAsStateWithLifecycle()
@@ -303,7 +302,7 @@ class MainActivity : ComponentActivity() {
             val sideChatUi = remember(sideChatState) { SideChatUi(sideChatState.inFlight, sideChatState.result, model::startSideChat, model::consumeSideChatResult, model::deleteSideChat) }
             val handoffState by model.handoff.state.collectAsStateWithLifecycle()
             // The take-over card follows the current selection and its shell row on every recomposition.
-            val adoption = threadAdoption(handoffState, state)
+            val adoption = remember(handoffState, state) { threadAdoption(handoffState, state) }
             val handoffUi = remember(handoffState, environments, state.threadHandoffSupported, state.canWriteThreads, state.connection, state.shellLive, adoption) {
                 handoffUi(handoffState, environments, state, model.handoff, model::openHandoffThread)
             }
@@ -328,6 +327,17 @@ class MainActivity : ComponentActivity() {
                 ComposerAttachmentsUi(state.attachmentUploads, state.canWrite, attachmentItems, resizeImages, model::addAttachments,
                     model.attachments::remove, model.attachments::retry, model::newCaptureUri, model::setResizeImages, model::addSharedImages)
             }
+            val downloadsEnvironment = state.environment?.id
+            val downloadsThread = state.selectedThreadId
+            val downloadsLive = state.connection == com.tajchert.trefoil.core.model.ConnectionStatus.Connected && (state.canRead || state.canWrite)
+            // Keyed on what it shows, so a streaming delta hands the timeline the same instance.
+            val fileDownloadUi = remember(downloadsEnvironment, downloadsThread, downloadsLive, downloads) {
+                FileDownloadUi(downloadsEnvironment, downloadsThread, downloadsLive, downloads,
+                    { environmentId, threadId, reference -> model.fileDownloads.download(reference, environmentId, threadId) },
+                    { environmentId, threadId, reference -> model.fileDownloads.cancel(reference, environmentId, threadId) },
+                    { openDownloaded(it) }, { openDownloaded(it, share = true) }, { openDownloaded(it, install = true) },
+                    imageLoader = model.fileDownloads.images, htmlLoader = model.fileDownloads.htmlRenders)
+            }
             ProvideWindowFold { CompositionLocalProvider(LocalMcpSignIn provides mcpSignInUi, LocalVoiceDictation provides voiceUi, LocalComposerAttachments provides attachmentsUi) { TrefoilApp(
                 onThreadShown = model::setThreadShown,
                 onHtmlPreviewTheme = model::setHtmlPreviewTheme,
@@ -344,7 +354,7 @@ class MainActivity : ComponentActivity() {
                 onRefreshUsage = model.usageController::refresh,
                 onRetryUsage = model.usageController::retry,
                 onAnswerUsageAccess = model.usageController::answerAccess,
-                state = state.copy(error = notice ?: state.error, busy = working || state.busy),
+                state = state,
                 savedEnvironments = environments,
                 onPair = model::pair,
                 onConnect = model::selectMachine,
@@ -383,12 +393,7 @@ class MainActivity : ComponentActivity() {
                 onOpenScreen = model.screenSessions::open,
                 onCloseScreen = model.screenSessions::close,
                 isScreenAccessCurrent = model.screenSessions::isCurrent,
-                fileDownloadUi = FileDownloadUi(state.environment?.id, state.selectedThreadId,
-                    state.connection == com.tajchert.trefoil.core.model.ConnectionStatus.Connected && (state.canRead || state.canWrite), downloads,
-                    { environmentId, threadId, reference -> model.fileDownloads.download(reference, environmentId, threadId) },
-                    { environmentId, threadId, reference -> model.fileDownloads.cancel(reference, environmentId, threadId) },
-                    { openDownloaded(it) }, { openDownloaded(it, share = true) }, { openDownloaded(it, install = true) },
-                    imageLoader = model.fileDownloads.images, htmlLoader = model.fileDownloads.htmlRenders),
+                fileDownloadUi = fileDownloadUi,
                 workspaceFiles = model.workspaceFiles,
                 portBrowser = portBrowser,
                 onOpenPortInApp = model.portForwards::openInApp,
