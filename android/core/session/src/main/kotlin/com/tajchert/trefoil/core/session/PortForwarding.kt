@@ -22,6 +22,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -34,6 +35,8 @@ private const val TUNNEL_MARKER = "1"
 internal const val MAX_CLIENT_TUNNEL_CONNECTIONS = 256
 private const val SEND_HIGH_WATER_BYTES = 1024L * 1024
 private const val TUNNEL_OPEN_TIMEOUT_MS = 15_000L
+/** How long a tunnel whose page sent EOF may move nothing before it is closed. */
+private const val HALF_CLOSE_IDLE_MS = 10_000L
 /** Mint again this long before `expiresAt`, so a connection never presents a ticket that lapses mid-handshake. */
 internal const val MEDIA_TICKET_REFRESH_MARGIN_MS = 30_000L
 /** A ticket without a usable `expiresAt` is reused this long (T3 issues five-minute media tickets). */
@@ -205,7 +208,7 @@ internal class TunnelAdmission(val limit: Int = MAX_CLIENT_TUNNEL_CONNECTIONS) {
  */
 internal fun tunnelClient(base: OkHttpClient, admission: TunnelAdmission): OkHttpClient = base.newBuilder()
     .dispatcher(okhttp3.Dispatcher().apply { maxRequests = admission.limit; maxRequestsPerHost = admission.limit })
-    .readTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
+    .readTimeout(0, TimeUnit.MILLISECONDS)
     .build()
 
 /** Accept loops and upstream pumps block on sockets; this view grows past the shared IO pool's 64 threads. */
@@ -255,6 +258,7 @@ internal fun bindLoopback(preferredPort: Int, open: (InetAddress, Int) -> Server
  * further ones are closed on accept. A connection the server refuses for the port, or that cannot reach the
  * server, records [PortForward.error] and closes; the listener stays open and a later success clears the error.
  * A refusal that no connection can overcome ([endsForward]) fails the forward and closes the listener.
+ * After EOF from the page, its tunnel is closed once nothing has moved for [halfCloseIdleMillis].
  *
  * Lock order: the owner may call [snapshot] and [close] under its own lock; this class never calls [onChange]
  * while holding its lock, so [onChange] may take the owner's lock and call [snapshot].
@@ -274,6 +278,7 @@ internal class LoopbackPortForwarder(
     /** Shared by every forward that uses [client]; its limit must not exceed the client's dispatcher limits. */
     private val admission: TunnelAdmission = TunnelAdmission(maxConnections),
     private val openTimeoutMillis: Long = TUNNEL_OPEN_TIMEOUT_MS,
+    private val halfCloseIdleMillis: Long = HALF_CLOSE_IDLE_MS,
     private val binder: (Int) -> LoopbackListeners = { bindLoopback(it) },
     private val onPortRefused: () -> Unit = {},
 ) {
@@ -370,6 +375,10 @@ internal class LoopbackPortForwarder(
         @Volatile private var shuttingDown = false
         /** The tunnel broke after the upgrade: the page gets a reset instead of a clean EOF that looks complete. */
         @Volatile private var aborted = false
+        /** A message is being written to the page; this blocks for as long as the page does not read. */
+        @Volatile private var writing = false
+        /** [System.nanoTime] of the last finished write to the page. */
+        @Volatile private var deliveredAt = System.nanoTime()
 
         fun close() { shuttingDown = true; webSocket?.cancel(); socket.closeQuietly(); ended.complete(Unit); release() }
 
@@ -380,7 +389,7 @@ internal class LoopbackPortForwarder(
             try {
                 val ws = open() ?: return
                 recordSuccess()
-                val upstream = scope.launch { pumpUp(ws) }
+                val upstream = scope.launch { if (pumpUp(ws)) closeWhenQuiet(ws) }
                 ended.await()
                 if (aborted) { runCatching { socket.setSoLinger(true, 0) }; return }
                 // Let the page read what already arrived before the connection ends.
@@ -447,24 +456,52 @@ internal class LoopbackPortForwarder(
         }
 
         private fun toPage(webSocket: WebSocket, bytes: ByteArray) {
-            try { socket.getOutputStream().write(bytes) } catch (_: IOException) { shuttingDown = true; webSocket.cancel(); ended.complete(Unit) }
+            writing = true
+            try { socket.getOutputStream().write(bytes) }
+            catch (_: IOException) { shuttingDown = true; webSocket.cancel(); ended.complete(Unit) }
+            finally { deliveredAt = System.nanoTime(); writing = false }
         }
 
-        private suspend fun pumpUp(ws: WebSocket) {
+        /** Sends what the page writes. True when the page sent EOF, false when the tunnel or the socket failed. */
+        private suspend fun pumpUp(ws: WebSocket): Boolean {
             val buffer = ByteArray(64 * 1024)
             try {
                 val input = socket.getInputStream()
                 while (true) {
-                    // Local EOF may be a half-close after the request: the tunnel has no half-close signal, so the
-                    // response keeps flowing until the remote side ends, errors, or the page closes its socket.
                     val count = input.read(buffer)
-                    if (count < 0) return
-                    if (!ws.send(buffer.toByteString(0, count))) return
+                    if (count < 0) return true
+                    if (!ws.send(buffer.toByteString(0, count))) return false
                     // OkHttp queues sends without limit and fails the socket past 16 MiB.
                     while (ws.queueSize() > SEND_HIGH_WATER_BYTES && !ended.isCompleted) delay(5)
                 }
             } catch (error: CancellationException) { throw error }
             catch (_: IOException) { shuttingDown = true; ws.cancel(); ended.complete(Unit) }
+            return false
+        }
+
+        /**
+         * EOF from the page is either a half-close after a request or a close with nothing unread, and the two look
+         * the same from here. The tunnel has no half-close signal, so the response keeps flowing and only a quiet
+         * tunnel is closed. The WebSocket close handshake still delivers messages the server sent before its reply.
+         */
+        private suspend fun closeWhenQuiet(ws: WebSocket) {
+            if (!awaitQuiet(ws)) return
+            shuttingDown = true
+            ws.close(1000, null)
+            if (awaitQuiet(ws)) ended.complete(Unit) // the server never answered the close
+        }
+
+        /** True once nothing has moved either way for [halfCloseIdleMillis]; false when the tunnel ended first. */
+        private suspend fun awaitQuiet(ws: WebSocket): Boolean {
+            val quietNanos = TimeUnit.MILLISECONDS.toNanos(halfCloseIdleMillis)
+            var busyAt = System.nanoTime()
+            while (!ended.isCompleted) {
+                val now = System.nanoTime()
+                if (writing || ws.queueSize() > 0) busyAt = now
+                if (minOf(now - busyAt, now - deliveredAt) >= quietNanos) return true
+                withTimeoutOrNull((halfCloseIdleMillis / 10).coerceIn(1, 500)) { ended.await() }
+            }
+            return false
         }
     }
 }
