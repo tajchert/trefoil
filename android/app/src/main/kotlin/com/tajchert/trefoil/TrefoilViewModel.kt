@@ -1040,6 +1040,18 @@ class TrefoilViewModel internal constructor(
     val mcpSignIn = McpSignInController(viewModelScope, client, track = { block -> mutationsInFlight.tracked { block() } })
     /** The MCP servers screen; each switch is a counted mutation, sent once. */
     val mcpSettings = McpSettingsController(viewModelScope, client, track = { block -> mutationsInFlight.tracked { block() } })
+    /** "Update T3 Code" on the connected machine; the install is a counted mutation, sent once, and the machine is nudged back while it restarts. */
+    val serverUpdate = ServerUpdateController(viewModelScope, client, track = { block -> mutationsInFlight.tracked { block() } }, nudgeReconnect = ::nudgeReconnectForUpdate)
+
+    /** One reconnect attempt for the machine a server update restarts; never while the user has an SSH login or rejected sign-in to deal with. */
+    private fun nudgeReconnectForUpdate(environmentId: String): ReconnectNudge {
+        val environment = selectedEnvironment ?: state.value.environment?.forStorage()
+        if (environment?.id != environmentId) return ReconnectNudge.InFlight
+        if (_sshLogin.value != null || _sshHostKey.value != null || signInRejected(environmentId)) return ReconnectNudge.NeedsUser
+        if (_working.value || autoReconnectJob?.isActive == true) return ReconnectNudge.InFlight
+        reconnect()
+        return ReconnectNudge.Started
+    }
     internal fun consumeSideChatResult() = _sideChat.update { it.copy(result = null) }
     /**
      * Starts a side chat of the selected thread with [question] and reports the outcome in [sideChat]. Never replayed: a second call while one

@@ -47,6 +47,9 @@ import com.tajchert.trefoil.ui.LocalMcpSettings
 import com.tajchert.trefoil.ui.LocalMcpSignIn
 import com.tajchert.trefoil.ui.McpSettingsActions
 import com.tajchert.trefoil.ui.McpSettingsSheet
+import com.tajchert.trefoil.ui.LocalServerUpdate
+import com.tajchert.trefoil.ui.ServerUpdateActions
+import com.tajchert.trefoil.ui.ServerUpdateUi
 import com.tajchert.trefoil.ui.mcpSettingsAccess
 import com.tajchert.trefoil.ui.ComposerAttachmentsUi
 import com.tajchert.trefoil.ui.LocalComposerAttachments
@@ -332,6 +335,12 @@ class MainActivity : ComponentActivity() {
             }
             val mcpSettingsState by model.mcpSettings.state.collectAsStateWithLifecycle()
             val openMcpSettings = remember(model) { model.mcpSettings::open }
+            val serverUpdateView by model.serverUpdate.state.collectAsStateWithLifecycle()
+            val serverMaintenance by model.serverUpdate.maintenance.collectAsStateWithLifecycle()
+            val serverUpdateActions = remember(model) {
+                ServerUpdateActions(model.serverUpdate::check, model.serverUpdate::update, model.serverUpdate::dismiss, model::reconnect)
+            }
+            val serverUpdateUi = remember(serverUpdateView, serverMaintenance, serverUpdateActions) { ServerUpdateUi(serverUpdateView, serverMaintenance, serverUpdateActions) }
             var voiceSettingsOpen by rememberSaveable { mutableStateOf(false) }
             val voiceUi = remember { VoiceDictationUi(model.dictation, ::withMicrophone, { voiceSettingsOpen = true }, model.dictationRouter) }
             val attachmentItems by model.attachments.state.collectAsStateWithLifecycle()
@@ -351,7 +360,7 @@ class MainActivity : ComponentActivity() {
                     { openDownloaded(it) }, { openDownloaded(it, share = true) }, { openDownloaded(it, install = true) },
                     imageLoader = model.fileDownloads.images, htmlLoader = model.fileDownloads.htmlRenders)
             }
-            ProvideWindowFold { CompositionLocalProvider(LocalMcpSignIn provides mcpSignInUi, LocalMcpSettings provides openMcpSettings,LocalVoiceDictation provides voiceUi, LocalComposerAttachments provides attachmentsUi) { TrefoilApp(
+            ProvideWindowFold { CompositionLocalProvider(LocalMcpSignIn provides mcpSignInUi, LocalMcpSettings provides openMcpSettings, LocalServerUpdate provides serverUpdateUi, LocalVoiceDictation provides voiceUi, LocalComposerAttachments provides attachmentsUi) { TrefoilApp(
                 onThreadShown = model::setThreadShown,
                 onHtmlPreviewTheme = model::setHtmlPreviewTheme,
                 usageOpenRequest = usageRequest,

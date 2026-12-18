@@ -506,6 +506,8 @@ private fun MachineInspector(
                     if (tightest != null) SummaryTile("Tightest limit", "${tightest.remainingPercent}% left", tightest.pace.color(c), Modifier.weight(1.3f).fillMaxHeight(), onClick = onOpenUsage)
                 }
             }
+            // Only the connected machine, with its capabilities read: never beside onboarding, never for a saved but offline one.
+            if (live) LocalServerUpdate.current?.let { ServerUpdateSection(environment, state.shellLive, it, Modifier.fillMaxWidth().testTag("server-update-card")) }
             val card = RoundedCornerShape(16.dp)
             RoutesSection(environment, activeRoute, onAllowLocalHttp, Modifier.fillMaxWidth().clip(card).background(c.s1).border(1.dp, c.line, card).padding(horizontal = 20.dp, vertical = 18.dp), enabled = !state.busy)
         }
@@ -567,6 +569,8 @@ private fun MachineCard(
     val c = Tf.colors
     var menu by remember { mutableStateOf(false) }
     var showRoutes by rememberSaveable(environment.id) { mutableStateOf(routesExpanded) }
+    var showServerUpdate by rememberSaveable(environment.id) { mutableStateOf(false) }
+    val serverUpdate = LocalServerUpdate.current?.takeIf { current && state.connection == ConnectionStatus.Connected && it.maintenance?.environmentId == environment.id }
     val icon = if (environment.ssh != null) TfIcons.Server else TfIcons.Desktop
     val live = current && state.connection == ConnectionStatus.Connected
     val shape = RoundedCornerShape(20.dp)
@@ -615,7 +619,7 @@ private fun MachineCard(
         Box {
             TfIconButton(TfIcons.More, "Options for ${environment.name}", { menu = true }, Modifier.size(if (roomy) 48.dp else 40.dp), iconSize = 20.dp, tint = c.muted)
             DropdownMenu(menu, { menu = false }, containerColor = c.sheet, shape = RoundedCornerShape(16.dp)) {
-                MachineMenuItems(current, state, onDisconnect, onForget, edits) { menu = false }
+                MachineMenuItems(current, state, onDisconnect, onForget, edits, onServerUpdate = serverUpdate?.let { { showServerUpdate = true } }) { menu = false }
             }
         }
     }
@@ -628,18 +632,20 @@ private fun MachineCard(
     }
     if (showRoutes) RoutesSection(environment, activeRoute, onAllowLocalHttp, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), enabled = !state.busy)
     }
+    if (showServerUpdate && serverUpdate != null) ServerUpdateDialog(environment, state.shellLive, serverUpdate) { showServerUpdate = false }
 }
 
 /** Items of the machine card overflow menu; split out so previews can render them without a popup window. */
 @Composable
 internal fun ColumnScope.MachineMenuItems(
     current: Boolean, state: ClientState,
-    onDisconnect: () -> Unit, onForget: () -> Unit, edits: MachineItemEdits? = null, close: () -> Unit,
+    onDisconnect: () -> Unit, onForget: () -> Unit, edits: MachineItemEdits? = null, onServerUpdate: (() -> Unit)? = null, close: () -> Unit,
 ) {
     val c = Tf.colors
     if (current) DropdownMenuItem(
         text = { Text("Disconnect") }, leadingIcon = { Icon(TfIcons.Disconnect, null, Modifier.size(20.dp)) },
         onClick = { close(); onDisconnect() })
+    if (current && onServerUpdate != null) ServerUpdateMenuItem { close(); onServerUpdate() }
     if (edits != null) {
         DropdownMenuItem(
             text = { Text("Rename") }, leadingIcon = { Icon(TfIcons.Edit, null, Modifier.size(20.dp)) },
