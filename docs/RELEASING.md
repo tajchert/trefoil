@@ -1,5 +1,17 @@
 # Android releases
 
+Release `0.38.0` (`versionCode = 61`) adds maintenance from the phone, as T3 Code does. The Machines card of the
+connected machine (inspector on tablets, "Updates…" on phones) checks for a newer T3 Code (the server's npm lookup,
+else GitHub releases on the same Stable or Nightly track) and, when the host can update itself (`serverSelfUpdate`
+`boot-service` or `respawn`) and the session may maintain it, updates it after a confirmation: progress, a silent
+reconnect for up to 32 min, and a check that the restarted server reports the new version and a committed outcome.
+Hosts that cannot update themselves show the command to run; managed hosts show who manages updates. Agents (Codex,
+Claude and others) show the server's version advisory and update through `server.updateProvider` one at a time
+("Update all" covers the agents in the dialog), with the server's reason on failure; versions T3 marks broken are not
+offered. The new-thread sheet can add a project: an existing folder, a new one by name, or a clone from GitHub, GitLab
+or any Git URL, with Start held until the clone finishes. Neither update was run against a live T3 server; check a
+server update on a launcher-managed host and an agent update on a device.
+
 Release `0.37.0` (`versionCode = 60`) catches up with T3 Code `53262fd9d93` and its mobile performance work. The
 socket now sends the bearer token on the upgrade for non-DPoP machines, sends idle pings and resumes faster after the
 app was in the background. Live events are coalesced per frame and screens read narrow state, so fewer parts redraw;
