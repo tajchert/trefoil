@@ -56,16 +56,190 @@ class ProjectCreationRefused(message: String) : IllegalStateException(message)
 
 /** Pure add-project rules (T3 mobile `AddProjectScreen` and client-runtime `operations/projects.ts`). */
 object AddProjectRules {
-    fun readiness(kind: String, label: String, discovered: SourceControlProvider?): Pair<Boolean, String?> = TODO()
-    fun visibleProviders(all: List<SourceControlProvider>, offered: Map<String, Boolean>): List<SourceControlProvider> = TODO()
-    fun normalizePastedCloneUrl(input: String): String = TODO()
-    fun repositoryInputError(provider: String, input: String): String? = TODO()
-    fun cloneDirectoryName(remoteUrl: String): String = TODO()
-    fun initialBase(baseDirectory: String): String = TODO()
-    fun defaultCloneDestination(base: String, remoteUrl: String, ghq: Boolean): String = TODO()
-    fun defaultCloneUrl(info: RepositoryInfo): String = TODO()
-    fun resolvePathError(input: String, windowsHost: Boolean): String? = TODO()
-    fun titleFromPath(path: String): String = TODO()
-    fun newProjectPathPreview(root: String, name: String): String = TODO()
-    fun cloneSummary(p: ProjectCloneProgress): String = TODO()
+    /** T3 default source control host: offered unless switched off. */
+    const val DEFAULT_PROVIDER = "github"
+    private const val UNAVAILABLE_HINT = "Provider status unavailable. Open Source Control settings and rescan."
+    private val REPOSITORY_SHORTHAND = Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]+(?:\\.git)?$")
+    private val INCOMPLETE_GITHUB_OWNER_PATH = Regex("^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})/+$")
+    private val WINDOWS_DRIVE = Regex("^[a-zA-Z]:([/\\\\]|$)")
+    private val SCP_LIKE_URL = Regex("^(?:[^@/\\s]+@)?(\\[[^\\]@/\\s]+\\]|[^:/\\s\\[\\]]+):(?!//)(.+)$")
+    private val URL_WITH_HOST = Regex("^(?:ssh|https?|git)://(?:[^/\\s]*@)?(\\[[^\\]@/\\s]+\\]|[^@:/\\s]+)(?::\\d+)?/(.+)$", RegexOption.IGNORE_CASE)
+    private val PAGE_URL = Regex("^https?://(?:www\\.)?(github\\.com|gitlab\\.com)/([^?#]+?)/?(?:[?#].*)?$", RegexOption.IGNORE_CASE)
+    private val WINDOWS_RESERVED_NAME = Regex("^(con|prn|aux|nul|com[1-9]|lpt[1-9])$")
+    private val UNSAFE_SEGMENT = Regex("^\\.{1,2}$|[\\\\:*?\"<>|\\p{Cntrl}]|[ .]$")
+    private val LATIN_FOLDS = mapOf('Ŀ' to "L", 'ŀ' to "l", 'ŉ' to "n", 'Đ' to "D", 'đ' to "d", 'Ð' to "D", 'ð' to "d", 'ß' to "ss",
+        'ẞ' to "SS", 'Ł' to "L", 'ł' to "l", 'Ø' to "O", 'ø' to "o", 'Æ' to "AE", 'æ' to "ae", 'Œ' to "OE", 'œ' to "oe", 'Þ' to "TH",
+        'þ' to "th", 'Ħ' to "H", 'ħ' to "h", 'ı' to "i", 'ĸ' to "q", 'Ŋ' to "N", 'ŋ' to "n", 'Ŧ' to "T", 'ŧ' to "t")
+
+    /** Repository field hint of the T3 provider definitions; other hosts are generic. */
+    fun repositoryHint(kind: String): String = when (kind) {
+        "github" -> "owner/repo"
+        "gitlab" -> "group/project"
+        else -> "repository"
+    }
+
+    /** T3 `buildAddProjectRemoteSourceReadiness`: ready, or not with the hint to show. `unknown` auth counts as ready. */
+    fun readiness(kind: String, label: String, discovered: SourceControlProvider?): Pair<Boolean, String?> = when {
+        discovered == null || discovered.kind != kind -> false to UNAVAILABLE_HINT
+        !discovered.available -> false to (discovered.installHint?.takeIf { it.isNotBlank() } ?: "$label is not installed on the host.")
+        discovered.auth == ProviderAuth.Unauthenticated -> false to (discovered.detail?.takeIf { it.isNotBlank() }
+            ?: "$label is not authenticated. Open Source Control settings for setup guidance.")
+        else -> true to null
+    }
+
+    /** T3 `isSourceControlProviderOffered`: an unset kind is off, except the default provider (GitHub). */
+    fun offered(offered: Map<String, Boolean>, kind: String): Boolean = offered[kind] ?: (kind == DEFAULT_PROVIDER)
+
+    /** T3 `sortAddProjectProviderSources`: offered providers, ready first, then by label. */
+    fun visibleProviders(all: List<SourceControlProvider>, offered: Map<String, Boolean>): List<SourceControlProvider> =
+        all.filter { offered(offered, it.kind) }.sortedWith(compareBy<SourceControlProvider> { !it.ready }.thenBy { it.label })
+
+    /** T3 `normalizePastedCloneUrl`: `owner/repo` becomes its GitHub https URL, a GitHub or GitLab page its repository URL. */
+    fun normalizePastedCloneUrl(input: String): String {
+        val trimmed = input.trim()
+        if (REPOSITORY_SHORTHAND.matches(trimmed)) return "https://github.com/${if (trimmed.endsWith(".git")) trimmed else "$trimmed.git"}"
+        return repositoryUrlFromPage(trimmed) ?: trimmed
+    }
+
+    /** A browser page below a repository (`/o/r/tree/x`, `/g/p/-/tree/x`) to the repository URL; null for anything else. */
+    private fun repositoryUrlFromPage(input: String): String? {
+        val match = PAGE_URL.find(input) ?: return null
+        val host = match.groupValues[1].lowercase()
+        val segments = match.groupValues[2].split('/').filter { it.isNotEmpty() }
+        val repository = if (host == "gitlab.com") segments.indexOf("-").let { if (it >= 0) segments.take(it) else return null }
+        else segments.take(2).takeIf { segments.size > 2 } ?: return null
+        if (repository.size < 2) return null
+        return "https://$host/${repository.joinToString("/")}"
+    }
+
+    /** Checks before a lookup (T3 `githubIncompleteOwnerRepositoryMessage`); null when the input may be looked up. */
+    fun repositoryInputError(provider: String, input: String): String? = when {
+        provider.isBlank() || provider == "unknown" -> "Choose a source control provider before continuing."
+        input.isBlank() -> "Enter a repository."
+        provider == "github" && INCOMPLETE_GITHUB_OWNER_PATH.matches(input.trim()) -> "Enter the full owner/repository name."
+        else -> null
+    }
+
+    /** T3 `getCloneDirectoryName`: the repository's folder name (last path segment without `.git`), "" when there is none. */
+    fun cloneDirectoryName(remoteUrl: String): String {
+        val trimmed = remoteUrl.trim()
+        val scheme = trimmed.indexOf("://")
+        val scp = scheme < 0 && !WINDOWS_DRIVE.containsMatchIn(trimmed) && SCP_LIKE_URL.matches(trimmed)
+        val local = scheme < 0 && !scp
+        val withoutQuery = when {
+            local -> trimmed
+            trimmed.startsWith("ssh://", ignoreCase = true) || scp -> trimmed.substringBefore('?')
+            else -> trimmed.split('?', '#').first()
+        }
+        val hasHost = (scheme >= 0 && !withoutQuery.startsWith("file:///", ignoreCase = true)) || scp
+        val path = if (scheme >= 0) withoutQuery.substring(scheme + 3) else withoutQuery
+        val segments = path.split(Regex("[/\\\\:]+")).filter { it.isNotBlank() }
+        if (hasHost && segments.size < 2) return ""
+        val last = segments.lastOrNull()?.trim().orEmpty()
+        if (hasHost && segments.size == 2 && last.all { it.isDigit() }) return ""
+        val name = last.removeSuffix(".git")
+        return if (name == "." || name == "..") "" else name
+    }
+
+    /** T3 `cloneUrlRepositoryPath`: the ghq folders `<host>/<owner>/<repo>`, or null for local paths and unsafe names. */
+    fun cloneRepositoryPath(remoteUrl: String): String? {
+        val trimmed = remoteUrl.trim()
+        if (WINDOWS_DRIVE.containsMatchIn(trimmed)) return null
+        val (host, rawPath) = URL_WITH_HOST.find(trimmed)?.let { it.groupValues[1] to it.groupValues[2].split('?', '#').first() }
+            ?: SCP_LIKE_URL.find(trimmed)?.let { it.groupValues[1] to it.groupValues[2].substringBefore('?') } ?: return null
+        val path = runCatching { java.net.URLDecoder.decode(rawPath.replace("+", "%2B"), "UTF-8") }.getOrNull() ?: return null
+        val segments = (listOf(host) + path.split('/').filter { it.isNotEmpty() }).toMutableList()
+        segments[segments.lastIndex] = segments.last().removeSuffix(".git")
+        if (segments.size < 2 || segments.any { it.isEmpty() || UNSAFE_SEGMENT.containsMatchIn(it) || WINDOWS_RESERVED_NAME.matches(it.lowercase()) }) return null
+        return segments.joinToString("/")
+    }
+
+    /** T3 `getAddProjectInitialQuery`: the folder clones and browsing start in; a bare relative setting is under home. */
+    fun initialBase(baseDirectory: String): String {
+        val trimmed = baseDirectory.trim()
+        if (trimmed.isEmpty()) return "~/"
+        val anchored = trimmed == "~" || trimmed.startsWith("~/") || isAbsolutePath(trimmed) || isExplicitRelativePath(trimmed)
+        return directoryPath(if (anchored) trimmed else "~/$trimmed")
+    }
+
+    /** `<base>/<repo>`, or `<base>/<host>/<owner>/<repo>` with the ghq layout (T3 `getCloneDirectoryPath`). */
+    fun defaultCloneDestination(base: String, remoteUrl: String, ghq: Boolean): String {
+        val folder = (if (ghq) cloneRepositoryPath(remoteUrl) else null) ?: cloneDirectoryName(remoteUrl)
+        return childPath(base, folder)
+    }
+
+    /** T3 `getDefaultCloneUrl`: GitLab clones over SSH by default, every other host over https. */
+    fun defaultCloneUrl(info: RepositoryInfo): String = if (info.provider == "gitlab") info.sshUrl else info.url
+
+    /** T3 `resolveAddProjectPath` errors; null when [input] can be sent. */
+    fun resolvePathError(input: String, windowsHost: Boolean): String? {
+        val path = input.trim()
+        return when {
+            path.isEmpty() -> "Enter a project path."
+            isWindowsAbsolutePath(path) && !windowsHost -> "Windows-style paths are only supported on Windows environments."
+            isExplicitRelativePath(path) -> "Relative paths require an active project in this environment."
+            else -> null
+        }
+    }
+
+    /** T3 `inferProjectTitleFromPath`: the last path segment. */
+    fun titleFromPath(path: String): String {
+        val normalized = trimTrailingSeparators(path.trim())
+        return normalized.split('/', '\\').lastOrNull { it.isNotEmpty() } ?: normalized
+    }
+
+    /** T3 `getNewProjectPathPreview`: where `projects.createNew` puts [name]. */
+    fun newProjectPathPreview(root: String, name: String): String = childPath(root, newProjectFolderName(name))
+
+    /** T3 `newProjectFolderName`: an ASCII slug of [name], "project" when nothing is left. */
+    fun newProjectFolderName(name: String): String {
+        val folded = java.text.Normalizer.normalize(name.map { LATIN_FOLDS[it] ?: it.toString() }.joinToString(""), java.text.Normalizer.Form.NFKD)
+            .replace(Regex("[\\u0300-\\u036f]"), "")
+        val slug = folded.lowercase().replace(Regex("[^a-z0-9]+"), "-").trimStart('-').take(64).trimEnd('-')
+        if (slug.isEmpty()) return "project"
+        return if (WINDOWS_RESERVED_NAME.matches(slug)) "$slug-project" else slug
+    }
+
+    /** T3 `projectCloneDisplayName`: the repository's `owner/name`, else the destination's last folder. */
+    fun cloneDisplayName(p: ProjectCloneProgress): String = p.repository?.nameWithOwner ?: titleFromPath(p.destinationPath)
+
+    /** T3 `projectCloneProgressSummary`: "Receiving objects · 42% · Stalled" (a stall hides git's stale detail). */
+    fun cloneSummary(p: ProjectCloneProgress): String {
+        val parts = mutableListOf(when (p.stage) {
+            CloneStage.Connecting -> "Connecting"
+            CloneStage.Counting -> "Counting objects"
+            CloneStage.Receiving -> "Receiving objects"
+            CloneStage.Resolving -> "Resolving deltas"
+            CloneStage.Checkout -> "Checking out files"
+        })
+        p.percent?.let { parts += "$it%" }
+        if (p.stalled) parts += "Stalled" else p.detail?.takeIf { it.isNotEmpty() }?.let { parts += it }
+        return parts.joinToString(" · ")
+    }
+
+    /** Drops `user:pass@` (and an https query) from a remote URL before it is shown or logged (T3 `withoutRemoteUrlCredentials`). */
+    fun withoutCredentials(url: String): String {
+        if (!Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(url)) return url
+        return url.replace(Regex("^(https?://)[^/?#]*@", RegexOption.IGNORE_CASE), "$1").replace(Regex("\\?[^#]*"), "")
+    }
+
+    private fun isWindowsAbsolutePath(value: String) = value.startsWith("\\\\") || WINDOWS_DRIVE.containsMatchIn(value)
+    private fun isAbsolutePath(value: String) = value.startsWith("/") || isWindowsAbsolutePath(value)
+    private fun isExplicitRelativePath(value: String) = value == "." || value == ".." ||
+        listOf("./", "../", ".\\", "..\\").any { value.startsWith(it) }
+    private fun separatorOf(path: String) = if (!path.contains('/') && (path.contains('\\') || WINDOWS_DRIVE.containsMatchIn(path))) "\\" else "/"
+    private fun directoryPath(path: String): String {
+        val trimmed = path.trim()
+        return if (trimmed.isEmpty() || trimmed.endsWith("/") || trimmed.endsWith("\\")) trimmed else trimmed + separatorOf(trimmed)
+    }
+    private fun childPath(base: String, name: String): String {
+        val folder = name.trim()
+        if (folder.isEmpty()) return base
+        val directory = directoryPath(base)
+        return directory + if (directory.endsWith("\\")) folder.replace('/', '\\') else folder
+    }
+    private fun trimTrailingSeparators(value: String): String {
+        if (value == "/" || value == "\\" || Regex("^[a-zA-Z]:[/\\\\]$").matches(value)) return value
+        return value.trimEnd('/', '\\').ifEmpty { value }
+    }
 }
