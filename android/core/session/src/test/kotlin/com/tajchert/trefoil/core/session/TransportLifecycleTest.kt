@@ -85,13 +85,16 @@ class TransportLifecycleTest {
         try {
             connected(server, client, listener)
             // Frames arriving faster than the interval prove the socket alive: no pings (T3 f1f5c2b4).
-            val streaming = launch(Dispatchers.IO) { while (isActive) { listener.socket!!.send("""{"_tag":"Pong"}"""); delay(20) } }
+            // (An Exit for a request nobody holds: traffic the client ignores. Pongs do not count as traffic.)
+            val streaming = launch(Dispatchers.IO) { while (isActive) { listener.socket!!.send("""{"_tag":"Exit","requestId":"999999","exit":{"_tag":"Success","value":null}}"""); delay(20) } }
             delay(250); listener.pings.set(0)
             delay(600)
             assertEquals(0, listener.pings.get())
             streaming.cancelAndJoin()
             withTimeout(3000) { while (listener.pings.get() == 0) delay(20) }
-            delay(300)
+            // The pong to one ping leaves the next tick idle: an idle socket is pinged every interval, not every other.
+            listener.pings.set(0); delay(1_050)
+            assertTrue("pinged ${listener.pings.get()} times in ~10 intervals", listener.pings.get() >= 7)
             assertEquals("Answered idle pings keep the session", ConnectionStatus.Connected, client.state.value.connection)
         } finally { client.disconnect(); scope.cancel(); runCatching { server.shutdown() } }
     }

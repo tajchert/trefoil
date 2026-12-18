@@ -449,7 +449,7 @@ class TrefoilViewModel internal constructor(
                 _environments.value = withContext(Dispatchers.IO) { environmentWrites.load() }
                 vaultRead = true
                 // The first proof otherwise opens the keystore inside the first connect; warm it alongside.
-                if (_environments.value.any { it.tokenType == AccessTokenType.DPoP }) viewModelScope.launch(Dispatchers.IO) { runCatching { DeviceDpopKey.loadOrCreate() } }
+                if (_environments.value.any { it.tokenType == AccessTokenType.DPoP }) viewModelScope.launch(Dispatchers.IO) { try { DeviceDpopKey.loadOrCreate() } catch (e: CancellationException) { throw e } catch (_: Exception) { } }
                 hostKeys = withContext(Dispatchers.IO) { vault.readHostKeys() }
             }
         } catch (e: CancellationException) { throw e }

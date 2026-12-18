@@ -803,6 +803,8 @@ class T3Client(
             try { withTimeout(connectionTimeoutMillis) { opened.await() } } catch (_: UpgradeRefused) {
                 synchronized(lifecycleLock) { check(epoch == generation) { "Connection was cancelled" } }
                 request = ticketed()
+                // A newer connect may have started during the ticket round trip; this one must not open a socket over it.
+                synchronized(lifecycleLock) { check(epoch == generation) { "Connection was cancelled" } }
                 withTimeout(connectionTimeoutMillis) { openSocket(epoch, request, refusable = false).await() }
             }
             pongAt = System.currentTimeMillis()
@@ -810,7 +812,11 @@ class T3Client(
                 // Pings go out only while the socket is idle (T3 f1f5c2b4: a frame of any kind already proves it alive).
                 // Counting frames instead of reading the clock keeps a device waking from doze from dropping a socket
                 // whose pong arrived before it slept. [framesAtPing] is the count when the outstanding ping went out.
-                var framesAtTick = inboundFrames.value
+                // Idleness counts frames other than pongs, so the pong to the last ping leaves the next tick idle: an idle
+                // socket is pinged every interval and its last frame stays under twice the interval old (the 20 s and
+                // 30 s freshness checks rely on that), and a dead one fails within about two intervals.
+                fun traffic() = inboundFrames.value - pongs.value
+                var trafficAtTick = traffic()
                 var framesAtPing: Long? = null
                 while (isActive && epoch == generation) {
                     delay(heartbeatIntervalMillis)
@@ -820,8 +826,9 @@ class T3Client(
                         val frames = inboundFrames.value
                         if (framesAtPing == frames) { fail(epoch, "Connection timed out; any pending command outcome is uncertain. Reconnect to refresh."); return@launch }
                         framesAtPing = null
-                        val idle = frames == framesAtTick
-                        framesAtTick = frames
+                        val traffic = traffic()
+                        val idle = traffic == trafficAtTick
+                        trafficAtTick = traffic
                         if (idle) {
                             if (socket?.send(EffectRpc.signal("Ping").toString()) != true) { fail(epoch, "Connection lost; reconnect to refresh"); return@launch }
                             framesAtPing = frames
@@ -949,20 +956,23 @@ class T3Client(
         // This socket's parts; a new socket starts with a new joiner, and a superseded one drops what it held. Only the
         // socket's reader thread touches it.
         val parts = FramePartJoiner(maxFrameChars)
-        socket = http.newWebSocket(request, object : WebSocketListener() {
+        val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) { synchronized(lifecycleLock) { if (epoch == generation) opened.complete(Unit) else webSocket.cancel() } }
             override fun onMessage(webSocket: WebSocket, text: String) {
-                if (epoch != generation) { parts.reset(); return }
-                // Joined and parsed on the reader thread before the lock (T3 audit: a multi-MB snapshot parsed under the
-                // lock blocked every UI call for its whole decode); only counting and dispatch need the lock.
+                // Every part is a frame on the wire, so each one proves the socket alive (T3 counts socket messages). It is
+                // counted before the decode, so a link check never mistakes a socket busy decoding a large frame for a silent one.
+                synchronized(lifecycleLock) {
+                    if (epoch != generation) { parts.reset(); return }
+                    frameAt = System.currentTimeMillis(); awaitingReply = false; inboundFrames.update { it + 1 }
+                }
+                // Joined and parsed on the reader thread outside the lock (T3 audit: a multi-MB snapshot parsed under the
+                // lock blocked every UI call for its whole decode); only dispatch needs the lock.
                 var frames: List<JsonObject>? = null
                 var failure: Exception? = null
                 val whole = try { parts.accept(text) } catch (error: Exception) { failure = error; null }
                 if (whole != null) try { frames = EffectRpc.decode(whole, maxFrameChars) } catch (error: Exception) { failure = error }
                 synchronized(lifecycleLock) {
                     if (epoch != generation) { parts.reset(); return }
-                    // Every part is a frame on the wire, so each one proves the socket alive (T3 counts socket messages).
-                    frameAt = System.currentTimeMillis(); awaitingReply = false; inboundFrames.update { it + 1 }
                     when (val error = failure) {
                         is FrameTooLarge -> oversizedFrame(epoch, error)
                         null -> try { frames?.forEach { if (epoch == generation) receive(it) } } catch (_: Exception) { fail(epoch, "Invalid server RPC response") }
@@ -976,7 +986,13 @@ class T3Client(
             }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { fail(epoch, "Connection closed; reconnect to refresh") }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null) }
-        })
+        }
+        // Created and published under the lock, and only for the current connection: a newer connect keeps its own
+        // socket, and no callback (which takes the lock) runs before the field is set. `newWebSocket` only enqueues.
+        synchronized(lifecycleLock) {
+            if (epoch == generation) socket = http.newWebSocket(request, listener)
+            else opened.completeExceptionally(IllegalStateException("Connection was cancelled"))
+        }
         return opened
     }
 
