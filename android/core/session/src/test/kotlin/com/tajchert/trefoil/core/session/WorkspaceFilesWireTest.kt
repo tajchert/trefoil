@@ -76,6 +76,21 @@ class WorkspaceFilesWireTest {
         assertEquals(WorkspaceFilesFailure.NotAFile, failureOf { workspaceReadPayload("/w", "x".repeat(5_000)) })
     }
 
+    @Test fun absoluteAndParentRowsAreSkippedNotTrimmedIntoTheWorkspace() {
+        val listing = workspaceListing(json("""{"entries":[
+            {"path":"/etc/passwd","kind":"file"},{"path":"\\share\\x","kind":"file"},{"path":"a/../../b","kind":"file"},{"path":"..","kind":"directory"},
+            {"path":"src/","kind":"directory"},{"path":"src/ok.kt","kind":"file"}]}"""))
+        assertEquals(listOf("src", "src/ok.kt"), listing.entries.map { it.path })
+    }
+
+    @Test fun absoluteAndParentRequestPathsAreRefusedBeforeSending() {
+        assertEquals(WorkspaceFilesFailure.NotAFile, failureOf { workspaceReadPayload("/repo", "/etc/passwd") })
+        assertEquals(WorkspaceFilesFailure.NotAFile, failureOf { workspaceReadPayload("/repo", "a/../../x") })
+        assertEquals(WorkspaceFilesFailure.NotAFile, failureOf { workspaceListPayload("/repo", "../up") })
+        assertEquals(WorkspaceFilesFailure.NotAFile, failureOf { workspaceListPayload("/repo", "/abs") })
+        workspaceReadPayload("/repo", "a/b..c/d.kt")
+    }
+
     @Test fun typedFailuresMapWithoutLeakingServerText() {
         fun rejection(tag: String, error: String) = workspaceRejection(tag, json(error))
         assertEquals(WorkspaceFilesFailure.OutsideWorkspace, rejection("projects.readFile", """{"_tag":"ProjectReadFileError","failure":"workspace_path_outside_root","message":"/Users/x/secret"}""").failure)
@@ -84,7 +99,7 @@ class WorkspaceFilesWireTest {
         assertEquals(WorkspaceFilesFailure.Binary, rejection("projects.readFile", """{"_tag":"ProjectReadFileError","failure":"binary_file"}""").failure)
         assertEquals(WorkspaceFilesFailure.Missing, rejection("projects.listEntries", """{"_tag":"ProjectListEntriesError","failure":"workspace_root_not_found"}""").failure)
         assertEquals(WorkspaceFilesFailure.Unavailable, rejection("projects.readFile", """{"_tag":"ProjectReadFileError","failure":"operation_failed","message":"EACCES /Users/x/secret"}""").failure)
-        assertEquals(WorkspaceFilesFailure.Unavailable, rejection("projects.searchEntries", """{"_tag":"EnvironmentAuthorizationError"}""").failure)
+        assertEquals(WorkspaceFilesFailure.NotAllowed, rejection("projects.searchEntries", """{"_tag":"EnvironmentAuthorizationError"}""").failure)
         assertEquals(WorkspaceFilesFailure.Unavailable, workspaceRejection("projects.listEntries", null).failure)
         val message = rejection("projects.readFile", """{"_tag":"ProjectReadFileError","failure":"operation_failed","message":"EACCES /Users/x/secret"}""").message.orEmpty()
         assertFalse("Server text names host paths", message.contains("/Users"))

@@ -50,9 +50,10 @@ class WorkspaceFilesTest {
         assertEquals(WorkspaceFileKind.Text, workspaceFileKind("src/Main.kt"))
     }
 
-    @Test fun mentionsQuoteOnlyWhenNeeded() {
-        assertEquals("@src/Main.kt", workspaceFileMention("src/Main.kt"))
-        assertEquals("@src/Main.kt", workspaceFileMention("./src/Main.kt"))
+    @Test fun mentionsAreAlwaysQuoted() {
+        assertEquals("@\"src/Main.kt\"", workspaceFileMention("src/Main.kt"))
+        assertEquals("@\"src/Main.kt\"", workspaceFileMention("./src/Main.kt"))
+        assertEquals("@\"notes.\"", workspaceFileMention("notes."))
         assertEquals("@\"my docs/a b.md\"", workspaceFileMention("my docs/a b.md"))
         assertEquals("@\"x@2x.png\"", workspaceFileMention("x@2x.png"))
         assertEquals("@\"a\\\"b\"", workspaceFileMention("a\"b"))

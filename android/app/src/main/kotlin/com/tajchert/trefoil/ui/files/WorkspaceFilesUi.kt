@@ -177,6 +177,7 @@ private fun TreeList(tree: FilesTreeState, onToggle: (String) -> Unit, onRetry: 
         items(rows, key = { it.entry.path }) { row ->
             EntryRow(row.entry, row.depth, row.expanded, row.loading, onClick = { if (row.entry.isDirectory) onToggle(row.entry.path) else onOpenFile(row.entry.path) })
             tree.errors[row.entry.path]?.let { failure -> RetryRow(failure, row.depth + 1) { onRetry(row.entry.path) } }
+            if (row.entry.isDirectory && row.expanded && row.entry.path in tree.truncated) Notice("Only part of this folder is listed. Search to find a file.")
         }
         if ("" in tree.truncated) item("truncated") { Notice("Only part of this folder is listed. Search to find a file.") }
     }
@@ -235,7 +236,7 @@ private fun RetryRow(failure: WorkspaceFilesFailure, depth: Int, onRetry: () -> 
     val c = Tf.colors
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp + 16.dp * depth, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(failure.userMessage(), Modifier.weight(1f), style = TrefoilType.meta, color = c.red)
-        if (failure != WorkspaceFilesFailure.Offline) TextButton(onClick = onRetry) { Text("Retry", color = c.accent) }
+        if (failure != WorkspaceFilesFailure.Offline && failure != WorkspaceFilesFailure.NotAllowed) TextButton(onClick = onRetry) { Text("Retry", color = c.accent) }
     }
 }
 
@@ -252,7 +253,10 @@ internal fun ColumnScope.FilePreviewScreen(preview: FilePreviewState, connected:
     val clipboard = LocalClipboardManager.current
     var source by remember(preview.path) { mutableStateOf(false) }
     val text = preview as? FilePreviewState.Text
-    val canToggleSource = text != null && (text.kind == WorkspaceFileKind.Markdown || text.kind == WorkspaceFileKind.Html)
+    val tooBigToRender = text != null && forcedSource(text.kind, text.content.contents)
+    val canToggleSource = text != null && !tooBigToRender && (text.kind == WorkspaceFileKind.Markdown || text.kind == WorkspaceFileKind.Html)
+    // Source is also where an HTML page lands when its renderer fails.
+    var renderFailed by remember(preview.path) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).background(c.s1).padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         TfIconButton(TfIcons.Back, "Back to files", onBack, tint = c.text)
         Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
@@ -263,24 +267,29 @@ internal fun ColumnScope.FilePreviewScreen(preview: FilePreviewState, connected:
     }
     HorizontalDivider(color = c.line)
     if (text?.content?.truncated == true) Notice("This file is long, so only the first part is shown.")
+    if (tooBigToRender) Notice("This file is too large to render, so it is shown as source.")
+    if (renderFailed) Notice("This page could not be rendered, so it is shown as source.")
     Box(Modifier.weight(1f).fillMaxWidth()) {
         when (preview) {
             is FilePreviewState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp, color = c.muted) }
-            is FilePreviewState.Text -> TextPreview(preview, source)
+            is FilePreviewState.Text -> TextPreview(preview, source || tooBigToRender || renderFailed, onRenderFailed = { renderFailed = true })
             is FilePreviewState.Image -> Image(
                 preview.bitmap.asImageBitmap(), "Image ${preview.path.substringAfterLast('/')}",
                 Modifier.fillMaxSize().padding(16.dp), contentScale = ContentScale.Fit,
             )
             is FilePreviewState.Unsupported -> CenteredMessage("This file type cannot be previewed here. You can still add it to the draft.")
             is FilePreviewState.Failed -> CenteredMessage(preview.failure.userMessage()) {
-                if (preview.failure != WorkspaceFilesFailure.Binary && preview.failure != WorkspaceFilesFailure.NotAFile) TextButton(onClick = onRetry, enabled = connected) { Text("Retry", color = c.accent) }
+                if (preview.failure !in setOf(WorkspaceFilesFailure.Binary, WorkspaceFilesFailure.NotAFile, WorkspaceFilesFailure.NotAllowed)) TextButton(onClick = onRetry, enabled = connected) { Text("Retry", color = c.accent) }
             }
         }
     }
     HorizontalDivider(color = c.line)
     Row(Modifier.fillMaxWidth().background(c.s1).padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         TextButton(onClick = { clipboard.setText(AnnotatedString(preview.path)) }) { Text("Copy path", color = c.accent) }
-        if (text != null) TextButton(onClick = { clipboard.setText(AnnotatedString(text.content.contents)) }) { Text("Copy", color = c.accent) }
+        if (text != null) {
+            val copyable = canCopyContents(text.content.contents)
+            TextButton(onClick = { clipboard.setText(AnnotatedString(text.content.contents)) }, enabled = copyable) { Text(if (copyable) "Copy" else "Too large to copy", color = if (copyable) c.accent else c.muted) }
+        }
         Box(Modifier.weight(1f))
         Button(
             onClick = onAddToDraft, enabled = connected,
@@ -301,7 +310,7 @@ private fun CenteredMessage(text: String, action: @Composable () -> Unit = {}) {
 }
 
 @Composable
-private fun TextPreview(preview: FilePreviewState.Text, source: Boolean) {
+private fun TextPreview(preview: FilePreviewState.Text, source: Boolean, onRenderFailed: () -> Unit) {
     val contents = preview.content.contents
     when {
         !source && preview.kind == WorkspaceFileKind.Markdown ->
@@ -313,7 +322,7 @@ private fun TextPreview(preview: FilePreviewState.Text, source: Boolean) {
                 // Offline: the page never reaches the network, as for a rendered agent page.
                 HtmlRenderWebView(
                     html = contents, attachmentId = "workspace-file:" + preview.path, theme = htmlRenderTheme(Tf.colors),
-                    network = HtmlRenderNetworkAccess.Offline, fullScreen = true, onContentHeight = {}, onFailure = {},
+                    network = HtmlRenderNetworkAccess.Offline, fullScreen = true, onContentHeight = {}, onFailure = onRenderFailed,
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -321,17 +330,18 @@ private fun TextPreview(preview: FilePreviewState.Text, source: Boolean) {
     }
 }
 
-/** Monospace lines with a number gutter. Long lines scroll sideways together instead of wrapping. */
+/** Monospace lines with a number gutter. Long lines scroll sideways together instead of wrapping; a very long one is cut into rows ([codeRows]). */
 @Composable
 private fun CodeLines(contents: String) {
     val c = Tf.colors
-    val lines = remember(contents) { contents.split("\n") }
-    val gutter = lines.size.toString().length
+    val rows = remember(contents) { codeRows(contents) }
+    val gutter = (rows.lastOrNull { it.number != null }?.number ?: 1).toString().length
     LazyColumn(Modifier.fillMaxSize().horizontalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
-        items(lines.size) { index ->
+        items(rows.size) { index ->
+            val row = rows[index]
             Row(Modifier.padding(horizontal = 12.dp)) {
-                Text((index + 1).toString().padStart(gutter), Modifier.width((gutter * 8 + 12).dp), style = TrefoilType.code, color = c.muted, softWrap = false)
-                Text(lines[index].ifEmpty { " " }, style = TrefoilType.code, color = c.text, softWrap = false)
+                Text((row.number?.toString() ?: "").padStart(gutter), Modifier.width((gutter * 8 + 12).dp), style = TrefoilType.code, color = c.muted, softWrap = false)
+                Text(row.text.ifEmpty { " " }, style = TrefoilType.code, color = c.text, softWrap = false)
             }
         }
     }

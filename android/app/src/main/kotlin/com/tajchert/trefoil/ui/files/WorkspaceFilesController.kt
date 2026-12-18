@@ -19,8 +19,13 @@ import com.tajchert.trefoil.downloads.InlineImageLoader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -41,7 +46,11 @@ internal fun WorkspaceFilesFailure.userMessage(): String = when (this) {
     WorkspaceFilesFailure.Offline -> "Reconnect to browse files."
     WorkspaceFilesFailure.Unanswered -> "The machine did not answer. Try again."
     WorkspaceFilesFailure.Unavailable -> "The machine could not read this."
+    WorkspaceFilesFailure.NotAllowed -> "This machine does not allow browsing its files."
 }
+
+/** At most this many directory reads run at once, so a refresh of many open folders stays under the rpc pending limit. */
+internal const val FILES_MAX_CONCURRENT_LISTS = 4
 
 /** The tree: directories are loaded one level at a time, so [directories] holds only what was opened. */
 internal data class FilesTreeState(
@@ -96,29 +105,87 @@ internal class WorkspaceFilesController(
     private val loads = HashMap<String, Job>()
     private var searchJob: Job? = null
     private var previewJob: Job? = null
+    private var watchJob: Job? = null
     private var closed = false
+    private val listPermits = Semaphore(FILES_MAX_CONCURRENT_LISTS)
+    /** Bumped by [refresh]; part of an image's identity, so a refreshed file is downloaded again. */
+    private var generation = 0
 
     /** Whether the browser's machine and thread are still the selection and connected. Safe from any thread. */
     fun isLive(state: ClientState = client.state.value): Boolean =
         !closed && state.connection == ConnectionStatus.Connected && state.environment?.id == environmentId && state.selectedThreadId == threadId
 
-    fun start() { if ("" !in _tree.value.directories) loadDirectory("") }
+    fun start() {
+        if ("" !in _tree.value.directories) loadDirectory("")
+        if (watchJob == null) {
+            // A drop turns whatever is still loading into an Offline failure; coming back reloads exactly those.
+            watchJob = scope.launch {
+                client.state.map { isLive(it) }.distinctUntilChanged().collect { live -> if (live) resume() else goOffline() }
+            }
+        }
+    }
 
     fun close() {
         closed = true
+        watchJob?.cancel()
         loads.values.forEach { it.cancel() }
         loads.clear()
         searchJob?.cancel()
         previewJob?.cancel()
     }
 
-    /** Reloads the root and every open directory (the refresh action). */
+    /** Reloads the root and every open directory (the refresh action); other directories' listings are dropped and read again when opened. */
     fun refresh() {
+        generation++
         val open = _tree.value.expanded
-        _tree.update { it.copy(errors = emptyMap()) }
+        _tree.update { it.copy(errors = emptyMap(), directories = it.directories.filterKeys { dir -> dir.isEmpty() || dir in open }) }
         loadDirectory("", force = true)
         open.forEach { loadDirectory(it, force = true) }
         _tree.value.query.takeIf { it.isNotBlank() }?.let { search(it) }
+    }
+
+    /** The connection dropped: in-flight reads can no longer be answered, so they stop showing progress and say Offline. */
+    private fun goOffline() {
+        loads.values.forEach { it.cancel() }
+        loads.clear()
+        searchJob?.cancel()
+        previewJob?.cancel()
+        _tree.update { tree ->
+            val failed = tree.loading
+            tree.copy(
+                loading = emptySet(),
+                errors = tree.errors + failed.associateWith { WorkspaceFilesFailure.Offline },
+                expanded = tree.expanded - failed.filter { it.isNotEmpty() }.toSet(),
+                searching = false,
+                searchError = if (tree.searching) WorkspaceFilesFailure.Offline else tree.searchError,
+            )
+        }
+        _preview.update { if (it is FilePreviewState.Loading) FilePreviewState.Failed(it.path, WorkspaceFilesFailure.Offline) else it }
+    }
+
+    /** The connection is back: reload what failed only because it was offline. */
+    private fun resume() {
+        val tree = _tree.value
+        val offline = tree.errors.filterValues { it == WorkspaceFilesFailure.Offline }.keys
+        _tree.update { it.copy(expanded = it.expanded + offline.filter { dir -> dir.isNotEmpty() }) }
+        offline.forEach { loadDirectory(it, force = true) }
+        if (tree.searchError == WorkspaceFilesFailure.Offline && tree.query.isNotBlank()) search(tree.query)
+        (_preview.value as? FilePreviewState.Failed)?.takeIf { it.failure == WorkspaceFilesFailure.Offline }?.let { openFile(it.path) }
+    }
+
+    /** Drops [directory] and everything under it: it was deleted or moved, so it is no longer a place to show. */
+    private fun forget(directory: String) {
+        val under = { path: String -> path == directory || path.startsWith("$directory/") }
+        loads.keys.filter(under).forEach { loads.remove(it)?.cancel() }
+        _tree.update { tree ->
+            tree.copy(
+                directories = tree.directories.filterKeys { !under(it) },
+                expanded = tree.expanded.filterNot(under).toSet(),
+                loading = tree.loading.filterNot(under).toSet(),
+                errors = tree.errors.filterKeys { !under(it) },
+                truncated = tree.truncated.filterNot(under).toSet(),
+            )
+        }
     }
 
     fun toggle(directory: String) {
@@ -134,9 +201,17 @@ internal class WorkspaceFilesController(
         loads.remove(directory)?.cancel()
         _tree.update { it.copy(loading = it.loading + directory, errors = it.errors - directory) }
         loads[directory] = scope.launch {
-            val result = runCatching { client.listWorkspaceEntries(environmentId, cwd, directory) }
-            if (!isLive()) return@launch
+            val result = runCatching { listPermits.withPermit { client.listWorkspaceEntries(environmentId, cwd, directory) } }
+            if (closed) return@launch
+            if (!isLive()) {
+                result.exceptionOrNull()?.let { if (it is CancellationException && !isActive) throw it }
+                failDirectory(directory, WorkspaceFilesFailure.Offline)
+                return@launch
+            }
             result.onSuccess { listing ->
+                val folders = listing.entries.filter { it.isDirectory }.map { it.path }.toSet()
+                // A folder that is open under this one but no longer in its listing was deleted.
+                _tree.value.expanded.filter { dir -> dir.isNotEmpty() && dir.substringBeforeLast('/', "") == directory && dir !in folders }.forEach { forget(it) }
                 _tree.update {
                     it.copy(
                         directories = it.directories + (directory to listing.entries),
@@ -147,10 +222,14 @@ internal class WorkspaceFilesController(
             }.onFailure { error ->
                 if (error is CancellationException) throw error
                 val failure = (error as? WorkspaceFilesException)?.failure ?: WorkspaceFilesFailure.Unavailable
-                // A directory that could not open closes again, so it can be tapped to try again.
-                _tree.update { it.copy(loading = it.loading - directory, errors = it.errors + (directory to failure), expanded = if (directory.isEmpty()) it.expanded else it.expanded - directory) }
+                failDirectory(directory, failure)
             }
         }
+    }
+
+    /** A directory that could not open closes again, so it can be tapped to try again. */
+    private fun failDirectory(directory: String, failure: WorkspaceFilesFailure) {
+        _tree.update { it.copy(loading = it.loading - directory, errors = it.errors + (directory to failure), expanded = if (directory.isEmpty()) it.expanded else it.expanded - directory) }
     }
 
     /** Live workspace search (`projects.searchEntries`, limit [FILES_SEARCH_LIMIT]); a blank [query] returns to the tree. */
@@ -161,7 +240,11 @@ internal class WorkspaceFilesController(
         if (trimmed.isEmpty()) return
         searchJob = scope.launch {
             val result = runCatching { client.searchWorkspaceEntries(environmentId, cwd, trimmed, FILES_SEARCH_LIMIT) }
-            if (!isLive() || _tree.value.query.trim() != trimmed) return@launch
+            if (closed || _tree.value.query.trim() != trimmed) return@launch
+            if (!isLive()) {
+                _tree.update { it.copy(searching = false, searchError = WorkspaceFilesFailure.Offline) }
+                return@launch
+            }
             result.onSuccess { listing ->
                 _tree.update { it.copy(results = listing.entries, resultsTruncated = listing.truncated, searching = false) }
             }.onFailure { error ->
@@ -179,9 +262,9 @@ internal class WorkspaceFilesController(
         previewJob = scope.launch {
             val next: FilePreviewState = try {
                 if (kind == WorkspaceFileKind.Image) {
-                    // Images go through the signed `media-file` download of the existing loader, never the text read.
-                    val absolute = absolutePath(path)
-                    val bitmap = images.load(RemoteFileReference(path = absolute, fileName = path.substringAfterLast('/')), environmentId, threadId)
+                    // Images go through the signed `workspace-file` download of the existing loader (upstream's kind for a workspace file), never the text read.
+                    val reference = RemoteFileReference(path = absolutePath(path), fileName = path.substringAfterLast('/'), revision = generation.toString(), workspaceFile = true)
+                    val bitmap = images.load(reference, environmentId, threadId)
                     if (bitmap != null) FilePreviewState.Image(path, bitmap) else FilePreviewState.Failed(path, WorkspaceFilesFailure.Unavailable)
                 } else {
                     FilePreviewState.Text(path, kind, client.readWorkspaceFile(environmentId, cwd, path))
@@ -191,7 +274,8 @@ internal class WorkspaceFilesController(
             } catch (error: Exception) {
                 FilePreviewState.Failed(path, (error as? WorkspaceFilesException)?.failure ?: WorkspaceFilesFailure.Unavailable)
             }
-            if (isLive() && _preview.value?.path == path) _preview.value = next
+            if (closed || _preview.value?.path != path) return@launch
+            _preview.value = if (isLive()) next else FilePreviewState.Failed(path, WorkspaceFilesFailure.Offline)
         }
     }
 

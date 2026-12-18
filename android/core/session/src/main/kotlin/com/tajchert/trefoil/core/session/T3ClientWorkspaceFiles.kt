@@ -42,8 +42,12 @@ private fun requireCwd(cwd: String): String {
     return trimmed
 }
 
+/** A workspace-relative path: not absolute (`/x`, `\\x`) and with no `..` segment. The server confines paths too; this keeps a stray row from being shown as an in-workspace file. */
+internal fun isWorkspaceRelative(path: String): Boolean =
+    !path.startsWith("/") && !path.startsWith("\\") && path.split('/', '\\').none { it == ".." }
+
 private fun requireRelativePath(path: String): String {
-    if (path.isEmpty() || path.length > WORKSPACE_PATH_MAX || path.any { it.isISOControl() }) {
+    if (path.isEmpty() || path.length > WORKSPACE_PATH_MAX || path.any { it.isISOControl() } || !isWorkspaceRelative(path)) {
         throw WorkspaceFilesException(WorkspaceFilesFailure.NotAFile, "That is not a file path")
     }
     return path
@@ -51,7 +55,7 @@ private fun requireRelativePath(path: String): String {
 
 /** `projects.listEntries` payload; [directoryPath] "" lists the root, otherwise a workspace-relative directory. */
 internal fun workspaceListPayload(cwd: String, directoryPath: String): JsonObject {
-    if (directoryPath.length > WORKSPACE_PATH_MAX || directoryPath.any { it.isISOControl() }) {
+    if (directoryPath.length > WORKSPACE_PATH_MAX || directoryPath.any { it.isISOControl() } || !isWorkspaceRelative(directoryPath)) {
         throw WorkspaceFilesException(WorkspaceFilesFailure.NotAFile, "That is not a folder path")
     }
     return buildJsonObject { put("cwd", requireCwd(cwd)); put("directoryPath", directoryPath) }
@@ -77,7 +81,8 @@ internal fun workspaceListing(reply: JsonElement): WorkspaceListing {
     val rows = root["entries"] as? JsonArray ?: throw WorkspaceFilesException(WorkspaceFilesFailure.Unavailable, "The server sent an unreadable file list")
     val entries = rows.mapNotNull { row ->
         val entry = row as? JsonObject ?: return@mapNotNull null
-        val path = entry.wireText("path")?.trim('/')?.takeIf { it.isNotEmpty() && it.none { c -> c.isISOControl() } } ?: return@mapNotNull null
+        // An absolute or `..` row is not a workspace entry: dropped, never trimmed into one.
+        val path = entry.wireText("path")?.takeIf { isWorkspaceRelative(it) }?.trimEnd('/')?.takeIf { it.isNotEmpty() && it.none { c -> c.isISOControl() } } ?: return@mapNotNull null
         when (entry.wireText("kind")) {
             "directory" -> WorkspaceEntry(path, isDirectory = true, ignored = entry.wireFlag("ignored") == true)
             "file" -> WorkspaceEntry(path, isDirectory = false, ignored = entry.wireFlag("ignored") == true)
@@ -109,8 +114,8 @@ internal fun workspaceFileContent(reply: JsonElement, requestedPath: String): Wo
 internal fun workspaceRejection(tag: String, error: JsonObject?): WorkspaceFilesException {
     val failure = error?.wireText("failure")
     return when {
-        error?.wireText("_tag") =="EnvironmentAuthorizationError" ->
-            WorkspaceFilesException(WorkspaceFilesFailure.Unavailable, "This machine does not allow browsing its files")
+        error?.wireText("_tag") == "EnvironmentAuthorizationError" ->
+            WorkspaceFilesException(WorkspaceFilesFailure.NotAllowed, "This machine does not allow browsing its files")
         failure == "workspace_path_outside_root" || failure == "resolved_path_outside_root" ->
             WorkspaceFilesException(WorkspaceFilesFailure.OutsideWorkspace, "That path is outside the workspace")
         failure == "path_not_file" -> WorkspaceFilesException(WorkspaceFilesFailure.NotAFile, "That is not a file")

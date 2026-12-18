@@ -2961,8 +2961,10 @@ class T3Client(
                     put("_tag", "tool-output-image"); put("threadId", sourceThreadId); put("itemId", itemId); put("index", index)
                 } else {
                     val path = reference.path ?: error("Invalid file reference")
-                    check(path.isNotBlank() && path.length <= 1024 && path.none { it.isISOControl() }) { "Invalid file reference" }
-                    put("_tag", "media-file"); put("threadId", sourceThreadId); put("path", path); put("disposition", "attachment")
+                    check(path.isNotBlank() && path.length <= (if (reference.workspaceFile) 4096 else 1024) && path.none { it.isISOControl() }) { "Invalid file reference" }
+                    // Upstream's Files screen asks for `workspace-file` (no disposition) for a workspace file, `media-file` otherwise.
+                    if (reference.workspaceFile) { put("_tag", "workspace-file"); put("threadId", sourceThreadId); put("path", path) }
+                    else { put("_tag", "media-file"); put("threadId", sourceThreadId); put("path", path); put("disposition", "attachment") }
                 }
             }
             val asset = rpc("assets.createUrl", buildJsonObject { put("resource", resource) }, captured.epoch, ::current).jsonObject

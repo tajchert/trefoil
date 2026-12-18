@@ -38,6 +38,8 @@ enum class WorkspaceFilesFailure {
     Offline,
     /** The request was sent but not answered; a read is safe to repeat. */
     Unanswered,
+    /** The server's access policy refuses file browsing for this client (`EnvironmentAuthorizationError`); retrying cannot help. */
+    NotAllowed,
 }
 
 /** A scoped workspace-file failure: it never fails the session, and carries no path or content. */
@@ -122,13 +124,13 @@ fun workspaceFileKind(path: String): WorkspaceFileKind {
 }
 
 /**
- * The `@path` mention the draft gets for [relativePath] (T3 `composerInlineTokens` `MENTION_TOKEN_REGEX`): a path with
- * whitespace, `@`, a quote or a backslash is written `@"..."` with `\` escapes. Null for an empty path or one with control
- * characters.
+ * The `@"path"` mention the draft gets for [relativePath] (T3 `composerInlineTokens` `MENTION_TOKEN_REGEX`). Always the
+ * quoted form with `\` escapes: the unquoted form is not a mention upstream when it looks like a scoped package
+ * (`@scope/name`, which `@src/main/foo.kt` resembles) or ends in `.,!?;:)`, which upstream strips. Null for an empty path or one with
+ * control characters.
  */
 fun workspaceFileMention(relativePath: String): String? {
     val path = relativePath.trim().removePrefix("./")
     if (path.isEmpty() || path.any { it.isISOControl() }) return null
-    if (path.none { it.isWhitespace() || it == '@' || it == '"' || it == '\\' }) return "@$path"
     return "@\"" + path.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 }

@@ -12,6 +12,7 @@ import com.tajchert.trefoil.core.model.WorkspaceFilesException
 import com.tajchert.trefoil.core.model.WorkspaceFilesFailure
 import com.tajchert.trefoil.core.model.WorkspaceListing
 import com.tajchert.trefoil.downloads.InlineImageLoader
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,14 +38,26 @@ class WorkspaceFilesControllerTest {
             "src" to WorkspaceListing(listOf(WorkspaceEntry("src/a.kt", false)), truncated = true),
         )
         var failure: WorkspaceFilesFailure? = null
+        /** When set, reads wait for it; [inFlight] and [maxInFlight] count the reads waiting or running. */
+        var gate: CompletableDeferred<Unit>? = null
+        var inFlight = 0
+        var maxInFlight = 0
         var search = WorkspaceListing(listOf(WorkspaceEntry("src/a.kt", false)), truncated = false)
         override suspend fun listWorkspaceEntries(environmentId: String, cwd: String, directoryPath: String): WorkspaceListing {
             listed += directoryPath
-            failure?.let { throw WorkspaceFilesException(it, "x") }
-            return trees.getValue(directoryPath)
+            inFlight++
+            maxInFlight = maxOf(maxInFlight, inFlight)
+            try {
+                gate?.await()
+                failure?.let { throw WorkspaceFilesException(it, "x") }
+                return trees.getValue(directoryPath)
+            } finally {
+                inFlight--
+            }
         }
         override suspend fun searchWorkspaceEntries(environmentId: String, cwd: String, query: String, limit: Int): WorkspaceListing = search
         override suspend fun readWorkspaceFile(environmentId: String, cwd: String, relativePath: String): WorkspaceFileContent {
+            gate?.await()
             failure?.let { throw WorkspaceFilesException(it, "x") }
             return WorkspaceFileContent(relativePath, "line one\nline two", 17, truncated = false, readOnly = false)
         }
@@ -136,5 +149,105 @@ class WorkspaceFilesControllerTest {
         fake.state.value = fake.state.value.copy(connection = ConnectionStatus.Connected)
         c.close()
         assertFalse(c.isLive())
+    }
+
+    private fun Fake.drop() { state.value = state.value.copy(connection = ConnectionStatus.Disconnected) }
+    private fun Fake.restore() { state.value = state.value.copy(connection = ConnectionStatus.Connected) }
+
+    @Test fun aDropWhileLoadingSaysOfflineInsteadOfSpinningAndReloadsOnReconnect() {
+        val fake = Fake()
+        val gate = CompletableDeferred<Unit>().also { fake.gate = it }
+        val c = controller(fake)
+        c.start()
+        assertTrue("" in c.tree.value.loading)
+        fake.drop()
+        assertTrue(c.tree.value.loading.isEmpty())
+        assertEquals(WorkspaceFilesFailure.Offline, c.tree.value.errors[""])
+        gate.complete(Unit)
+        fake.restore()
+        assertTrue(c.tree.value.rootLoaded)
+        assertNull(c.tree.value.errors[""])
+        c.close()
+    }
+
+    @Test fun aFolderOpenedWhileOfflineIsOfflineThenOpensWhenTheConnectionReturns() {
+        val fake = Fake()
+        val c = controller(fake)
+        c.start()
+        val gate = CompletableDeferred<Unit>().also { fake.gate = it }
+        c.toggle("src")
+        fake.drop()
+        assertEquals(WorkspaceFilesFailure.Offline, c.tree.value.errors["src"])
+        assertFalse("src" in c.tree.value.expanded)
+        gate.complete(Unit)
+        fake.restore()
+        assertTrue("src" in c.tree.value.expanded)
+        assertTrue("src" in c.tree.value.directories)
+        assertNull(c.tree.value.errors["src"])
+        c.close()
+    }
+
+    @Test fun aDropWhileSearchingOrReadingSaysOfflineAndRetriesOnReconnect() {
+        val fake = Fake()
+        val c = controller(fake)
+        c.start()
+        val gate = CompletableDeferred<Unit>().also { fake.gate = it }
+        c.openFile("notes.txt")
+        assertTrue(c.preview.value is FilePreviewState.Loading)
+        fake.drop()
+        assertEquals(WorkspaceFilesFailure.Offline, (c.preview.value as FilePreviewState.Failed).failure)
+        gate.complete(Unit)
+        fake.restore()
+        assertTrue(c.preview.value is FilePreviewState.Text)
+        c.close()
+    }
+
+    @Test fun searchLeftUnansweredByADropShowsOffline() {
+        val fake = Fake()
+        val c = controller(fake)
+        c.start()
+        c.search("a")
+        // The fake answers at once, so mark the search as running the way a slow one would be, then drop.
+        fake.drop()
+        c.search("b")
+        assertFalse(c.tree.value.searching)
+        assertEquals(WorkspaceFilesFailure.Offline, c.tree.value.searchError)
+        c.close()
+    }
+
+    @Test fun refreshReadsAtMostFourFoldersAtOnceAndDropsTheCollapsed() {
+        val fake = Fake()
+        val dirs = (1..6).map { "d$it" }
+        fake.trees[""] = WorkspaceListing(dirs.map { WorkspaceEntry(it, true) } + WorkspaceEntry("gone", true), truncated = false)
+        dirs.forEach { fake.trees[it] = WorkspaceListing(emptyList(), truncated = false) }
+        fake.trees["gone"] = WorkspaceListing(emptyList(), truncated = false)
+        val c = controller(fake)
+        c.start()
+        (dirs + "gone").forEach { c.toggle(it) }
+        c.toggle("d1")
+        assertTrue("d1" in c.tree.value.directories)
+        val gate = CompletableDeferred<Unit>().also { fake.gate = it }
+        fake.maxInFlight = 0
+        // A folder that has disappeared since: the root no longer lists it.
+        fake.trees[""] = WorkspaceListing(dirs.map { WorkspaceEntry(it, true) }, truncated = false)
+        c.refresh()
+        assertEquals(FILES_MAX_CONCURRENT_LISTS, fake.maxInFlight)
+        // d1 was collapsed: its listing is dropped until it is opened again.
+        assertFalse("d1" in c.tree.value.directories)
+        gate.complete(Unit)
+        assertFalse("gone" in c.tree.value.expanded)
+        assertFalse("gone" in c.tree.value.directories)
+        assertTrue("d2" in c.tree.value.directories)
+        assertTrue(c.tree.value.loading.isEmpty())
+        c.close()
+    }
+
+    @Test fun aRefusedMachineIsNotAllowedAndStaysScopedToTheFile() {
+        val fake = Fake()
+        fake.failure = WorkspaceFilesFailure.NotAllowed
+        val c = controller(fake)
+        c.openFile("notes.txt")
+        assertEquals(WorkspaceFilesFailure.NotAllowed, (c.preview.value as FilePreviewState.Failed).failure)
+        assertEquals("This machine does not allow browsing its files.", WorkspaceFilesFailure.NotAllowed.userMessage())
     }
 }

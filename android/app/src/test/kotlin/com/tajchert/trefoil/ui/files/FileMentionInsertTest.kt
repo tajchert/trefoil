@@ -3,22 +3,29 @@ package com.tajchert.trefoil.ui.files
 import com.tajchert.trefoil.core.model.ClientState
 import com.tajchert.trefoil.core.model.Project
 import com.tajchert.trefoil.core.model.ThreadSummary
+import com.tajchert.trefoil.core.model.workspaceFileMention
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class FileMentionInsertTest {
     @Test fun mentionGoesAfterTheWordsOnceWithATrailingSpace() {
-        assertEquals("@src/a.kt ", addFileMention("", "@src/a.kt", 1000))
-        assertEquals("look at @src/a.kt ", addFileMention("look at", "@src/a.kt", 1000))
-        assertEquals("look at \n@src/a.kt ", addFileMention("look at \n", "@src/a.kt", 1000))
+        assertEquals("@\"src/a.kt\" ", addFileMention("", "@\"src/a.kt\"", 1000))
+        assertEquals("look at @\"src/a.kt\" ", addFileMention("look at", "@\"src/a.kt\"", 1000))
+        assertEquals("look at \n@\"src/a.kt\" ", addFileMention("look at \n", "@\"src/a.kt\"", 1000))
     }
 
     @Test fun aMentionAlreadyInTheDraftIsKept() {
-        val once = addFileMention("fix", "@a.kt", 1000)!!
-        assertEquals(once, addFileMention(once, "@a.kt", 1000))
+        val once = addFileMention("fix", "@\"a.kt\"", 1000)!!
+        assertEquals(once, addFileMention(once, "@\"a.kt\"", 1000))
         // A longer path that merely starts with the same characters is a different file.
-        assertEquals("$once@a.kt.bak ", addFileMention(once, "@a.kt.bak", 1000))
+        assertEquals("$once@\"a.kt.bak\" ", addFileMention(once, "@\"a.kt.bak\"", 1000))
+    }
+
+    @Test fun theBrowsersMentionIsQuotedAndSurvivesTrailingPunctuationRules() {
+        val mention = workspaceFileMention("src/main/foo.kt")!!
+        assertEquals("@\"src/main/foo.kt\"", mention)
+        assertEquals("see @\"src/main/foo.kt\" ", addFileMention("see", mention, 1000))
     }
 
     @Test fun quotedMentionsAreTokensToo() {

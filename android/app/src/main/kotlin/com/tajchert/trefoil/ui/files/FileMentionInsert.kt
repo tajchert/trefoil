@@ -10,7 +10,7 @@ import com.tajchert.trefoil.ui.splitComposerText
 internal data class FileMentionInsert(val environmentId: String, val threadId: String, val mention: String)
 
 /**
- * [text] with [mention] (`@path` or `@"quoted path"`, see `workspaceFileMention`) added after the words, once; null when the
+ * [text] with [mention] (`@"path"`, see `workspaceFileMention`) added after the words, once; null when the
  * result would not fit [maxLength]. Trefoil's draft is plain text, so the mention is an inline token the agent reads, where
  * upstream's composer also attaches a structured mention record.
  */

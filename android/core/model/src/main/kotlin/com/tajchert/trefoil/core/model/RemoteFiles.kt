@@ -15,6 +15,8 @@ data class RemoteFileReference(
     val revision: String? = null,
     /** Origin of an inherited tool item; selection guards still use the visible thread. */
     val sourceThreadId: String? = null,
+    /** [path] is a file of the thread's workspace (asset `workspace-file`, path up to 4096) rather than a `media-file` (up to 1024). */
+    val workspaceFile: Boolean = false,
 ) {
     val identity: String get() = when {
         toolOutputItemId != null -> "tool-output:${identityPart(sourceThreadId)}:${identityPart(toolOutputItemId)}:$toolOutputIndex:${identityPart(revision)}"
