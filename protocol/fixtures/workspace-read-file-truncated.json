@@ -1,0 +1,8 @@
+{
+  "relativePath": "big.log",
+  "contents": "first part of a large file",
+  "byteLength": 5242880,
+  "truncated": true,
+  "readOnly": true,
+  "futureField": { "ignored": true }
+}

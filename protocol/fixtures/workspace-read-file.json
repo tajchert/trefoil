@@ -1,0 +1,8 @@
+{
+  "relativePath": "src/Main.kt",
+  "contents": "fun main() {\n    println(\"fixture\")\n}\n",
+  "byteLength": 36,
+  "truncated": false,
+  "exists": true,
+  "readOnly": false
+}

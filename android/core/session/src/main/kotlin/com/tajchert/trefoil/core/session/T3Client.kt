@@ -3227,6 +3227,26 @@ class T3Client(
         check(epoch == generation) { "Connection changed; try again" }
         return filesystemPathIsDirectory(reply)
     }
+    // Workspace file reads (wire in T3ClientWorkspaceFiles.kt): scoped to the request, never fail the session.
+    override suspend fun listWorkspaceEntries(environmentId: String, cwd: String, directoryPath: String): WorkspaceListing =
+        workspaceListing(workspaceRequest(environmentId, WORKSPACE_LIST_TAG, workspaceListPayload(cwd, directoryPath)))
+    override suspend fun searchWorkspaceEntries(environmentId: String, cwd: String, query: String, limit: Int): WorkspaceListing =
+        workspaceListing(workspaceRequest(environmentId, WORKSPACE_SEARCH_TAG, workspaceSearchPayload(cwd, query, limit)))
+    override suspend fun readWorkspaceFile(environmentId: String, cwd: String, relativePath: String): WorkspaceFileContent =
+        workspaceFileContent(workspaceRequest(environmentId, WORKSPACE_READ_TAG, workspaceReadPayload(cwd, relativePath)), relativePath)
+    private suspend fun workspaceRequest(environmentId: String, tag: String, payload: JsonObject): JsonElement {
+        val epoch = synchronized(lifecycleLock) {
+            if (state.value.environment?.id != environmentId || socket == null || state.value.connection != ConnectionStatus.Connected) {
+                throw WorkspaceFilesException(WorkspaceFilesFailure.Offline, "Reconnect to browse files")
+            }
+            generation
+        }
+        return try { rpc(tag, payload, epoch) }
+        catch (error: CancellationException) { throw error }
+        catch (rejected: ServerRejected) { throw workspaceRejection(tag, rejected.error) }
+        catch (_: CommandNotSent) { throw WorkspaceFilesException(WorkspaceFilesFailure.Offline, "Reconnect to browse files") }
+        catch (_: Exception) { throw WorkspaceFilesException(WorkspaceFilesFailure.Unanswered, "The server did not answer; try again") }
+    }
     /* `provider.mcpSignIn.*` adapted from T3 Code mobile `McpSignInSheet` (MIT).
      * Copyright (c) 2026 T3 Tools Inc. See licenses/T3-Code-MIT.txt.
      */

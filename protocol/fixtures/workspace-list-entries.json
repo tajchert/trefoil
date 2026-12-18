@@ -1,0 +1,13 @@
+{
+  "entries": [
+    { "path": "src", "kind": "directory" },
+    { "path": "docs", "kind": "directory", "ignored": true },
+    { "path": "README.md", "kind": "file" },
+    { "path": "build.log", "kind": "file", "ignored": true },
+    { "path": "link-to-device", "kind": "symlink" },
+    { "kind": "file" },
+    { "path": "", "kind": "file" },
+    "not-an-object"
+  ],
+  "truncated": true
+}

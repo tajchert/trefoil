@@ -679,6 +679,21 @@ interface TrefoilClient {
      */
     suspend fun checkWorkspacePath(environmentId: String, path: String): Boolean { error("Checking the folder is unavailable") }
     /**
+     * Workspace files browser reads on the connected [environmentId] (`projects.listEntries`, `projects.searchEntries`,
+     * `projects.readFile`), never shell or SSH. [cwd] is the thread's worktree or project root; [directoryPath] is
+     * workspace-relative ("" is the root). Read-only and safe to repeat; a failure throws [WorkspaceFilesException] and
+     * never fails the session.
+     */
+    suspend fun listWorkspaceEntries(environmentId: String, cwd: String, directoryPath: String): WorkspaceListing {
+        throw WorkspaceFilesException(WorkspaceFilesFailure.Unavailable, "Browsing files is unavailable")
+    }
+    suspend fun searchWorkspaceEntries(environmentId: String, cwd: String, query: String, limit: Int = 200): WorkspaceListing {
+        throw WorkspaceFilesException(WorkspaceFilesFailure.Unavailable, "Browsing files is unavailable")
+    }
+    suspend fun readWorkspaceFile(environmentId: String, cwd: String, relativePath: String): WorkspaceFileContent {
+        throw WorkspaceFilesException(WorkspaceFilesFailure.Unavailable, "Browsing files is unavailable")
+    }
+    /**
      * Starts signing the agent's MCP server [target] in (`provider.mcpSignIn.start`), only on the connected [environmentId]
      * with [ClientState.canManageProviders]. Sent once, never replayed: a rejection throws [McpSignInRefused], an unknown
      * outcome throws [UncertainOutcomeException] (starting again reports a sign-in that landed). Never log the result's URL.
