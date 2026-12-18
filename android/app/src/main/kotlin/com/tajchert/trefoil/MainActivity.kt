@@ -79,12 +79,18 @@ class MainActivity : ComponentActivity() {
         // Consumed once: recreation or a later resume must not reopen the thread.
         setIntent(Intent(Intent.ACTION_MAIN))
     }
+    /** A text, link or image share from another app (validated in share/IncomingShare.kt); consumed once like the other intents. */
+    private fun handleShareIntent(intent: Intent?) {
+        if (!model.incomingShares.offerFrom(this, intent)) return
+        setIntent(Intent(Intent.ACTION_MAIN))
+    }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleUsageIntent(intent)
         handlePairLinkIntent(intent)
         handleOpenThreadIntent(intent)
+        handleShareIntent(intent)
     }
     /** The system Keyboard Shortcut Helper (Meta+/) lists the same table the app dispatches from. */
     override fun onProvideKeyboardShortcuts(data: MutableList<KeyboardShortcutGroup>, menu: Menu?, deviceId: Int) {
@@ -198,7 +204,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Only a fresh launch consumes the widget intent; recreation (rotation) must not reopen Usage.
-        if (savedInstanceState == null) { handleUsageIntent(intent); handlePairLinkIntent(intent); handleOpenThreadIntent(intent) }
+        if (savedInstanceState == null) { handleUsageIntent(intent); handlePairLinkIntent(intent); handleOpenThreadIntent(intent); handleShareIntent(intent) }
         enableEdgeToEdge()
         lifecycleScope.launch {
             // A forwarded dev server opens in the device browser; the loopback listener lives only while the forward does.
@@ -256,6 +262,7 @@ class MainActivity : ComponentActivity() {
             val issueDetail by model.issueDetail.collectAsStateWithLifecycle()
             val issueLinkPending by model.issueLinkPending.collectAsStateWithLifecycle()
             val issueStart by model.issueStart.collectAsStateWithLifecycle()
+            val incomingShare by model.incomingShares.pending.collectAsStateWithLifecycle()
             val issueLinkNotice by model.issueLinkNotice.collectAsStateWithLifecycle()
             val issuesUi = remember(issueList, issueDetail, issueLinkPending, issueStart, issueLinkNotice) {
                 IssuesUi(issueList, issueDetail, model.issuesController::open, model.issuesController::setQuery, model.issuesController::refresh,
@@ -326,6 +333,7 @@ class MainActivity : ComponentActivity() {
                 onHtmlPreviewTheme = model::setHtmlPreviewTheme,
                 usageOpenRequest = usageRequest,
                 pairLinkRequest = pairLinkRequest,
+                incomingShare = com.tajchert.trefoil.ui.IncomingShareUi(incomingShare, model.incomingShares::consume),
                 authRejected = authRejected,
                 openedThread = openedThread,
                 onOpenedThreadShown = model::consumeOpenedThread,

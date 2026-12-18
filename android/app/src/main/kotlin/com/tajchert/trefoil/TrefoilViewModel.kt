@@ -112,6 +112,8 @@ class TrefoilViewModel internal constructor(
     private val issueStartController = IssueStartController(viewModelScope, { client.state.value },
         { key -> composerDraftStore.get(key)?.text }, { key, text -> composerDraftStore.updateText(key, text) }, { composerDraftStore.awaitLoaded() })
     val issueStart = issueStartController.request
+    /** The validated Android share (text, links, images) waiting for a machine and project; memory only (see [com.tajchert.trefoil.share.IncomingShareController]). */
+    val incomingShares = com.tajchert.trefoil.share.IncomingShareController()
     fun startThreadFromIssue(environmentId: String?, summary: IssueSummary?) = issueStartController.start(environmentId, summary)
     fun replaceIssueStartDraft() = issueStartController.replace()
     fun keepIssueStartDraft() = issueStartController.keep()

@@ -213,6 +213,8 @@ fun TrefoilApp(
     onAnswerUsageAccess: (List<UsageAccessAnswer>) -> Unit = {},
     usageOpenRequest: Pair<Long, com.tajchert.trefoil.widget.UsageWidgetTab>? = null,
     pairLinkRequest: Pair<Long, String>? = null,
+    /** A text, link or image share from another app, waiting for a machine and project (see [IncomingShareHost]). */
+    incomingShare: IncomingShareUi = IncomingShareUi(),
     /** Saved machines whose sign-in the host rejected, with its reason; the current one shows a persistent Pair again banner. */
     authRejected: Map<String, String> = emptyMap(),
     onAllowLocalNetworkHttp: (String, Boolean) -> Unit = { _, _ -> },
@@ -1015,6 +1017,8 @@ fun TrefoilApp(
         LaunchedEffect(linkNotice) {
             if (linkNotice != null) showIssueLinkNotice(snackbar, linkNotice, issues.onRetryIssueLink, issues.onDismissIssueLinkNotice)
         }
+        // A share from another app: the sheet picks machine and project, fills that project's draft, then the new-thread sheet opens on it.
+        IncomingShareHost(incomingShare, state, savedEnvironments, onConnect, composerDrafts) { projectId -> creatingProject = projectId; creating = true }
         if (creating) NewThreadSheet(state, { creating = false; issues.onCancelStart() }, { newDraft, prompt ->
             seedPrompt = prompt.trim().takeIf { it.isNotEmpty() }
             onStartDraft(newDraft); creating = false; showThread = true

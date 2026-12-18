@@ -289,7 +289,7 @@ internal fun HandoffProjectPicker(choices: List<HandoffProjectChoice>, selected:
 }
 
 @Composable
-private fun HandoffChoiceRow(label: String, detail: String?, selected: Boolean, enabled: Boolean, tag: String, onClick: () -> Unit) {
+internal fun HandoffChoiceRow(label: String, detail: String?, selected: Boolean, enabled: Boolean, tag: String, onClick: () -> Unit) {
     val c = Tf.colors
     val shape = RoundedCornerShape(12.dp)
     Surface(onClick = onClick, enabled = enabled, shape = shape, color = if (selected) c.accentSoft else c.s2, contentColor = c.text,

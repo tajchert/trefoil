@@ -49,7 +49,7 @@ import com.tajchert.trefoil.ui.adaptive.focusRing
 /* ---------- Messages ---------- */
 
 @Composable
-internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMetadata: Boolean) {
+internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMetadata: Boolean, readAloud: ReadAloudUi? = rememberReadAloud()) {
     val c = Tf.colors
     val user = message.role == "user"
     val clipboard = LocalClipboardManager.current
@@ -85,6 +85,8 @@ internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMeta
                         TfIconButton(Icons.Default.ContentCopy, "Copy response", { clipboard.setText(AnnotatedString(message.text)) }, iconSize = 15.dp, tint = c.muted)
                         if (message.text.isNotBlank()) { val context = androidx.compose.ui.platform.LocalContext.current
                             TfIconButton(Icons.Default.Share, "Share response", { shareText(context, message.text) }, iconSize = 15.dp, tint = c.muted) }
+                        // On-device speech only (see readaloud/); the message text goes to the local engine and nowhere else.
+                        if (message.text.isNotBlank()) ReadAloudButton(message.id, message.text, readAloud, c.muted)
                         val onCite = LocalAssistantCiting.current.onCite
                         if (onCite != null && message.text.isNotBlank()) TfIconButton(TfIcons.Quote, stringResource(R.string.citation_cite_action), { onCite(message) }, iconSize = 15.dp, tint = c.muted)
                     }
