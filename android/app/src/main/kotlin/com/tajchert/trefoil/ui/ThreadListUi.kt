@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,10 +32,8 @@ import com.tajchert.trefoil.core.session.joinThreadGroupWrites
 import com.tajchert.trefoil.core.session.leaveThreadGroupWrites
 import com.tajchert.trefoil.core.session.renameThreadGroupWrites
 import com.tajchert.trefoil.core.session.threadGroupMembers
-import com.tajchert.trefoil.core.session.threadGroupNamed
 import java.time.Instant
 import java.util.Locale
-import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -425,6 +424,7 @@ internal fun threadListModelCurrent(model: ThreadListModel, current: ThreadListI
     model.inputs.copy(now = 0L) == current.copy(now = 0L)
 
 private val defaultExpanded = listOf("Drafts", "Needs you", "Pinned", "Working", "Recent")
+private val selectionSaver = Saver<Set<String>, ArrayList<String>>(save = { ArrayList(it) }, restore = { it.toSet() })
 
 /**
  * Unsent new-thread prompts to list for [environmentId], newest first: only drafts with text whose project is in [projects]
@@ -533,33 +533,34 @@ internal fun ThreadList(
     val railBeside = chrome.railPresent
     fun sectionOpen(section: ThreadSection) = query.isNotBlank() || filter != ThreadFilter.All || section.title in expanded
     // Multi-select: the thread ids picked on this machine. Only rows on screen stay selected, so nothing hidden is acted on.
-    var selection by rememberSaveable(state.environment?.id) { mutableStateOf(initialSelection) }
+    var selection by rememberSaveable(state.environment?.id, stateSaver = selectionSaver) { mutableStateOf(initialSelection.toSet()) }
     val selecting = selection.isNotEmpty()
-    val visible = if (selecting) sections.filter(::sectionOpen).flatMap { it.threads } else emptyList()
-    val chosen = if (selecting) visible.filter { it.id in selection } else emptyList()
-    LaunchedEffect(selecting, visible, modelCurrent) {
-        if (selecting && modelCurrent) {
-            val ids = visible.mapTo(HashSet()) { it.id }
-            selection = selection.filter { it in ids }
-        }
+    val visible = remember(selecting, sections, query.isNotBlank(), filter, expanded) {
+        if (selecting) sections.filter(::sectionOpen).flatMap { it.threads } else emptyList()
     }
-    BackHandler(selecting) { selection = emptyList() }
+    val chosen = remember(visible, selection) { visible.filter { it.id in selection } }
+    LaunchedEffect(selecting, visible, modelCurrent) {
+        if (selecting && modelCurrent) selection = selection intersect visible.mapTo(HashSet()) { it.id }
+    }
+    BackHandler(selecting) { selection = emptySet() }
     val writable = threadsWritable(state)
     val groupsWritable = writable && state.threadGroupsEnabled
-    var bulkSnoozing by rememberSaveable { mutableStateOf(false) }
-    var addingToGroup by rememberSaveable { mutableStateOf(false) }
-    var renamingGroup by rememberSaveable { mutableStateOf<String?>(null) }
-    var ungrouping by rememberSaveable { mutableStateOf<String?>(null) }
+    // A dialog belongs to the machine it was opened on and closes when the machine changes.
+    var bulkSnoozing by rememberSaveable(state.environment?.id) { mutableStateOf(false) }
+    var addingToGroup by rememberSaveable(state.environment?.id) { mutableStateOf(false) }
+    var renamingGroup by rememberSaveable(state.environment?.id) { mutableStateOf<String?>(null) }
+    var ungrouping by rememberSaveable(state.environment?.id) { mutableStateOf<String?>(null) }
+    val liveState by rememberUpdatedState(state)
     fun write(writes: List<ThreadWrite>) {
-        selection = emptyList()
+        selection = emptySet()
         if (writes.isNotEmpty()) onWrite(writes)
     }
     val bulk = bulkSelection(chosen)
     Column(Modifier.fillMaxSize().background(c.bg)) {
         if (selecting) {
             ThreadSelectionHeader(chosen.size, allSelected = chosen.size == visible.size, compactHeight = LocalCompactHeight.current,
-                onClose = { selection = emptyList() }, onToggleAll = { selection = if (chosen.size == visible.size) emptyList() else visible.map { it.id } }) {
-                SelectionMore(state, chosen, groupsWritable, onAction = { target, action, value -> selection = emptyList(); onAction(target, action, value) },
+                onClose = { selection = emptySet() }, onToggleAll = { selection = if (chosen.size == visible.size) emptySet() else visible.mapTo(HashSet()) { it.id } }) {
+                SelectionMore(state, chosen, groupsWritable, onAction = { target, action, value -> selection = emptySet(); onAction(target, action, value) },
                     onAddToGroup = { addingToGroup = true },
                     onRemoveFromGroup = { write(leaveThreadGroupWrites(state.environment?.id.orEmpty(), chosen)) })
             }
@@ -633,15 +634,19 @@ internal fun ThreadList(
         }
     }
     val environment = state.environment?.id ?: return
-    if (bulkSnoozing) SnoozeDialog("Snooze ${if (bulk.snooze.size == 1) "1 thread" else "${bulk.snooze.size} threads"}",
-        enabled = writable && state.threadActionsConfigured && bulk.snooze.isNotEmpty(), onDismiss = { bulkSnoozing = false }) { until ->
-        write(actionWrites(environment, bulk.snooze, ThreadAction.Snooze, until))
+    if (bulkSnoozing) {
+        val picked = bulk.snooze.mapTo(HashSet()) { it.id }
+        SnoozeDialog("Snooze ${if (bulk.snooze.size == 1) "1 thread" else "${bulk.snooze.size} threads"}",
+            enabled = writable && state.threadActionsConfigured && bulk.snooze.isNotEmpty(), onDismiss = { bulkSnoozing = false }) { until ->
+            // The date and time pickers call this long after the dialog closed: resolve the picked ids against the state now.
+            val now = liveState
+            if (now.environment?.id == environment) write(actionWrites(environment, now.threads.filter { it.id in picked }, ThreadAction.Snooze, until))
+        }
     }
     if (addingToGroup) {
-        val groups = listedThreadGroups(state.threads)
-        AddToGroupDialog(groups, enabled = groupsWritable && chosen.isNotEmpty(), onDismiss = { addingToGroup = false }) { name ->
+        AddToGroupDialog(listedThreadGroups(state.threads), enabled = groupsWritable && chosen.isNotEmpty(), onDismiss = { addingToGroup = false }) { group ->
             addingToGroup = false
-            write(joinThreadGroupWrites(environment, chosen, threadGroupNamed(groups, name, UUID.randomUUID().toString())))
+            write(joinThreadGroupWrites(environment, chosen, group))
         }
     }
     val renamed = renamingGroup?.let { groupId -> threadGroupMembers(state.threads, groupId).firstOrNull()?.group }

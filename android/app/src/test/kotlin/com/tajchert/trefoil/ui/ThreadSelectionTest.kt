@@ -1,7 +1,12 @@
 package com.tajchert.trefoil.ui
 
 import android.content.Context
+import android.content.DialogInterface
+import android.os.Looper
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.core.app.ApplicationProvider
@@ -14,7 +19,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 import java.time.Instant
 
 @RunWith(RobolectricTestRunner::class)
@@ -97,6 +104,35 @@ class ThreadSelectionTest {
         assertEquals(List(2) { ThreadAction.Snooze }, sent.map { it.action })
     }
 
+    /** Picks a custom snooze for every thread, runs [meanwhile] while the time picker is open, then confirms it. */
+    private fun customSnooze(meanwhile: (ClientState) -> ClientState) {
+        var current by mutableStateOf(state)
+        compose.setContent { MaterialTheme { ThreadList(current, {}, {}, onWrite = { writes += it }) } }
+        fun confirm() {
+            (ShadowDialog.getLatestDialog() as android.app.AlertDialog).getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        compose.onNodeWithText("First thread").performTouchInput { longClick() }
+        compose.onNodeWithText("Select all").performClick()
+        compose.onNodeWithText("Snooze… (2)").performClick()
+        compose.onNodeWithText("Custom date and time…").performClick()
+        compose.waitForIdle()
+        confirm() // the date
+        current = meanwhile(state)
+        compose.waitForIdle()
+        confirm() // the time
+    }
+
+    @Test fun aCustomSnoozeSkipsAThreadThatLeftWhileThePickerWasOpen() {
+        customSnooze { it.copy(threads = rows.filter { row -> row.id == "two" }) }
+        assertEquals(listOf(target("two")), writes.single().map { it.target })
+    }
+
+    @Test fun aCustomSnoozeSendsNothingAfterTheMachineChanged() {
+        customSnooze { it.copy(environment = environment.copy(id = "other")) }
+        assertTrue(writes.isEmpty())
+    }
+
     @Test fun bulkWritesAreDisabledWhileDisconnected() {
         show(state.copy(connection = ConnectionStatus.Disconnected))
         compose.onNodeWithText("First thread").performTouchInput { longClick() }
@@ -111,6 +147,27 @@ class ThreadSelectionTest {
         compose.onNodeWithText("Add to group…").performClick()
         compose.onNode(hasText("Launch") and hasAnyAncestor(isDialog())).performClick()
         assertEquals(listOf(listOf(ThreadWrite.Group(target("one"), launch, null))), writes)
+    }
+
+    @Test fun tappingTheSecondOfTwoSameNamedGroupsJoinsThatOne() {
+        val other = ThreadGroup("g2", "Launch")
+        show(state.copy(threads = rows + ThreadSummary("three", "p", "Third thread", group = other)))
+        compose.onNodeWithText("First thread").performTouchInput { longClick() }
+        compose.onNodeWithContentDescription("More selection actions").performClick()
+        compose.onNodeWithText("Add to group…").performClick()
+        compose.onAllNodes(hasText("Launch") and hasClickAction() and hasAnyAncestor(isDialog()))[1].performClick()
+        assertEquals(listOf(listOf(ThreadWrite.Group(target("one"), other, null))), writes)
+    }
+
+    @Test fun aDialogOpenedOnOneMachineClosesWhenTheMachineChanges() {
+        var current by mutableStateOf(state)
+        compose.setContent { MaterialTheme { ThreadList(current, {}, {}, onWrite = { writes += it }) } }
+        compose.onNodeWithContentDescription("Group actions for Launch").performClick()
+        compose.onNodeWithText("Ungroup").performClick()
+        compose.onNode(isDialog()).assertExists()
+        current = state.copy(environment = environment.copy(id = "other"))
+        compose.onNode(isDialog()).assertDoesNotExist()
+        assertTrue(writes.isEmpty())
     }
 
     @Test fun aGroupHeadingRenamesAndUngroupsItsMembers() {

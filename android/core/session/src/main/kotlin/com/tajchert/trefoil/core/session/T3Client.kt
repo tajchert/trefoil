@@ -1529,7 +1529,8 @@ class T3Client(
         resetScreens()
         stopPortForwards()
         undoPlan = null; pendingModelSelections = null; serverPreferences = ModelPreferences(); pendingFavorites.clear()
-        update { it.copy(connection =ConnectionStatus.Error, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = message, threadActionsConfigured = false, settlementUndo = null, activeRoute = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, issuesSupported = false, issueLinkedThreadsSupported = false, canManageProviders = false, usageAccessAnswers = null) }
+        threadGroupsEnabled = false
+        update { it.copy(connection =ConnectionStatus.Error, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = message, threadActionsConfigured = false, settlementUndo = null, activeRoute = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, issuesSupported = false, issueLinkedThreadsSupported = false, canManageProviders = false, usageAccessAnswers = null, threadGroupsSupported = false, threadGroupsEnabled = false, threads = shownShellThreads(rawShellThreads, false)) }
         pending.values.forEach { it.completeExceptionally(IllegalStateException(message)) }; pending.clear()
         streams.clear(); heartbeat?.cancel(); stopReplyWatch(); socket?.cancel(); socket = null
         pullRequestSessionLost()
@@ -3861,31 +3862,51 @@ class T3Client(
             }
         }
     }
-    private var undoPlan: Triple<SettlementUndo, Long, List<Pair<ThreadAction, String?>>>? = null
+    /** The pending undo: the connection it belongs to and each settled row's steps back. */
+    private class UndoPlan(val undo: SettlementUndo, val epoch: Long, val rows: List<Pair<ThreadTarget, List<Pair<ThreadAction, String?>>>>)
+    private var undoPlan: UndoPlan? = null
     private val threadActionMutex = Mutex()
 
     suspend fun threadAction(target: ThreadTarget, action: ThreadAction, value: String? = null): Unit = mutating {
         val requestedEpoch = synchronized(lifecycleLock) { requireThreadWrite(); generation }
         threadActionMutex.withLock {
-            performThreadAction(target, action, value, requestedEpoch)
+            val row = performThreadAction(target, action, value, requestedEpoch)
+            if (action == ThreadAction.Settle) offerUndo(requestedEpoch, listOf(target to row))
         }
     }
 
     private fun requireThreadWrite() { check(authorized && shellReady && state.value.connection == ConnectionStatus.Connected) { "Wait for a fresh connection before writing" } }
 
+    private fun writingOn(epoch: Long) = synchronized(lifecycleLock) { generation == epoch && authorized && shellReady && state.value.connection == ConnectionStatus.Connected }
+
+    /** Offers to undo the rows just [settled], unless their connection has ended. */
+    private fun offerUndo(epoch: Long, settled: List<Pair<ThreadTarget, ThreadSummary>>): Unit = synchronized(lifecycleLock) {
+        val first = settled.firstOrNull() ?: return@synchronized
+        if (epoch != generation) return@synchronized
+        val undo = SettlementUndo(UUID.randomUUID().toString(), first.first, settled.size)
+        undoPlan = UndoPlan(undo, epoch, settled.map { (target, row) -> target to settlementUndoSteps(row) })
+        update { it.copy(settlementUndo = undo) }
+    }
+
     /**
      * Bulk thread changes on the connection captured now: one command per write, none replayed, nothing sent once that
-     * connection ends. Returns the writes that did not go through. Offers no settlement undo.
+     * connection ends. Returns the writes that did not go through. One undo covers every row it settled.
      */
     suspend fun writeThreads(writes: List<ThreadWrite>): List<ThreadWriteFailure> = mutating {
         val requestedEpoch = synchronized(lifecycleLock) { requireThreadWrite(); generation }
         threadActionMutex.withLock {
-            sendThreadWrites(writes, { synchronized(lifecycleLock) { generation == requestedEpoch && authorized && shellReady && state.value.connection == ConnectionStatus.Connected } }) { write ->
+            val settled = mutableListOf<Pair<ThreadTarget, ThreadSummary>>()
+            val failures = sendThreadWrites(writes, { writingOn(requestedEpoch) }) { write ->
                 when (write) {
-                    is ThreadWrite.Action -> performThreadAction(write.target, write.action, write.value, requestedEpoch, offerUndo = false)
+                    is ThreadWrite.Action -> {
+                        val row = performThreadAction(write.target, write.action, write.value, requestedEpoch, bulk = true)
+                        if (write.action == ThreadAction.Settle) settled += write.target to row
+                    }
                     is ThreadWrite.Group -> performGroupWrite(write, requestedEpoch)
                 }
             }
+            offerUndo(requestedEpoch, settled)
+            failures
         }
     }
 
@@ -3901,7 +3922,11 @@ class T3Client(
         mutation(epoch, "thread group change") { rpc("orchestration.dispatchCommand", payload, epoch) }
     }
 
-    private suspend fun performThreadAction(target: ThreadTarget, action: ThreadAction, value: String?, expectedEpoch: Long, restoring: Boolean = false, offerUndo: Boolean = true) {
+    /**
+     * Sends one action and returns the row as it was before. It drops the pending undo, except that a [bulk] write
+     * leaves an undo of other rows standing.
+     */
+    private suspend fun performThreadAction(target: ThreadTarget, action: ThreadAction, value: String?, expectedEpoch: Long, restoring: Boolean = false, bulk: Boolean = false): ThreadSummary {
         val (epoch, row, payload) = synchronized(lifecycleLock) {
             check(generation == expectedEpoch) { "Connection changed; action cancelled" }
             requireThreadWrite()
@@ -3911,32 +3936,36 @@ class T3Client(
             if (action == ThreadAction.Snooze && !restoring) check(canSnoozeThread(row)) { "Respond to pending requests or wait for the turn to start before snoozing" }
             val actionValue = if (action == ThreadAction.Pin && !restoring && value == null) pinOrderKeyBefore(state.value.threads.filter { it.pinnedAt != null }.mapNotNull { it.pinOrderKey }.minOrNull()) else value
             val command = threadActionCommand(target, action, actionValue, UUID.randomUUID().toString())
-            undoPlan = null
-            update { it.copy(settlementUndo = null) }
+            if (!bulk || undoPlan?.rows?.any { it.first == target } == true) {
+                undoPlan = null
+                update { it.copy(settlementUndo = null) }
+            }
             Triple(generation, row, command)
         }
         mutation(epoch, "thread action") { rpc("orchestration.dispatchCommand", payload, epoch) }
-        synchronized(lifecycleLock) {
-            if (epoch == generation && action == ThreadAction.Settle && offerUndo) {
-                val undo = SettlementUndo(UUID.randomUUID().toString(), target)
-                undoPlan = Triple(undo, epoch, settlementUndoSteps(row))
-                update { it.copy(settlementUndo = undo) }
-            }
-        }
+        return row
     }
 
-    suspend fun undoSettlement(undo: SettlementUndo): Unit = mutating { threadActionMutex.withLock {
+    /**
+     * Restores what [undo] settled, row by row. A step that fails ends that row's steps only, and nothing is sent once
+     * the connection ends. Returns the rows that were not restored.
+     */
+    suspend fun undoSettlement(undo: SettlementUndo): List<ThreadWriteFailure> = mutating { threadActionMutex.withLock {
         val plan = synchronized(lifecycleLock) {
             requireThreadWrite()
             val plan = undoPlan ?: error("Undo expired")
-            check(plan.first == undo && plan.second == generation && state.value.environment?.id == undo.target.environmentId) { "Undo expired after connection changed" }
+            check(plan.undo == undo && plan.epoch == generation && state.value.environment?.id == undo.target.environmentId) { "Undo expired after connection changed" }
             undoPlan = null
             update { it.copy(settlementUndo = null) }
             plan
         }
-        for ((action, value) in plan.third) {
-            if (action == ThreadAction.Snooze && !Instant.parse(value).isAfter(Instant.now())) continue
-            performThreadAction(undo.target, action, value, plan.second, restoring = true)
+        plan.rows.mapNotNull { (target, steps) ->
+            threadWriteFailure(target, { writingOn(plan.epoch) }) {
+                for ((action, value) in steps) {
+                    if (action == ThreadAction.Snooze && !Instant.parse(value).isAfter(Instant.now())) continue
+                    performThreadAction(target, action, value, plan.epoch, restoring = true)
+                }
+            }
         }
     } }
     /**

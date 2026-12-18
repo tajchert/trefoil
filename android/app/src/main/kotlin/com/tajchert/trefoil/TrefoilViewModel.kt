@@ -1102,7 +1102,12 @@ class TrefoilViewModel internal constructor(
         _swipeActions.value = actions
     }
     fun deleteSideChat(target: ThreadTarget) = mutation("Could not delete the side chat. Check the thread list before trying again.") { client.deleteSideChat(target) }
-    fun undoSettlement(undo: SettlementUndo) = mutation("Could not undo settlement. Check the thread status.") { client.undoSettlement(undo) }
+    fun undoSettlement(undo: SettlementUndo) = mutation("Could not undo settlement. Check the thread status.") {
+        val titles = client.state.value.threads.associate { it.id to it.title }
+        val failures = client.undoSettlement(undo)
+        // One thread reads best as a notice; a bulk undo names the threads that stayed settled.
+        if (undo.count == 1) check(failures.isEmpty()) else _threadWriteReport.value = threadWriteReport(failures, titles::get)
+    }
     fun respond(id: String, decision: String, answers: Map<String,List<String>>) = mutation("Response outcome is uncertain. Check the request status before responding again.") { client.respond(id, decision, answers) }
     /** Sends once per request: a second call while the first is in flight, or after it succeeded while the request is still listed, does nothing. */
     fun answer(id: String, answers: Map<String, List<String>>, customAnswers: Map<String, String>) {

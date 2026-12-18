@@ -80,7 +80,7 @@ fun ThreadList_SwipeSettings_Dark() = SwipeSettings(dark = true)
 fun ThreadList_AddToGroup_Light() {
     PinnedTheme(darkTheme = false) {
         DialogBody {
-            AddToGroupContent(listOf(launch, ThreadGroup("cleanup", "Release polish")), enabled = true, name = "", onNameChange = {}, onPick = {})
+            AddToGroupContent(listOf(launch, ThreadGroup("cleanup", "Release polish")), enabled = true, name = "", onNameChange = {}, onPick = { _ -> })
         }
     }
 }

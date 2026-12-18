@@ -132,7 +132,7 @@ class RetainedSessionTest {
         }
     }
 
-    @Test fun bulkWritesSendOneCommandPerThreadAndReportRejectionsWithoutUndo() = runBlocking {
+    @Test fun bulkWritesSendOneCommandPerThreadAndOfferOneUndoForTheSettledOnes() = runBlocking {
         Fixture().use { f ->
             val shell = f.connect(); f.shell(shell); f.rejectThread = "open-1"
             val targets = (0..2).map { ThreadTarget("env", "open-$it") }
@@ -142,8 +142,45 @@ class RetainedSessionTest {
             assertEquals(listOf("open-0", "open-1", "open-2"), sent.map { it.string("threadId") })
             assertEquals(List(3) { "thread.settle" }, sent.map { it.string("type") })
             assertEquals(3, sent.map { it.string("commandId") }.toSet().size)
+            val undo = f.client.state.value.settlementUndo!!
+            assertEquals("The rejected row is not part of the undo", 2, undo.count)
+            assertTrue(f.commands.tryReceive().isFailure)
+        }
+    }
+
+    @Test fun bulkUndoRestoresEachRowsPinAndSnoozeAndReportsTheRowsThatStaySettled() = runBlocking {
+        Fixture().use { f ->
+            val shell = f.connect(); f.shell(shell)
+            f.chunk(shell, """{"kind":"thread.updated","thread":{"id":"open-0","projectId":"p","title":"Fixture","pinnedAt":"2026-11-09T08:00:00Z","pinOrderKey":"a0","snoozedUntil":"2099-01-01T00:00:00Z"}}""")
+            val targets = (0..2).map { ThreadTarget("env", "open-$it") }
+            f.client.writeThreads(targets.map { ThreadWrite.Action(it, ThreadAction.Settle) })
+            repeat(3) { withTimeout(5000) { f.commands.receive() } }
+            val undo = f.client.state.value.settlementUndo!!
+            assertEquals(3, undo.count)
+            f.rejectThread = "open-1"
+            assertEquals(listOf(ThreadWriteFailure(targets[1], ThreadWriteOutcome.Failed)), f.client.undoSettlement(undo))
+            val sent = List(5) { withTimeout(5000) { f.commands.receive() } }.map { it.string("threadId") to it.string("type") }
+            assertEquals(listOf("open-0" to "thread.unsettle", "open-0" to "thread.pin", "open-0" to "thread.snooze",
+                "open-1" to "thread.unsettle", "open-2" to "thread.unsettle"), sent)
             assertNull(f.client.state.value.settlementUndo)
             assertTrue(f.commands.tryReceive().isFailure)
+        }
+    }
+
+    @Test fun aBulkWriteOnOtherThreadsLeavesThePendingUndoStanding() = runBlocking {
+        Fixture().use { f ->
+            f.shell(f.connect())
+            f.client.threadAction(ThreadTarget("env", "open-0"), ThreadAction.Settle)
+            val undo = f.client.state.value.settlementUndo!!
+            f.client.writeThreads(listOf(ThreadWrite.Action(ThreadTarget("env", "open-1"), ThreadAction.Snooze, "2099-01-01T00:00:00Z")))
+            assertEquals(undo, f.client.state.value.settlementUndo)
+            // A bulk settle that goes nowhere keeps it too.
+            f.rejectThread = "open-2"
+            f.client.writeThreads(listOf(ThreadWrite.Action(ThreadTarget("env", "open-2"), ThreadAction.Settle)))
+            assertEquals(undo, f.client.state.value.settlementUndo)
+            // Changing the settled thread itself ends its undo.
+            f.client.writeThreads(listOf(ThreadWrite.Action(ThreadTarget("env", "open-0"), ThreadAction.Unsettle)))
+            assertNull(f.client.state.value.settlementUndo)
         }
     }
 

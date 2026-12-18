@@ -46,6 +46,9 @@ server rejects the command when the setting is off.
 | Ungroup | set `null` on every unarchived member |
 | Remove from group | set `null` on the chosen threads |
 
+Rename and Ungroup reach only the members Trefoil has loaded: older settled threads that are not loaded
+keep the old name or stay grouped, and both dialogs say so.
+
 A group is listed while at least one unarchived member is not settled. Upstream has no command that
 reorders groups, so Trefoil offers none. Writes are sent once per thread and never replayed; see
 `ThreadWrites.kt`.

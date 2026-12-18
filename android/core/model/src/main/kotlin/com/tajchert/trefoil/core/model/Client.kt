@@ -26,7 +26,8 @@ data class Project(val id: String, val title: String, val path: String = "",
     val isScratch: Boolean = false)
 data class ThreadTarget(val environmentId: String, val threadId: String)
 enum class ThreadAction { Settle, Unsettle, Pin, Unpin, Rename, Snooze, Wake }
-data class SettlementUndo(val token: String, val target: ThreadTarget)
+/** The pending undo of the last settle; [count] rows when it was a bulk settle, [target] being the first of them. */
+data class SettlementUndo(val token: String, val target: ThreadTarget, val count: Int = 1)
 /** [Serializable] for the encrypted on-device shell cache only (see [Project]); new fields need defaults. */
 @Serializable
 data class ThreadSummary(

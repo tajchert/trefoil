@@ -31,16 +31,19 @@ data class ThreadWriteFailure(val target: ThreadTarget, val outcome: ThreadWrite
 /** Sends [writes] in order, each exactly once; returns those that did not go through. Nothing follows a lost connection. */
 internal suspend fun sendThreadWrites(
     writes: List<ThreadWrite>, connected: () -> Boolean, send: suspend (ThreadWrite) -> Unit,
-): List<ThreadWriteFailure> = writes.mapNotNull { write ->
-    if (!connected()) return@mapNotNull ThreadWriteFailure(write.target, ThreadWriteOutcome.NotSent)
-    try {
-        send(write); null
+): List<ThreadWriteFailure> = writes.mapNotNull { write -> threadWriteFailure(write.target, connected) { send(write) } }
+
+/** Runs [send] for [target] once, unless the connection is gone; null when it went through. */
+internal suspend fun threadWriteFailure(target: ThreadTarget, connected: () -> Boolean, send: suspend () -> Unit): ThreadWriteFailure? {
+    if (!connected()) return ThreadWriteFailure(target, ThreadWriteOutcome.NotSent)
+    return try {
+        send(); null
     } catch (e: CancellationException) {
         throw e
     } catch (_: UncertainOutcomeException) {
-        ThreadWriteFailure(write.target, ThreadWriteOutcome.Unknown)
+        ThreadWriteFailure(target, ThreadWriteOutcome.Unknown)
     } catch (_: Exception) {
-        ThreadWriteFailure(write.target, ThreadWriteOutcome.Failed)
+        ThreadWriteFailure(target, ThreadWriteOutcome.Failed)
     }
 }
 

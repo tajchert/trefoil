@@ -272,7 +272,8 @@ fun TrefoilApp(
         val snackbar = remember { SnackbarHostState() }
         LaunchedEffect(state.settlementUndo) {
             state.settlementUndo?.let { undo ->
-                if (snackbar.showSnackbar("Thread settled", "Undo", duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed) onUndoSettlement(undo)
+                val settled = if (undo.count == 1) "Thread settled" else "${undo.count} threads settled"
+                if (snackbar.showSnackbar(settled, "Undo", duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed) onUndoSettlement(undo)
             }
         }
         var sshConnecting by rememberSaveable { mutableStateOf(false) }

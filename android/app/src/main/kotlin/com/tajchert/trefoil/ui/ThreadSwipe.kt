@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.tajchert.trefoil.core.model.*
 import com.tajchert.trefoil.core.session.canSnoozeThread
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.time.Instant
 import kotlin.math.abs
@@ -116,6 +117,7 @@ internal fun SwipeableRow(right: RowSwipe?, left: RowSwipe?, content: @Composabl
     val currentLeft by rememberUpdatedState(left)
     val scope = rememberCoroutineScope()
     Box(Modifier.fillMaxWidth().pointerInput(Unit) {
+        var slideBack: Job? = null
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             var start = 0f
@@ -127,11 +129,13 @@ internal fun SwipeableRow(right: RowSwipe?, left: RowSwipe?, content: @Composabl
                 offset = to.coerceIn(if (currentLeft == null) 0f else -size.width.toFloat(), if (currentRight == null) 0f else size.width.toFloat())
                 armed = abs(offset) >= threshold
             }
+            // A row still sliding back would fight the new drag.
+            slideBack?.cancel()
             move(start)
             val released = horizontalDrag(first.id) { move(offset + it.positionChange().x); it.consume() }
             if (released && armed) (if (offset > 0) currentRight else currentLeft)?.run?.invoke()
             armed = false
-            scope.launch { animate(offset, 0f) { value, _ -> offset = value } }
+            slideBack = scope.launch { animate(offset, 0f) { value, _ -> offset = value } }
         }
     }) {
         val revealed by remember { derivedStateOf { if (offset > 0f) 1 else if (offset < 0f) -1 else 0 } }
