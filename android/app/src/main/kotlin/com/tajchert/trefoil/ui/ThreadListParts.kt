@@ -281,9 +281,9 @@ internal fun threadRowMark(thread: ThreadSummary, connection: ConnectionStatus =
     "ready" -> doneMark(thread)
     else -> RowMark.None
 }
-/** The done dot means unread (T3 "Completed" pill). Without a recorded visit (older servers) every finished thread keeps it. */
+/** The done dot means unread (T3 "Completed" pill). Where the server records no visits (older ones) every finished thread keeps it. */
 private fun doneMark(thread: ThreadSummary) = when {
-    thread.lastVisitedAt != null -> if (thread.hasUnseenCompletion()) RowMark.Done else RowMark.None
+    thread.tracksVisits -> if (thread.hasUnseenCompletion()) RowMark.Done else RowMark.None
     thread.latestRunCompletedAt != null || thread.status.equals("completed", ignoreCase = true) -> RowMark.Done
     else -> RowMark.None
 }

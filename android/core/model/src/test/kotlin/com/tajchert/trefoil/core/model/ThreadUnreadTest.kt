@@ -15,6 +15,14 @@ class ThreadUnreadTest {
         assertFalse(unread.copy(status = "interrupted").hasUnseenCompletion())
         assertFalse(unread.copy(status = "cancelled").hasUnseenCompletion())
         assertFalse(unread.copy(latestRunQuiet = true).hasUnseenCompletion())
+        assertTrue("an unreadable visit is unseen", done.copy(lastVisitedAt = "soon").hasUnseenCompletion())
+        assertFalse("never visited on a current server", done.copy(lastVisitedAt = null, lastVisitedAtPresent = true).hasUnseenCompletion())
+    }
+
+    @Test fun aNullVisitStillTellsACurrentServerFromAnOlderOne() {
+        assertTrue(done.tracksVisits)
+        assertTrue(done.copy(lastVisitedAt = null, lastVisitedAtPresent = true).tracksVisits)
+        assertFalse(done.copy(lastVisitedAt = null).tracksVisits)
     }
 
     @Test fun markUnreadNeedsAFinishedRunAndAnIdleThread() {

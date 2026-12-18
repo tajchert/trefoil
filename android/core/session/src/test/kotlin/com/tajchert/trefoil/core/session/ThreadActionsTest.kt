@@ -39,6 +39,11 @@ class ThreadActionsTest {
         assertFalse(visited.hasUnseenCompletion())
         val quiet = applyThreadSummaryPatch(row, Json.parseToJsonElement("""{"latestRunQuiet":true}""").jsonObject)
         assertFalse(quiet.hasUnseenCompletion())
+        // A current server sends null until the first visit; an older one leaves the key out.
+        val older = threadSummary(Json.parseToJsonElement("""{"id":"row","projectId":"p","title":"T","status":"idle"}""").jsonObject)
+        assertFalse(older.tracksVisits)
+        assertTrue(applyThreadSummaryPatch(older, Json.parseToJsonElement("""{"lastVisitedAt":null}""").jsonObject).tracksVisits)
+        assertTrue(threadSummary(Json.parseToJsonElement("""{"id":"row","projectId":"p","title":"T","status":"idle","lastVisitedAt":null}""").jsonObject).tracksVisits)
     }
     @Test fun indefiniteSnoozeUsesT3SentinelAndLabelsInfinity() {
         val target = ThreadTarget("env", "row")

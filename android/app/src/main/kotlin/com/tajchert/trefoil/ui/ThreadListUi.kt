@@ -488,6 +488,7 @@ internal fun ThreadList(
     var query by rememberSaveable(state.environment?.id) { mutableStateOf("") }
     var searching by rememberSaveable(state.environment?.id) { mutableStateOf(false) }
     val recents = rememberRecentSearches(state.environment?.id)
+    LaunchedEffect(searching, recents) { if (searching) recents.load() }
     // Ctrl+K / Ctrl+F: the Search button's state change, then the query field takes focus (an open field is just focused, not closed).
     val searchFocus = remember { FocusRequester() }
     RegisterShortcut(ShortcutId.SearchThreads) {

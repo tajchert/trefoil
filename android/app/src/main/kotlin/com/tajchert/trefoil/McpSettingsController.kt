@@ -38,6 +38,8 @@ class McpSettingsController(
     private val _state = MutableStateFlow(McpSettingsViewState())
     val state: StateFlow<McpSettingsViewState> = _state.asStateFlow()
     private var reading: Job? = null
+    /** The write in flight per machine. Kept outside [state], so closing the screen cannot let a second one start. */
+    private val writing = mutableMapOf<String, McpSwitchKey>()
 
     init {
         scope.launch {
@@ -50,7 +52,7 @@ class McpSettingsController(
 
     fun open() {
         val environmentId = client.state.value.environment?.id ?: return
-        _state.value = McpSettingsViewState(environmentId)
+        _state.value = McpSettingsViewState(environmentId, changing = writing[environmentId])
         refresh()
     }
 
@@ -78,13 +80,15 @@ class McpSettingsController(
 
     /** One change at a time; a tap while another is in flight is dropped, not queued. */
     private fun change(key: McpSwitchKey, block: suspend (String) -> Unit) {
-        val before = _state.value
-        val environmentId = before.environmentId ?: return
-        if (before.changing != null || !_state.compareAndSet(before, before.copy(changing = key, changeError = null))) return
+        val environmentId = _state.value.environmentId ?: return
+        if (environmentId in writing) return
+        writing[environmentId] = key
+        _state.update { it.copy(changing = key, changeError = null) }
         scope.launch {
             val failure = try { track { block(environmentId) }; null }
             catch (error: CancellationException) { throw error }
             catch (error: Exception) { error.message ?: "The change failed." }
+            finally { writing -= environmentId }
             if (_state.value.environmentId != environmentId) return@launch
             _state.update { it.copy(changing = null, changeError = failure) }
             refresh()

@@ -6,16 +6,42 @@ package com.tajchert.trefoil.core.session
 import com.tajchert.trefoil.core.model.AgentMcpEntry
 import com.tajchert.trefoil.core.model.McpServerEntry
 import kotlinx.serialization.json.*
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private fun JsonElement?.asObject(): JsonObject? = this as? JsonObject
 private fun JsonElement?.asText(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
 private fun JsonElement?.asFlag(): Boolean? = (this as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
 private fun JsonElement?.asTexts(): List<String> = (this as? JsonArray)?.mapNotNull { it.asText() }.orEmpty()
 
-/** A row's command line or URL; `env`, `headers` and `oauth` are never read. */
+/**
+ * What a row shows of a transport. Command lines and URLs can carry secrets, so only known-safe parts are kept: a
+ * command's base name, plus the package a package runner starts; a URL without user info, query, fragment or long
+ * opaque path segments. `env`, `headers` and `oauth` are never read.
+ */
 internal fun mcpTransportSummary(transport: JsonObject): String = when (transport["type"].asText()) {
-    "stdio" -> (listOfNotNull(transport["command"].asText()) + transport["args"].asTexts()).joinToString(" ")
-    else -> transport["url"].asText().orEmpty()
+    "stdio" -> commandSummary(transport["command"].asText().orEmpty(), transport["args"].asTexts())
+    else -> urlSummary(transport["url"].asText().orEmpty())
+}
+
+private val PackageRunners = setOf("npx", "bunx", "pnpx", "uvx", "pipx")
+private val RunnerSwitches = setOf("-y", "--yes", "-q", "--quiet")
+private val PackageName = Regex("@?[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)?(@[A-Za-z0-9._-]+)?")
+private const val OPAQUE_SEGMENT = 24
+
+private fun commandSummary(command: String, args: List<String>): String {
+    val name = command.trim().substringBefore(' ').substringAfterLast('/').substringAfterLast('\\')
+    if (name.lowercase().removeSuffix(".cmd") !in PackageRunners) return name
+    // Only switches that take no value may precede it: any other flag's value could be a secret.
+    val switches = args.takeWhile { it in RunnerSwitches }
+    val packageName = args.getOrNull(switches.size)?.takeIf { PackageName.matches(it) } ?: return name
+    return (listOf(name) + switches + packageName).joinToString(" ")
+}
+
+private fun urlSummary(value: String): String {
+    val url = value.toHttpUrlOrNull() ?: return ""
+    val shown = url.newBuilder().username("").password("").query(null).fragment(null)
+    url.encodedPathSegments.forEachIndexed { index, segment -> if (segment.length >= OPAQUE_SEGMENT) shown.setEncodedPathSegment(index, "...") }
+    return shown.build().toString().let { if (url.encodedPath == "/") it.removeSuffix("/") else it }
 }
 
 /** The settings' own servers by name, or null when the server does not have the field (too old for this screen). */

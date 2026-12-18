@@ -10,7 +10,6 @@ import com.tajchert.trefoil.ui.SendOutcome
 import com.tajchert.trefoil.ui.SideChatResult
 import com.tajchert.trefoil.ui.SideChatState
 import com.tajchert.trefoil.ui.QueueOperationGuard
-import com.tajchert.trefoil.ui.RecentSearchStore
 import com.tajchert.trefoil.ui.StopGuard
 import com.tajchert.trefoil.ui.decodeLimitOrder
 import com.tajchert.trefoil.ui.encodeLimitOrder
@@ -52,6 +51,7 @@ import com.tajchert.trefoil.security.EnvironmentStore
 import com.tajchert.trefoil.security.EnvironmentWrites
 import com.tajchert.trefoil.security.EnvironmentVault
 import com.tajchert.trefoil.security.EncryptedShellCacheStore
+import com.tajchert.trefoil.security.RecentSearchStore
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
@@ -901,7 +901,8 @@ class TrefoilViewModel internal constructor(
                 val link = opened.baseUrl.trimEnd('/') + "/pair#token=" + java.net.URLEncoder.encode(credential, "UTF-8")
                 client.pair(link, normalized.name)
             } else saved.copy(baseUrl = opened.baseUrl)
-            val configured = environment.copy(name = normalized.name, ssh = normalized.savedProfile(opened.hostKey))
+            val configured = environment.copy(name = saved?.let { normalized.reconnectName(it.name) } ?: normalized.name,
+                ssh = normalized.savedProfile(opened.hostKey))
             connectionStage("Testing T3 session through the SSH tunnel…")
             client.connect(configured)
             coroutineContext.ensureActive()
@@ -919,6 +920,8 @@ class TrefoilViewModel internal constructor(
             // (the finally block closes the tunnel and the client), and do not let the plan try another route.
             if (_environments.value.none { it.id == configured.id }) throw MachineRemovedException()
             selectedEnvironment = _environments.value.firstOrNull { it.id == configured.id } ?: configured.forStorage()
+            // Renamed while this attempt ran: the session it just opened still carries the earlier label.
+            selectedEnvironment?.name?.takeIf { it != configured.name }?.let { client.renameEnvironment(configured.id, it) }
             tunnel = opened; adopted = true
             tunnelMonitor = viewModelScope.launch {
                 opened.active.filter { !it }.first()
@@ -1359,7 +1362,16 @@ class TrefoilViewModel internal constructor(
         val label = name.trim()
         if (label.isEmpty()) return@action
         initialized.await()
-        vaultMutex.withLock { save { saved -> saved.map { if (it.id == environment.id) it.copy(name = label) else it } } }
+        vaultMutex.withLock {
+            save { saved -> saved.map { if (it.id == environment.id) it.copy(name = label) else it } }
+            // Reconnects and the SSH login prompt are built from these copies, so they carry the new label too.
+            fun SavedEnvironment?.relabelled() = if (this?.id == environment.id) this?.copy(name = label) else this
+            selectedEnvironment = selectedEnvironment.relabelled()
+            resumeEnvironment = resumeEnvironment.relabelled()
+            autoReconnectEnvironment = autoReconnectEnvironment.relabelled()
+            reconnectWhenOnline = reconnectWhenOnline.relabelled()
+            liveEnvironment = liveEnvironment.relabelled()
+        }
         client.renameEnvironment(environment.id, label)
     }
     fun setEnvironmentPinned(environment: SavedEnvironment, pinned: Boolean) = action("Could not save the pin.") {
@@ -1371,7 +1383,7 @@ class TrefoilViewModel internal constructor(
         shellCacheRead += environment.id
         if (pendingOpen?.environmentId == environment.id) dropPendingOpen()
         composerDraftStore.clearEnvironment(environment.id)
-        RecentSearchStore(getApplication()).clear(environment.id)
+        RecentSearchStore.get(getApplication()).clear(environment.id)
         if (drafts.environmentId == environment.id || state.value.environment?.id == environment.id) clearDraft()
         if (selectedEnvironment?.id == environment.id || state.value.environment?.id == environment.id) { cancelSsh(); keepAliveLatched = true; agentAlerts.cancelAll() }
         if (resumeEnvironment?.id == environment.id) resumeEnvironment = null

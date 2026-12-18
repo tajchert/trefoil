@@ -2282,7 +2282,8 @@ class T3Client(
     private fun noteThreadVisit() {
         val current = state.value; val threadId = current.selectedThreadId
         val eligible = threadViewing && current.connection == ConnectionStatus.Connected && current.canWrite
-        when (val action = visits.evaluate(threadId, eligible, projectionRevision, System.nanoTime() / 1_000_000, ThreadVisitTracker.watermark(projection))) {
+        val unseen = current.threads.firstOrNull { it.id == threadId && !it.archived }?.takeIf { it.hasUnseenCompletion() }?.latestRunCompletedAt
+        when (val action = visits.evaluate(threadId, eligible, projectionRevision, System.nanoTime() / 1_000_000, ThreadVisitTracker.watermark(projection), unseen)) {
             ThreadVisitTracker.Action.None -> Unit
             is ThreadVisitTracker.Action.Wait -> if (visitTimer?.isActive != true) {
                 val epoch = generation
@@ -2636,6 +2637,8 @@ class T3Client(
         if (projects !== state.value.projects || threads !== rawShellThreads || olderCountsStale) {
             rawShellThreads = threads
             update { it.copy(projects = projects, threads = shownShellThreads(threads)) }
+            // The open thread's row may now show a completion its projection was throttled on.
+            noteThreadVisit()
         }
         if (olderCountsStale) rereadOlderSettledCounts()
         val rows = ShellRows(state.value.projects, rawShellThreads)
@@ -3987,6 +3990,7 @@ class T3Client(
      * leaves an undo of other rows standing.
      */
     private suspend fun performThreadAction(target: ThreadTarget, action: ThreadAction, value: String?, expectedEpoch: Long, restoring: Boolean = false, bulk: Boolean = false): ThreadSummary {
+        var restoreVisit: (() -> Unit)? = null
         val (epoch, row, payload) = synchronized(lifecycleLock) {
             check(generation == expectedEpoch) { "Connection changed; action cancelled" }
             requireThreadWrite()
@@ -3998,7 +4002,7 @@ class T3Client(
             if (action == ThreadAction.MarkUnread) {
                 check(row.canMarkUnread()) { "This thread has no finished run to mark unread" }
                 // Before sending, so the open thread's own update cannot record a visit that reads it again.
-                visits.markUnread(target.threadId, ThreadVisitTracker.watermark(projection))
+                restoreVisit = visits.markUnread(target.threadId, ThreadVisitTracker.watermark(projection))
             }
             val command = threadActionCommand(target, action, actionValue, UUID.randomUUID().toString())
             if (!bulk || undoPlan?.rows?.any { it.first == target } == true) {
@@ -4007,7 +4011,13 @@ class T3Client(
             }
             Triple(generation, row, command)
         }
-        mutation(epoch, "thread action") { rpc("orchestration.dispatchCommand", payload, epoch) }
+        mutation(epoch, "thread action") {
+            try { rpc("orchestration.dispatchCommand", payload, epoch) } catch (error: Exception) {
+                // Definitely not applied, so the thread was never made unread. An uncertain outcome ends the session, which resets visits.
+                if (error is ServerRejected || error is CommandNotSent) synchronized(lifecycleLock) { if (epoch == generation) { restoreVisit?.invoke(); noteThreadVisit() } }
+                throw error
+            }
+        }
         return row
     }
 

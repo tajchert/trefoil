@@ -6,6 +6,9 @@ import com.tajchert.trefoil.core.model.AccessTokenType
 import com.tajchert.trefoil.core.model.SavedEnvironment
 import com.tajchert.trefoil.core.model.SshHostKey
 import com.tajchert.trefoil.security.EnvironmentStore
+import com.tajchert.trefoil.core.model.reconnectName
+import com.tajchert.trefoil.core.model.savedProfile
+import com.tajchert.trefoil.core.model.sshInput
 import com.tajchert.trefoil.core.model.ConnectionPhase
 import com.tajchert.trefoil.core.model.SshConnectionInput
 import java.net.InetAddress
@@ -236,6 +239,24 @@ class VaultWritesTest {
         assertEquals("alpha-new", merged.accessToken)
         // Forgotten while the reconnect was in flight: the row is not re-created.
         assertEquals(listOf(beta), listOf(beta).withReconnected(configured))
+    }
+
+    @Test fun aRenameReachesTheCopiesReconnectsStartFrom() {
+        start()
+        val copies = listOf("selectedEnvironment", "resumeEnvironment", "autoReconnectEnvironment", "reconnectWhenOnline", "liveEnvironment")
+            .map { name -> TrefoilViewModel::class.java.getDeclaredField(name).apply { isAccessible = true } }
+        copies.forEach { it.set(model, alpha) }
+        model.renameEnvironment(alpha, "Studio")
+        awaitTrue { copies.all { (it.get(model) as SavedEnvironment?)?.name == "Studio" } }
+        assertEquals("Studio", store.read().first { it.id == "alpha" }.name)
+    }
+
+    @Test fun anSshReconnectKeepsALaterRenameUnlessTheUserTypedAName() {
+        val saved = SavedEnvironment("alpha", "Old", "", "token",
+            ssh = SshConnectionInput("Old", "mac.local", "user").savedProfile(SshHostKey("mac.local", 22, "ssh-ed25519", "SHA256:test")))
+        val input = saved.sshInput()!!
+        assertEquals("the input still carries the name it started from", "Studio", input.reconnectName("Studio"))
+        assertEquals("Typed", input.copy(name = "Typed").reconnectName("Studio"))
     }
 
     @Test fun aRenewalIsConfirmedOnlyWhenTheVaultHoldsItsToken() {

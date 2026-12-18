@@ -188,6 +188,7 @@ class ThreadPresentationTest {
         assertEquals(RowMark.None, threadRowMark(seen))
         assertEquals(RowMark.Done, threadRowMark(seen.copy(lastVisitedAt = "2026-11-07T11:49:59.999Z")))
         assertEquals("older servers record none", RowMark.Done, threadRowMark(seen.copy(lastVisitedAt = null)))
+        assertEquals("never visited is not unread", RowMark.None, threadRowMark(seen.copy(lastVisitedAt = null, lastVisitedAtPresent = true)))
     }
     @Test fun rowWaitingOnSubagentsNeverShowsDone() {
         // The parent's turn finished but a subagent still runs: T3 parks it at Waiting, never Completed.

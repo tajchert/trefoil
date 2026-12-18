@@ -77,6 +77,27 @@ class McpSettingsControllerTest {
         scope.cancel()
     }
 
+    @Test fun closingTheScreenCannotStartASecondWriteBesideTheFirst() {
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        val client = Client(live())
+        val controller = McpSettingsController(scope, client)
+        controller.open()
+        controller.setServer("files", false)
+        controller.close()
+        controller.open()
+        assertEquals(McpSwitchKey("files", agent = false), controller.state.value.changing)
+        controller.setServer("files", true)
+        assertEquals(listOf("env files false"), client.writes)
+        val reads = client.reads
+        client.write.complete(Unit)
+        assertNull(controller.state.value.changing)
+        assertEquals("the reopened screen reads what the write left", reads + 1, client.reads)
+        client.write = CompletableDeferred(Unit)
+        controller.setServer("files", true)
+        assertEquals(listOf("env files false", "env files true"), client.writes)
+        scope.cancel()
+    }
+
     @Test fun switchesNeedALiveMachineAndTheirScope() {
         assertEquals(McpSettingsAccess(live = true, canSwitchServers = true, canSwitchAgentServers = true), mcpSettingsAccess(live()))
         assertEquals(McpSettingsAccess(live = false, canSwitchServers = false, canSwitchAgentServers = false), mcpSettingsAccess(live().copy(shellLive = false)))

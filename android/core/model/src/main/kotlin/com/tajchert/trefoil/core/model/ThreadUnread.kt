@@ -12,14 +12,18 @@ private fun instantOrNull(value: String?): Instant? = value?.let { runCatching {
 
 /**
  * T3 `hasUnseenCompletion`: the latest run finished after the server's last recorded visit. A stopped run, a quiet
- * scheduled check, and a thread the server never recorded a visit for are not unread.
+ * scheduled check, and a thread the server never recorded a visit for are not unread; a visit it cannot read is.
  */
 fun ThreadSummary.hasUnseenCompletion(): Boolean {
     if (status in StoppedStatuses || latestRunQuiet) return false
     val completed = instantOrNull(latestRunCompletedAt) ?: return false
-    val visited = instantOrNull(lastVisitedAt) ?: return false
+    if (lastVisitedAt.isNullOrEmpty()) return false
+    val visited = instantOrNull(lastVisitedAt) ?: return true
     return completed.isAfter(visited)
 }
+
+/** Whether the server records visits at all: it sends `lastVisitedAt`, null until the first one. Older servers omit it. */
+val ThreadSummary.tracksVisits: Boolean get() = lastVisitedAtPresent || lastVisitedAt != null
 
 /**
  * T3 `canMarkThreadUnread`: `thread.mark-unread` rewinds the visit to just before the latest run ended, so there has to

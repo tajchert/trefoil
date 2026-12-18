@@ -71,6 +71,23 @@ class McpSettingsTest {
 
     private fun parsed(json: String) = Json.parseToJsonElement(json).jsonObject
 
+    @Test fun commandLinesAndUrlsShowOnlyWhatCannotBeASecret() {
+        fun stdio(command: String, vararg args: String) = mcpTransportSummary(buildJsonObject {
+            put("type", "stdio"); put("command", command); put("args", JsonArray(args.map(::JsonPrimitive)))
+        })
+        fun http(url: String) = mcpTransportSummary(buildJsonObject { put("type", "http"); put("url", url) })
+        assertEquals("npx -y files-mcp", stdio("npx", "-y", "files-mcp", "--api-key", "sk-secret"))
+        assertEquals("uvx @scope/server@1.2.3", stdio("/opt/homebrew/bin/uvx", "@scope/server@1.2.3"))
+        assertEquals("a flag's value may be a secret", "npx", stdio("npx", "--token", "abc123", "files-mcp"))
+        assertEquals("npx", stdio("npx", "-y", "TOKEN=abc123"))
+        assertEquals("server", stdio("/srv/bin/server", "--token=sk-secret", "sk-secret"))
+        assertEquals("run-mcp", stdio("run-mcp --password hunter2"))
+        assertEquals("https://jira.example:8443/mcp", http("https://user:pass@jira.example:8443/mcp?key=sk-secret#t=1"))
+        assertEquals("https://hooks.example/mcp/s/.../sse", http("https://hooks.example/mcp/s/NmQ1ZjM4ZTEtOTk2Yy00YzEwLWIz/sse"))
+        assertEquals("https://docs.example", http("https://docs.example"))
+        assertEquals("an address that does not parse shows nothing", "", http("sk-secret"))
+    }
+
     @Test fun rowsNeverCarrySecretsAndNamesThatAreOffStayListed() {
         val settings = parsed(SETTINGS)
         assertEquals(listOf(McpServerEntry("docs", false, "https://docs.example/mcp"), McpServerEntry("Files", true, "npx -y files-mcp")), mcpServerEntries(settings))

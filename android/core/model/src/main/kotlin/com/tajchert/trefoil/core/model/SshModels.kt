@@ -37,9 +37,14 @@ data class SshConnectionInput(
     val t3Home: String = "~/.t3",
     val executable: String = "",
     val savedEnvironmentId: String? = null,
+    /** The saved machine's [name] when this input was filled from it; see [reconnectName]. */
+    val nameAtStart: String? = null,
 ) {
     override fun toString() = "SshConnectionInput(credentials=***)"
 }
+
+/** The label to reconnect a saved machine with: the typed [SshConnectionInput.name], unless it was left as filled in, where [savedName] (perhaps renamed since) stands. */
+fun SshConnectionInput.reconnectName(savedName: String): String = if (name == nameAtStart) savedName else name
 
 @Serializable
 data class SshHostKey(val host: String, val port: Int, val keyType: String, val fingerprint: String)
@@ -59,5 +64,5 @@ fun SavedEnvironment.sshInput(): SshConnectionInput {
     val profile = requireNotNull(ssh)
     return SshConnectionInput(name, profile.host, profile.username, profile.port, profile.authMethod,
         profile.password.orEmpty(), profile.privateKey.orEmpty(), profile.passphrase.orEmpty(),
-        profile.password != null || profile.privateKey != null, profile.t3Home, profile.executable, id)
+        profile.password != null || profile.privateKey != null, profile.t3Home, profile.executable, id, nameAtStart = name)
 }

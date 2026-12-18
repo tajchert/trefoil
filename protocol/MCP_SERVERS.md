@@ -13,7 +13,10 @@ T3 Code is MIT licensed, Copyright (c) 2026 T3 Tools Inc. (`protocol/T3-LICENSE.
 
 - `mcpServers` is `name -> {enabled (default true), transport}`. A `stdio` transport has `command` and `args`; an `http`
   transport has `url`. Secrets in `env` and `headers` arrive as `value: ""` with `valueRedacted: true`.
-- A row shows only the command line or URL, never `env`, `headers` or `oauth`.
+- A row shows a reduced command line or URL, never `env`, `headers` or `oauth`, because arguments and URLs can hold
+  secrets too. A command shows its basename; package runners (`npx`, `bunx`, `pnpx`, `uvx`, `pipx`) also show their
+  `-y`/`-q` switches and the package name. A URL loses its userinfo, query and fragment, and long path segments are
+  replaced by `...`. An address that does not parse is not shown.
 - A server whose settings have no `mcpServers` field does not support this screen.
 - `tools.agentMcpServers` needs `providers:manage`. Without it only T3's own servers are listed.
 - An agent server is off when `disabledAgentMcpServers` has its name and T3 does not give agents a server of that

@@ -94,6 +94,8 @@ data class ThreadSummary(
     val group: ThreadGroup? = null,
     /** T3 shell `lastVisitedAt`: the server's last recorded visit; see [hasUnseenCompletion]. */
     val lastVisitedAt: String? = null,
+    /** The server sent `lastVisitedAt`, possibly null; see [tracksVisits]. */
+    val lastVisitedAtPresent: Boolean = false,
     /** T3 shell `latestRunQuiet`: the latest run was a scheduled check that said nothing. */
     val latestRunQuiet: Boolean = false,
     /** Derived from child shells for presentation; never supplied by a shell row, so never cached. */

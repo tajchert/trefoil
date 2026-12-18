@@ -40,12 +40,23 @@ internal class ThreadVisitTracker(private val throttleMillis: Long = VISIT_THROT
     /**
      * The user marked [threadId] unread. As T3 `threadVisits`, nothing already seen is visited again, so the open
      * thread stays unread until new activity moves its watermark or the user comes back to it ([returned]).
+     * Returns the undo for a command the server definitely did not apply; it does nothing once a visit or reset followed.
      */
-    fun markUnread(threadId: String, watermark: String?) {
-        if (threadId != this.threadId) return
+    fun markUnread(threadId: String, watermark: String?): (() -> Unit)? {
+        if (threadId != this.threadId) return null
+        val pendingBefore = openPending
+        val watermarkBefore = lastWatermark
+        val markedBefore = markedUnread
         openPending = false
         lastWatermark = watermark
         markedUnread = true
+        return {
+            if (threadId == this.threadId && markedUnread && lastWatermark == watermark) {
+                openPending = pendingBefore
+                lastWatermark = watermarkBefore
+                markedUnread = markedBefore
+            }
+        }
     }
 
     /** The thread is on screen again: after [markUnread] this is a new open. */
@@ -58,15 +69,25 @@ internal class ThreadVisitTracker(private val throttleMillis: Long = VISIT_THROT
     /**
      * [eligible] means connected, writable, fresh and the thread is on screen in the foreground;
      * [revision] changes whenever the thread's projection does, and [watermark] is its `updatedAt`.
+     * [unseenCompletion] is when the latest run finished, if the last recorded visit is older: as T3 `threadVisits`,
+     * a completion no sent visit covers yet goes at once, so the open thread does not read as unread meanwhile.
      */
-    fun evaluate(threadId: String?, eligible: Boolean, revision: Long, nowMillis: Long, watermark: String? = null): Action {
+    fun evaluate(threadId: String?, eligible: Boolean, revision: Long, nowMillis: Long, watermark: String? = null, unseenCompletion: String? = null): Action {
         if (threadId == null || threadId != this.threadId || !eligible) return Action.None
         if (openPending) return send(true, revision, nowMillis, watermark)
         if (revision == lastRevision) return Action.None
         // A change that moved no watermark (another device's visit or mark-unread) has nothing new to record.
         if (watermark != null && watermark == lastWatermark) { lastRevision = revision; return Action.None }
         val elapsed = nowMillis - lastSentAt
-        return if (elapsed >= throttleMillis) send(false, revision, nowMillis, watermark) else Action.Wait(throttleMillis - elapsed)
+        return if (elapsed >= throttleMillis || uncovered(unseenCompletion)) send(false, revision, nowMillis, watermark)
+        else Action.Wait(throttleMillis - elapsed)
+    }
+
+    /** Whether [completedAt] is later than everything the last sent visit covered. */
+    private fun uncovered(completedAt: String?): Boolean {
+        val completed = completedAt?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return false
+        val sent = lastWatermark?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return true
+        return completed.isAfter(sent)
     }
 
     private fun send(opened: Boolean, revision: Long, nowMillis: Long, watermark: String?): Action {
