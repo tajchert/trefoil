@@ -1,5 +1,18 @@
 # Android releases
 
+Release `0.37.0` (`versionCode = 60`) catches up with T3 Code `53262fd9d93` and its mobile performance work. The
+socket now sends the bearer token on the upgrade for non-DPoP machines, sends idle pings and resumes faster after the
+app was in the background. Live events are coalesced per frame and screens read narrow state, so fewer parts redraw;
+thread windows opt into compact ids, deduplicated bodies and a bounded ETag cache (about 48% fewer bytes), and the
+config arrives as a stream with an HTTP shell snapshot fallback. Up to 20 opened threads are cached on the device,
+encrypted, within 8 MiB, and reopen read-only from disk until the live thread arrives; threads deleted on the server
+are dropped. New: share and read aloud, a Files browser, a pull request list with paste-a-URL, merge queue and
+artifacts, multi-select bulk settle and snooze with undo, swipe actions (off by default), group editing, Mark unread,
+recent searches, machine rename and pin, and an MCP servers screen. Long-press on a thread now selects it. Tunnel
+slots of pages that closed their side are released after 10 s of silence. The baseline profile is regenerated.
+Transcript scroll and streaming frames were only measured on an emulator (about 23 ms CPU per frame); check them on a
+phone, and check the cached cold open and the PR list against a live T3 server.
+
 Release `0.36.1` (`versionCode = 59`) handles a rejected sign-in. When the T3 host says a saved machine's session
 expired or was revoked (`{authenticated:false}` or a 401 with `credentialFailureReason`), Trefoil shows a persistent
 banner with the reason and a Pair again action instead of a flashing "Check the network" error, and stops reconnecting
