@@ -91,14 +91,14 @@ internal fun ServerUpdateSection(environment: SavedEnvironment, live: Boolean, u
     val target = (update as? ServerUpdateState.Checked)?.check?.targetVersion
     val command = if (target != null && !maintenance.canSelfUpdate && maintenance.updatesManagedBy == null && maintenance.selfUpdate != ServerSelfUpdateKind.DesktopManaged)
         remember(target, maintenance.installation) { manualServerUpdateCommand(target, maintenance.installation) } else null
-    ServerUpdateCard(environment.name, maintenance, update, ui.view.reconnectToFinish, live, command, ui.actions, modifier)
+    ServerUpdateCard(environment.name, maintenance, update, ui.view.reconnectToFinish, live, command, ui.actions, modifier, otherMachine = ui.view.otherMachine)
 }
 
 /** The "T3 Code" card: version, check, and (when the server may update itself) the confirmed update. */
 @Composable
 internal fun ServerUpdateCard(
     machine: String, maintenance: ServerMaintenance, update: ServerUpdateState, reconnectToFinish: Boolean, live: Boolean,
-    manualCommand: String?, actions: ServerUpdateActions, modifier: Modifier = Modifier,
+    manualCommand: String?, actions: ServerUpdateActions, modifier: Modifier = Modifier, otherMachine: Boolean = false,
 ) {
     val c = Tf.colors
     val shape = RoundedCornerShape(16.dp)
@@ -124,10 +124,15 @@ internal fun ServerUpdateCard(
             }
             is ServerUpdateState.Running -> {
                 StatusLine(serverUpdateStageText(update.stage), c.muted, progress = true)
-                if (update.stage == ServerUpdateStage.Resuming && reconnectToFinish) {
-                    StatusLine("Reconnect to finish the update.", c.amber)
-                    OutlinedButton(onClick = actions.onReconnect, border = BorderStroke(1.dp, c.line), colors = ButtonDefaults.outlinedButtonColors(contentColor = c.text),
-                        modifier = Modifier.handPointer()) { Text("Reconnect") }
+                if (update.stage == ServerUpdateStage.Resuming) {
+                    if (otherMachine) StatusLine("Another machine is selected. Switch back to $machine to finish the update.", c.amber)
+                    else if (reconnectToFinish) StatusLine("Reconnect to finish the update.", c.amber)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (reconnectToFinish && !otherMachine) OutlinedButton(onClick = actions.onReconnect, border = BorderStroke(1.dp, c.line),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = c.text), modifier = Modifier.handPointer()) { Text("Reconnect") }
+                        // Stops watching only; the server keeps going and nothing is sent.
+                        TextButton(onClick = actions.onDismiss, modifier = Modifier.handPointer()) { Text("Stop waiting") }
+                    }
                 }
             }
             is ServerUpdateState.Failed -> StatusLine(update.message, c.red)
@@ -211,3 +216,6 @@ internal fun ServerUpdateDialog(environment: SavedEnvironment, live: Boolean, ui
 internal fun ServerUpdateMenuItem(open: () -> Unit) {
     DropdownMenuItem(text = { Text("T3 Code version…") }, leadingIcon = { Icon(TfIcons.Refresh, null, Modifier.size(20.dp)) }, onClick = open)
 }
+
+/** The card or menu entry shows for [environmentId]: its capabilities are read, or kept through a running update's restart. */
+internal fun ServerUpdateUi.appliesTo(environmentId: String): Boolean = maintenance?.environmentId == environmentId

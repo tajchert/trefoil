@@ -155,7 +155,7 @@ class ServerUpdateControllerTest {
         r.client.ready = { ServerLifecycleReady("t", "0.37.0", null) }
         advanceTimeBy(2_000); runCurrent()
         assertTrue(r.controller.state.value.update is ServerUpdateState.Running)
-        r.client.ready = { ServerLifecycleReady("t", "0.38.0", null) }
+        r.client.ready = { ServerLifecycleReady("t2", "0.38.0", null) }
         advanceTimeBy(2_000); runCurrent()
         assertEquals(ServerUpdateState.Succeeded("env", "0.38.0"), r.controller.state.value.update)
         r.scope.cancel()
@@ -175,12 +175,79 @@ class ServerUpdateControllerTest {
         r.scope.cancel(); s.scope.cancel()
     }
 
-    @Test fun anOutcomeOfAnotherUpdateIsIgnored() = runTest {
+    @Test fun aNewReadyWithoutThisUpdatesCommitFailsAndTheOldServersReplayIsIgnored() = runTest {
         val r = rig(selfUpdating)
+        r.client.ready = { ServerLifecycleReady("old", "0.37.0", null) }
         r.controller.check(); runCurrent(); r.controller.update(); runCurrent()
-        r.client.ready = { committed(id = "someone-else") }
         advanceTimeBy(3_000); runCurrent()
         assertTrue(r.controller.state.value.update is ServerUpdateState.Running)
+        r.client.ready = { committed(id = "someone-else") }
+        advanceTimeBy(1_500); runCurrent()
+        assertEquals(SERVER_UPDATE_LAUNCHER_MESSAGE, (r.controller.state.value.update as ServerUpdateState.Failed).message)
+        r.scope.cancel()
+    }
+
+    @Test fun aCommitMustNameTheTargetAndTheServerMustBeOnIt() = runTest {
+        for (ready in listOf(
+            ServerLifecycleReady("new", "0.37.0", ServerUpdateOutcome("upd-1", "0.37.0", "0.38.0", "committed", null)),
+            ServerLifecycleReady("new", "0.38.0", ServerUpdateOutcome("upd-1", "0.37.0", "0.39.0", "committed", null)),
+        )) {
+            val r = rig(selfUpdating)
+            r.client.ready = { ServerLifecycleReady("old", "0.37.0", null) }
+            r.controller.check(); runCurrent(); r.controller.update(); runCurrent()
+            r.client.ready = { ready }
+            advanceTimeBy(1_500); runCurrent()
+            assertTrue("$ready", r.controller.state.value.update is ServerUpdateState.Failed)
+            r.scope.cancel()
+        }
+    }
+
+    @Test fun withoutAnIdANewReadyOnTheOldVersionFailsEarly() = runTest {
+        val r = rig(selfUpdating)
+        r.client.install = { ServerUpdateAccepted("0.38.0", "respawn", null) }
+        r.client.ready = { ServerLifecycleReady("old", "0.37.0", null) }
+        r.controller.check(); runCurrent(); r.controller.update(); runCurrent()
+        r.client.ready = { ServerLifecycleReady("new", "0.37.0", null) }
+        advanceTimeBy(1_500); runCurrent()
+        assertTrue(r.controller.state.value.update is ServerUpdateState.Failed)
+        r.scope.cancel()
+    }
+
+    @Test fun capabilitiesAreKeptThroughTheRestartAndDroppedAfterwards() = runTest {
+        val r = rig(selfUpdating)
+        r.controller.check(); runCurrent(); r.controller.update(); runCurrent()
+        r.client.state.value = live().copy(connection = ConnectionStatus.Reconnecting, shellLive = false)
+        r.client.serverMaintenance.value = null
+        advanceTimeBy(2_000); runCurrent()
+        assertEquals(selfUpdating, r.controller.maintenance.value)
+        assertTrue(r.controller.state.value.update is ServerUpdateState.Running)
+        r.controller.dismiss(); runCurrent()
+        assertNull(r.controller.maintenance.value)
+        r.scope.cancel()
+    }
+
+    @Test fun stopWaitingSendsNothingAndAllowsACheck() = runTest {
+        val r = rig(selfUpdating)
+        r.controller.check(); runCurrent(); r.controller.update(); runCurrent()
+        assertEquals(ServerUpdateStage.Resuming, (r.controller.state.value.update as ServerUpdateState.Running).stage)
+        r.controller.dismiss(); runCurrent()
+        assertEquals(ServerUpdateState.Idle, r.controller.state.value.update)
+        val nudged = r.nudges.size
+        advanceTimeBy(5_000); runCurrent()
+        assertEquals(nudged, r.nudges.size)
+        r.controller.check(); runCurrent()
+        assertTrue(r.controller.state.value.update is ServerUpdateState.Checked)
+        assertEquals(1, r.client.installs.size)
+        r.scope.cancel()
+    }
+
+    @Test fun anotherSelectedMachineIsShownNotRetried() = runTest {
+        val r = rig(selfUpdating, nudge = { ReconnectNudge.OtherMachine })
+        r.controller.check(); runCurrent(); r.controller.update(); runCurrent()
+        r.client.state.value = live().copy(connection = ConnectionStatus.Disconnected, shellLive = false)
+        advanceTimeBy(2_000); runCurrent()
+        assertTrue(r.controller.state.value.otherMachine)
+        assertFalse(r.controller.state.value.reconnectToFinish)
         r.scope.cancel()
     }
 

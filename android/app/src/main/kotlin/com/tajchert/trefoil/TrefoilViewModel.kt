@@ -1046,8 +1046,11 @@ class TrefoilViewModel internal constructor(
     /** One reconnect attempt for the machine a server update restarts; never while the user has an SSH login or rejected sign-in to deal with. */
     private fun nudgeReconnectForUpdate(environmentId: String): ReconnectNudge {
         val environment = selectedEnvironment ?: state.value.environment?.forStorage()
-        if (environment?.id != environmentId) return ReconnectNudge.InFlight
+        if (environment?.id != environmentId) return ReconnectNudge.OtherMachine
         if (_sshLogin.value != null || _sshHostKey.value != null || signInRejected(environmentId)) return ReconnectNudge.NeedsUser
+        // Only SSH is left and its login is not saved: connecting would prompt, so the user decides.
+        val input = environment.ssh?.let { environment.sshInput() }
+        if (input != null && !input.hasSavedLogin() && environment.candidateRoutes().all { it.kind == RouteKind.Ssh }) return ReconnectNudge.NeedsUser
         if (_working.value || autoReconnectJob?.isActive == true) return ReconnectNudge.InFlight
         reconnect()
         return ReconnectNudge.Started

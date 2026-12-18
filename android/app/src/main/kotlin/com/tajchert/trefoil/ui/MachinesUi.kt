@@ -507,7 +507,8 @@ private fun MachineInspector(
                 }
             }
             // Only the connected machine, with its capabilities read: never beside onboarding, never for a saved but offline one.
-            if (live) LocalServerUpdate.current?.let { ServerUpdateSection(environment, state.shellLive, it, Modifier.fillMaxWidth().testTag("server-update-card")) }
+            // It stays through an update's restart (capabilities are kept then); only its buttons wait for a live shell.
+            if (current) LocalServerUpdate.current?.takeIf { it.appliesTo(environment.id) }?.let { ServerUpdateSection(environment, live && state.shellLive, it, Modifier.fillMaxWidth().testTag("server-update-card")) }
             val card = RoundedCornerShape(16.dp)
             RoutesSection(environment, activeRoute, onAllowLocalHttp, Modifier.fillMaxWidth().clip(card).background(c.s1).border(1.dp, c.line, card).padding(horizontal = 20.dp, vertical = 18.dp), enabled = !state.busy)
         }
@@ -570,7 +571,7 @@ private fun MachineCard(
     var menu by remember { mutableStateOf(false) }
     var showRoutes by rememberSaveable(environment.id) { mutableStateOf(routesExpanded) }
     var showServerUpdate by rememberSaveable(environment.id) { mutableStateOf(false) }
-    val serverUpdate = LocalServerUpdate.current?.takeIf { current && state.connection == ConnectionStatus.Connected && it.maintenance?.environmentId == environment.id }
+    val serverUpdate = LocalServerUpdate.current?.takeIf { current && it.appliesTo(environment.id) }
     val icon = if (environment.ssh != null) TfIcons.Server else TfIcons.Desktop
     val live = current && state.connection == ConnectionStatus.Connected
     val shape = RoundedCornerShape(20.dp)
@@ -632,7 +633,7 @@ private fun MachineCard(
     }
     if (showRoutes) RoutesSection(environment, activeRoute, onAllowLocalHttp, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp), enabled = !state.busy)
     }
-    if (showServerUpdate && serverUpdate != null) ServerUpdateDialog(environment, state.shellLive, serverUpdate) { showServerUpdate = false }
+    if (showServerUpdate && serverUpdate != null) ServerUpdateDialog(environment, live && state.shellLive, serverUpdate) { showServerUpdate = false }
 }
 
 /** Items of the machine card overflow menu; split out so previews can render them without a popup window. */

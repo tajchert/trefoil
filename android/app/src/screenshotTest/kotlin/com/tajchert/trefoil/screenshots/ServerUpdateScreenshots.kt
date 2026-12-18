@@ -36,10 +36,10 @@ private const val COMMAND = "npm install --global --prefix '/usr/local' t3@0.38.
 @Composable
 private fun Card(
     update: ServerUpdateState, dark: Boolean = false, maintenance: ServerMaintenance = selfUpdating, reconnectToFinish: Boolean = false,
-    live: Boolean = true, command: String? = null,
+    live: Boolean = true, command: String? = null, otherMachine: Boolean = false,
 ) = PinnedTheme(darkTheme = dark) {
     Box(Modifier.fillMaxSize().background(Tf.colors.sheet).padding(20.dp)) {
-        ServerUpdateCard("Studio", maintenance, update, reconnectToFinish, live, command, noActions)
+        ServerUpdateCard("Studio", maintenance, update, reconnectToFinish, live, command, noActions, otherMachine = otherMachine)
     }
 }
 
@@ -61,6 +61,15 @@ private fun Card(
 @PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 300)
 @Composable fun ServerUpdate_ReconnectToFinish_Light() =
     Card(ServerUpdateState.Running(ENV, ServerUpdateStage.Resuming, "0.37.0", "0.38.0", "upd-1"), reconnectToFinish = true)
+
+/** The restart took the connection: the card stays, with its buttons off but "Stop waiting" available. */
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 300)
+@Composable fun ServerUpdate_ResumingDisconnected_Light() =
+    Card(ServerUpdateState.Running(ENV, ServerUpdateStage.Resuming, "0.37.0", "0.38.0", "upd-1"), live = false)
+
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 340)
+@Composable fun ServerUpdate_OtherMachine_Light() =
+    Card(ServerUpdateState.Running(ENV, ServerUpdateStage.Resuming, "0.37.0", "0.38.0", "upd-1"), live = false, otherMachine = true)
 
 @PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 300)
 @Composable fun ServerUpdate_Failed_Light() =

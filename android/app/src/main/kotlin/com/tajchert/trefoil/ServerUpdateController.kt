@@ -16,7 +16,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -31,13 +34,16 @@ enum class ReconnectNudge {
     InFlight,
     /** The user has to act first (SSH login prompt, rejected sign-in): never reconnect on their behalf. */
     NeedsUser,
+    /** Another machine is selected: the update's machine is not brought back until the user switches to it. */
+    OtherMachine,
 }
 
 /** The update card's state: [update] for the machine it names, and whether the user must reconnect to finish. */
-data class ServerUpdateViewState(val update: ServerUpdateState = ServerUpdateState.Idle, val reconnectToFinish: Boolean = false)
+data class ServerUpdateViewState(val update: ServerUpdateState = ServerUpdateState.Idle, val reconnectToFinish: Boolean = false, val otherMachine: Boolean = false)
 
 internal const val SERVER_UPDATE_RESUME_LIMIT_MS = 32 * 60 * 1000L
 internal const val SERVER_UPDATE_NUDGE_INTERVAL_MS = 1_000L
+private const val BASELINE_TIMEOUT_MS = 3_000L
 internal const val SERVER_UPDATE_LAUNCHER_MESSAGE = "The service launcher resumed without committing the requested server version."
 
 /**
@@ -57,8 +63,18 @@ class ServerUpdateController(
 ) {
     private val _state = MutableStateFlow(ServerUpdateViewState())
     val state: StateFlow<ServerUpdateViewState> = _state.asStateFlow()
-    /** Self-update capabilities of the connected server; null when not connected. */
-    val maintenance: StateFlow<ServerMaintenance?> get() = client.serverMaintenance
+    private var lastMaintenance: ServerMaintenance? = null
+    /**
+     * Self-update capabilities of the connected server (null when not connected), kept from the last read while an update of
+     * that machine is running or has just ended, so the card stays through the restart.
+     */
+    val maintenance: StateFlow<ServerMaintenance?> = combine(client.serverMaintenance, _state) { live, view ->
+        if (live != null) { lastMaintenance = live; live }
+        else lastMaintenance?.takeIf { kept ->
+            val update = view.update
+            (update is ServerUpdateState.Running || update is ServerUpdateState.Failed || update is ServerUpdateState.Succeeded) && update.environmentIdOrNull() == kept.environmentId
+        }
+    }.stateIn(scope, SharingStarted.Eagerly, client.serverMaintenance.value)
     private var checking: Job? = null
     private var resuming: Job? = null
     /** The machine whose install request is in flight or being resumed; a second one never starts beside it. */
@@ -101,6 +117,8 @@ class ServerUpdateController(
         updating = environmentId
         _state.value = ServerUpdateViewState(ServerUpdateState.Running(environmentId, ServerUpdateStage.Downloading, from, target))
         resuming = scope.launch {
+            // What the server last announced, to tell its restart from a replay of that. A failed read only makes the first replay the baseline.
+            val baseline = try { client.serverLifecycleReady(environmentId, BASELINE_TIMEOUT_MS).at } catch (error: CancellationException) { throw error } catch (_: Exception) { null }
             val accepted = try {
                 var result: com.tajchert.trefoil.core.model.ServerUpdateAccepted? = null
                 track {
@@ -116,13 +134,20 @@ class ServerUpdateController(
                 return@launch
             }
             _state.value = ServerUpdateViewState(ServerUpdateState.Running(environmentId, ServerUpdateStage.Resuming, from, target, accepted.updateId))
-            resume(environmentId, from, target, accepted.updateId)
+            resume(environmentId, from, target, accepted.updateId, baseline)
         }
     }
 
-    /** Clears a finished result (success, failure, an old check). A running update stays. */
+    /**
+     * Clears a finished result (success, failure, an old check), or stops waiting for a restart: it only stops observing,
+     * sends nothing, and a check is possible afterwards. An update that is still being sent stays.
+     */
     fun dismiss() {
-        if (_state.value.update is ServerUpdateState.Running) return
+        val running = _state.value.update as? ServerUpdateState.Running
+        if (running != null) {
+            if (running.stage != ServerUpdateStage.Resuming) return
+            resuming?.cancel(); updating = null
+        }
         reset()
     }
 
@@ -138,14 +163,16 @@ class ServerUpdateController(
         _state.value = ServerUpdateViewState(ServerUpdateState.Failed(environmentId, from, target, message))
     }
 
-    private suspend fun resume(environmentId: String, from: String, target: String, updateId: String?) {
+    private suspend fun resume(environmentId: String, from: String, target: String, updateId: String?, firstBaseline: String?) {
+        var baseline = firstBaseline
         val started = now()
         while (now() - started < resumeLimitMillis) {
             val current = client.state.value
             val connectedHere = current.connection == ConnectionStatus.Connected && current.environment?.id == environmentId
             if (connectedHere && current.shellLive) {
                 val ready = try { client.serverLifecycleReady(environmentId) } catch (error: CancellationException) { throw error } catch (_: Exception) { null }
-                if (ready != null) when (val verdict = verdict(ready, target, updateId)) {
+                if (ready != null && baseline == null && (ready.outcome == null || ready.outcome?.id != updateId) && ready.serverVersion != target) baseline = ready.at // the old server's replay
+                else if (ready != null) when (val verdict = verdict(ready, target, updateId, baseline)) {
                     is Verdict.Done -> { updating = null; _state.value = ServerUpdateViewState(ServerUpdateState.Succeeded(environmentId, target)); return }
                     is Verdict.Failed -> { fail(environmentId, from, target, verdict.message); return }
                     Verdict.Waiting -> Unit
@@ -155,10 +182,12 @@ class ServerUpdateController(
                 return
             } else if (!connectedHere) {
                 // Not connected, or still connecting: bring it back unless the user has to act first.
-                val needsUser = nudgeReconnect(environmentId) == ReconnectNudge.NeedsUser
-                _state.update { if (it.reconnectToFinish != needsUser) it.copy(reconnectToFinish = needsUser) else it }
+                val nudge = nudgeReconnect(environmentId)
+                val needsUser = nudge == ReconnectNudge.NeedsUser
+                val other = nudge == ReconnectNudge.OtherMachine
+                _state.update { if (it.reconnectToFinish != needsUser || it.otherMachine != other) it.copy(reconnectToFinish = needsUser, otherMachine = other) else it }
             }
-            if (connectedHere) _state.update { if (it.reconnectToFinish) it.copy(reconnectToFinish = false) else it }
+            if (connectedHere) _state.update { if (it.reconnectToFinish || it.otherMachine) it.copy(reconnectToFinish = false, otherMachine = false) else it }
             delay(nudgeIntervalMillis)
         }
         fail(environmentId, from, target, "T3 Code did not come back within 32 minutes. Reconnect to the machine and check its version.")
@@ -170,13 +199,19 @@ class ServerUpdateController(
         data class Failed(val message: String) : Verdict
     }
 
-    /** Upstream `runServerUpdate`: with an update id, only that update's outcome counts; without, the reported version does. */
-    private fun verdict(ready: ServerLifecycleReady, target: String, updateId: String?): Verdict {
+    /**
+     * Upstream `matchesServerUpdateResumeEvent` / `validateServerUpdateReadyEvent`. A ready with the baseline's `at` is the
+     * old server's replay. With an update id only its outcome counts: committed for the target version (and the server on it)
+     * is done, a non-committed one fails with its reason, a new ready without it fails. Without an id a new ready decides by version.
+     */
+    private fun verdict(ready: ServerLifecycleReady, target: String, updateId: String?, baseline: String?): Verdict {
+        if (ready.at == baseline) return Verdict.Waiting
         if (updateId != null) {
-            val outcome = ready.outcome?.takeIf { it.id == updateId } ?: return Verdict.Waiting
-            return if (outcome.status == "committed") Verdict.Done else Verdict.Failed(outcome.reason ?: SERVER_UPDATE_LAUNCHER_MESSAGE)
+            val outcome = ready.outcome?.takeIf { it.id == updateId } ?: return Verdict.Failed(SERVER_UPDATE_LAUNCHER_MESSAGE)
+            if (outcome.status != "committed") return Verdict.Failed(outcome.reason ?: SERVER_UPDATE_LAUNCHER_MESSAGE)
+            return if (outcome.targetVersion == target && ready.serverVersion == target) Verdict.Done else Verdict.Failed(SERVER_UPDATE_LAUNCHER_MESSAGE)
         }
-        return if (ready.serverVersion == target) Verdict.Done else Verdict.Waiting
+        return if (ready.serverVersion == target) Verdict.Done else Verdict.Failed(SERVER_UPDATE_LAUNCHER_MESSAGE)
     }
 
     /** The machine a check or update may run against: current, connected and with a live shell (not stale). */
