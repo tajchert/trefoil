@@ -1042,6 +1042,8 @@ class TrefoilViewModel internal constructor(
     val mcpSettings = McpSettingsController(viewModelScope, client, track = { block -> mutationsInFlight.tracked { block() } })
     /** "Update T3 Code" on the connected machine; the install is a counted mutation, sent once, and the machine is nudged back while it restarts. */
     val serverUpdate = ServerUpdateController(viewModelScope, client, track = { block -> mutationsInFlight.tracked { block() } }, nudgeReconnect = ::nudgeReconnectForUpdate)
+    /** "Update" for the agents (Codex, Claude, ...) on the connected machine; each request is a counted mutation, sent once. */
+    val providerUpdate = ProviderUpdateController(viewModelScope, client, track = { block -> mutationsInFlight.tracked { block() } })
 
     /** One reconnect attempt for the machine a server update restarts; never while the user has an SSH login or rejected sign-in to deal with. */
     private fun nudgeReconnectForUpdate(environmentId: String): ReconnectNudge {

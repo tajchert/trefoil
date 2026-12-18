@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import com.tajchert.trefoil.AgentUpdateRow
 import com.tajchert.trefoil.ServerUpdateViewState
 import com.tajchert.trefoil.core.model.SavedEnvironment
 import com.tajchert.trefoil.core.model.ServerMaintenance
@@ -194,27 +195,30 @@ internal fun ServerUpdateConfirmDialog(machine: String, version: String, onConfi
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }
 
-/** The card as a sheet (a dialog on wide windows), for the phone's machine menu. */
+/** The cards as a sheet (a dialog on wide windows), for the phone's machine menu: the T3 Code card ([ui]) and the agents card ([agents]). */
 @Composable
-internal fun ServerUpdateDialog(environment: SavedEnvironment, live: Boolean, ui: ServerUpdateUi, onClose: () -> Unit) {
+internal fun ServerUpdateDialog(
+    environment: SavedEnvironment, live: Boolean, ui: ServerUpdateUi?, agents: ProviderUpdateUi?, agentRows: List<AgentUpdateRow>, canManageAgents: Boolean, onClose: () -> Unit,
+) {
     TfAdaptiveSheet(onClose, dialogMaxWidth = 520.dp) {
         Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, bottom = 20.dp)) {
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("T3 Code on ${environment.name}", style = MaterialTheme.typography.titleLarge, color = Tf.colors.text,
+                Text(if (agents != null) "Updates on ${environment.name}" else "T3 Code on ${environment.name}", style = MaterialTheme.typography.titleLarge, color = Tf.colors.text,
                     modifier = Modifier.weight(1f).semantics { heading() })
                 TfIconButton(TfIcons.Close, "Close", onClose, Modifier.size(48.dp), tint = Tf.colors.text)
             }
-            Column(Modifier.padding(end = 8.dp).verticalScroll(rememberScrollState())) {
-                ServerUpdateSection(environment, live, ui)
+            Column(Modifier.padding(end = 8.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (ui != null) ServerUpdateSection(environment, live, ui)
+                if (agents != null) AgentUpdatesSection(environment.name, agentRows, live, canManageAgents, agents)
             }
         }
     }
 }
 
-/** The machine menu's entry; only for a current, connected machine whose capabilities are read. */
+/** The machine menu's entry; only for a current, connected machine whose capabilities are read or that has agents to update. */
 @Composable
-internal fun ServerUpdateMenuItem(open: () -> Unit) {
-    DropdownMenuItem(text = { Text("T3 Code version…") }, leadingIcon = { Icon(TfIcons.Refresh, null, Modifier.size(20.dp)) }, onClick = open)
+internal fun ServerUpdateMenuItem(agents: Boolean = false, open: () -> Unit) {
+    DropdownMenuItem(text = { Text(if (agents) "Updates…" else "T3 Code version…") }, leadingIcon = { Icon(TfIcons.Refresh, null, Modifier.size(20.dp)) }, onClick = open)
 }
 
 /** The card or menu entry shows for [environmentId]: its capabilities are read, or kept through a running update's restart. */
