@@ -44,7 +44,10 @@ items, then bodies.
    is when the record's files are empty but `filesTotal.count > 0`; `subagent` `prompt: ""` + `promptOmitted` / `result: null`
    + `resultOmitted` from the subagent record (`subagentId`). Snapshots restore all `turnItems` and the local visible rows'
    items from `projection.messages`, `checkpoints` and `subagents`; history pages restore their rows from the page's own
-   `messages` and `subagents` (no checkpoints). A body without a matching record stays marked.
+   `messages` and `subagents` (no checkpoints). A body without a matching record stays marked; a snapshot or page that
+   still holds a marked message or checkpoint item after decoding is not shown. The client reads `/bounded` or the page
+   once more without `dedupeBodies` (that read is not cached), and treats a WebSocket snapshot like an undecodable item
+   (bounded refetch).
 
 Live events (`ThreadEventApply`): with `acceptDedupedBodies` the server also blanks a `turn-item.updated` body and a repeated
 `subagent.updated` prompt/result the client already received (from the snapshot, `message.updated`, `checkpoint.captured`,
@@ -60,9 +63,14 @@ falls back to item text when a message record is missing; user messages (used by
 
 A `/bounded` 200 carries `etag: W/"tbs-<first 32 hex of sha256(response JSON)>"` and `cache-control: private, no-cache`. A
 request whose `If-None-Match` matches gets `304` with an empty body. The tag hashes the whole response (sequence included), so
-a match means the same window. Trefoil keeps the last 4 decoded windows with their tags in memory (`BoundedEtagCache`, keyed
-by environment id and thread id; never persisted) and returns the cached window on a 304. A 304 for a window the client no
-longer holds drops the entry and reads again without `If-None-Match`. A 200 without an `etag` (older servers) drops the entry.
+a match means the same window. Trefoil keeps the last 2 decoded windows (the selected thread and the one before) with their
+tags in memory (`BoundedEtagCache`, keyed by environment id and thread id; never persisted), drops an environment's windows
+when it forgets that environment and all of them on a full reset, and returns the cached window on a 304 without presenting it
+again when it is still the window shown. The client sends `If-None-Match` only for a window it holds, so a 304 to a request
+without it is a server fault and fails the read. A 200 without an `etag` (older servers) drops the entry.
+
+Load earlier counts each page's `Content-Length` toward the 8 MiB budget, and serialises the page's rows when the header is
+absent.
 
 ## History page fields
 

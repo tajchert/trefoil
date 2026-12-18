@@ -422,6 +422,7 @@ class T3Client(
             if (evicted != state.value.environment?.id) shellCheckpoints.remove(evicted)
             shellResume.forget(evicted)
             threadProjections.forgetEnvironment(evicted)
+            boundedEtags.forgetEnvironment(evicted)
             turnDiffs.forgetEnvironment(evicted)
         }
     }
@@ -1902,7 +1903,8 @@ class T3Client(
                         if (epoch == generation && selection == threadGeneration && state.value.selectedThreadId == threadId) {
                             // Items that arrived during the read and that the window predates are replayed onto it.
                             val replayed = live.window(window.projection, window.sequence, window.latestLocalTurnOrdinal, window.hasMore || window.cursor != null)
-                            applyWindow(replayed.projection, window.cursor, window.hasMore)
+                            // A 304 hands back the window already shown: nothing changed since, so it is not presented again.
+                            if (replayed.projection !== historyWindow || historyResetPending) applyWindow(replayed.projection, window.cursor, window.hasMore)
                             appliedRevision = if (replayed.state == ThreadLiveApply.WindowState.Current) revision else startedRevision
                             // A replay that did not fit needs another read; no further item may come to ask for it.
                             if (replayed.state == ThreadLiveApply.WindowState.Diverged) { revision++; signals.trySend(Unit) }
@@ -1924,8 +1926,11 @@ class T3Client(
             put("threadId", threadId); put("requestCompletionMarker", true); put("acceptBoundedSnapshot", true); put("acceptTextDeltas", textDeltas)
             THREAD_PAYLOAD_OPT_INS.forEach { put(it, true) }
         }) { raw ->
-            // A malformed id table fails the stream item like any undecodable frame: the refetch repairs the thread.
-            val item = if (raw.string("kind") == "snapshot") runCatching { ThreadWire.decodeSnapshot(raw) }.getOrElse { JsonObject(mapOf("kind" to JsonPrimitive("undecodable"))) } else raw
+            // A malformed id table, or a deduped body whose record is missing, fails the stream item like any undecodable
+            // frame: the refetch repairs the thread (and reads without `dedupeBodies` if it has to).
+            val item = if (raw.string("kind") != "snapshot") raw else runCatching { ThreadWire.decodeSnapshot(raw) }
+                .getOrNull()?.takeUnless { snapshot -> (snapshot["projection"] as? JsonObject)?.let(ThreadWire::hasUnrestoredItems) == true }
+                ?: JsonObject(mapOf("kind" to JsonPrimitive("undecodable")))
             if (generation == epoch && selection == threadGeneration && state.value.selectedThreadId == threadId) {
                 when (item.string("kind")) {
                     "snapshot" -> { live.snapshot(item); applyWindow(item.obj("projection"), item.cursor("historyCursor"), item.flagTrue("hasMoreHistory")); appliedRevision = revision }
@@ -2000,15 +2005,14 @@ class T3Client(
         }
         if (route != null) {
             val (environment, base) = route
-            val url = base.resolve("/api/orchestration/threads/")!!.newBuilder().addPathSegment(threadId).addPathSegment("bounded")
-                .apply { BOUNDED_PAYLOAD_QUERY.forEach { addQueryParameter(it, "1") } }.build()
             val key = environment.id to threadId
             try {
-                return boundedRead(environment, url, key, boundedEtags.get(key)).also { synchronized(lifecycleLock) { routeAnswered(epoch) } }
-            } catch (_: BoundedEtagCache.Stale) {
-                // A 304 for a window this client no longer holds: read it whole.
-                boundedEtags.remove(key)
-                return boundedRead(environment, url, key, null).also { synchronized(lifecycleLock) { routeAnswered(epoch) } }
+                val window = boundedRead(environment, boundedUrl(base, threadId, dedupe = true), key, boundedEtags.get(key))
+                    // A body the decode could not restore: read once more with every body inline, and keep it out of the cache.
+                    ?: boundedRead(environment, boundedUrl(base, threadId, dedupe = false), key = null, cached = null)
+                    ?: error("Thread refresh returned an unrestorable body")
+                synchronized(lifecycleLock) { routeAnswered(epoch) }
+                return window
             } catch (error: HttpFailure) {
                 if (error.status != 404 || error.body?.get("_tag") != null) throw error
                 synchronized(lifecycleLock) { routeMissing(epoch) }
@@ -2022,25 +2026,31 @@ class T3Client(
             throw error
         }
     }
+    /** The `/bounded` route with the payload opt-ins; [dedupe] false leaves out `dedupeBodies`. */
+    private fun boundedUrl(base: HttpUrl, threadId: String, dedupe: Boolean): HttpUrl =
+        base.resolve("/api/orchestration/threads/")!!.newBuilder().addPathSegment(threadId).addPathSegment("bounded")
+            .apply { BOUNDED_PAYLOAD_QUERY.forEach { if (dedupe || it != "dedupeBodies") addQueryParameter(it, "1") } }.build()
     /**
-     * One `/bounded` read with the payload opt-ins. With [cached], it sends `If-None-Match`; a 304 reuses the cached
-     * window (the ETag hashes the whole response, so an equal tag means an equal window). Throws
-     * [BoundedEtagCache.Stale] for a 304 the cache cannot answer.
+     * One `/bounded` read. With [cached], it sends `If-None-Match`; a 304 reuses the cached window (the ETag hashes the
+     * whole response, so an equal tag means an equal window). The answer goes into the cache under [key] when it has
+     * an ETag; a null [key] caches nothing. Returns null when a deduped body could not be restored.
      */
-    private suspend fun boundedRead(environment: SavedEnvironment, url: HttpUrl, key: Pair<String, String>, cached: BoundedEtagCache.Entry<BoundedWindow>?): BoundedWindow {
+    private suspend fun boundedRead(environment: SavedEnvironment, url: HttpUrl, key: Pair<String, String>?, cached: BoundedEtagCache.Entry<BoundedWindow>?): BoundedWindow? {
         var etag: String? = null
         val headers = if (cached == null) ORCHESTRATION_HEADERS else ORCHESTRATION_HEADERS + ("If-None-Match" to cached.etag)
         val body = try {
             authorizedFetch(environment, "GET", url, requestTimeoutMillis, headers = headers) { etag = it.header("ETag") }
         } catch (error: HttpFailure) {
-            if (error.status != 304) throw error
+            // Without If-None-Match a 304 is a server fault, and fails like any other status.
+            if (error.status != 304 || cached == null) throw error
             boundedEtags.notModified()
-            return cached?.value ?: throw BoundedEtagCache.Stale()
+            return cached.value
         }
         val decoded = ThreadWire.decodeSnapshot(body)
         val projection = decoded["projection"] as? JsonObject ?: error("Thread refresh returned no projection")
+        if (ThreadWire.hasUnrestoredItems(projection)) { key?.let(boundedEtags::remove); return null }
         val window = BoundedWindow(projection, decoded.cursor("historyCursor"), decoded.flagTrue("hasMoreHistory"), decoded.longField("snapshotSequence"), decoded.longField("latestLocalTurnOrdinal"))
-        etag?.let { boundedEtags.put(key, it, window) } ?: boundedEtags.remove(key)
+        if (key != null) etag?.let { boundedEtags.put(key, it, window) } ?: boundedEtags.remove(key)
         return window
     }
     /** A thread route answered: earlier untyped 404s were transient. Caller holds [lifecycleLock]. */
@@ -2147,10 +2157,10 @@ class T3Client(
         try {
             var budget = HistoryContinuation.Budget()
             while (true) {
-                val page = try { historyPage(read, requestCursor) } catch (error: CancellationException) { throw error }
+                val (page, pageBytes) = try { historyPage(read, requestCursor) } catch (error: CancellationException) { throw error }
                 catch (error: Exception) { return historyFailed(read, requestCursor, error) }
                 synchronized(lifecycleLock) { routeAnswered(read.epoch) }
-                val nextBudget = HistoryContinuation.next(page, budget)
+                val nextBudget = HistoryContinuation.next(page, budget, pageBytes)
                 if (nextBudget != null && (page.nextCursor == null || page.nextCursor == requestCursor)) return historyFinished(read, requestCursor, HISTORY_NOT_ADVANCED)
                 val more = nextBudget != null
                 synchronized(lifecycleLock) {
@@ -2173,11 +2183,23 @@ class T3Client(
             synchronized(lifecycleLock) { if (historyLoading && historyCurrent(read, requestCursor)) { historyLoading = false; publishHistory() } }
         }
     }
-    /** One history page. The cursor goes only into the query; it is never logged. */
-    private suspend fun historyPage(read: HistoryRead, cursor: String): HistoryPage {
-        val url = read.base.resolve("/api/orchestration/threads/")!!.newBuilder().addPathSegment(read.threadId).addPathSegment("history")
-            .addQueryParameter("cursor", cursor).apply { HISTORY_PAYLOAD_QUERY.forEach { addQueryParameter(it, "1") } }.build()
-        return HistoryPage.parse(ThreadWire.decodeHistoryPage(authorizedFetch(read.environment, "GET", url, HISTORY_PAGE_TIMEOUT_MS, headers = ORCHESTRATION_HEADERS)))
+    /**
+     * One history page with its response length (`Content-Length`, null when the server streamed it). A page whose
+     * deduped body could not be restored is read once more without `dedupeBodies`. The cursor goes only into the query;
+     * it is never logged.
+     */
+    private suspend fun historyPage(read: HistoryRead, cursor: String): Pair<HistoryPage, Long?> {
+        suspend fun fetch(dedupe: Boolean): Pair<JsonObject, Long?> {
+            val url = read.base.resolve("/api/orchestration/threads/")!!.newBuilder().addPathSegment(read.threadId).addPathSegment("history")
+                .addQueryParameter("cursor", cursor).apply { HISTORY_PAYLOAD_QUERY.forEach { if (dedupe || it != "dedupeBodies") addQueryParameter(it, "1") } }.build()
+            var bytes: Long? = null
+            val body = authorizedFetch(read.environment, "GET", url, HISTORY_PAGE_TIMEOUT_MS, headers = ORCHESTRATION_HEADERS) { response ->
+                bytes = response.header("Content-Length")?.toLongOrNull()
+            }
+            return ThreadWire.decodeHistoryPage(body) to bytes
+        }
+        val (decoded, bytes) = fetch(dedupe = true).let { first -> if (ThreadWire.hasUnrestoredItems(first.first)) fetch(dedupe = false) else first }
+        return HistoryPage.parse(decoded) to bytes
     }
     /** Maps a failed page read to a user-facing [ClientState.threadHistory] error; server detail is never shown. */
     private fun historyFailed(read: HistoryRead, cursor: String, error: Exception): Result<Unit> {
@@ -4022,6 +4044,7 @@ class T3Client(
         shellCheckpoints.remove(environmentId)
         environmentId?.let(shellResume::forget)
         threadProjections.forgetEnvironment(environmentId)
+        boundedEtags.forgetEnvironment(environmentId)
         turnDiffs.forgetEnvironment(environmentId)
         forgetPullRequests { it == environmentId }
         environmentId?.let(tokens::forget)
@@ -4259,7 +4282,7 @@ class T3Client(
     internal val pullRequestStreamOpen: Boolean get() = state.value.environment?.id?.let(pullRequestEnvironments::get)?.reads?.streamOpen == true
 
     override fun close() {
-        disconnectNow(); forgetPullRequests { true }; environmentStates.clear(); retainedRawThreads.clear(); rawShellThreads = emptyList(); shellCheckpoints.clear(); shellResume.forget(null); threadProjections.clear()
+        disconnectNow(); forgetPullRequests { true }; environmentStates.clear(); retainedRawThreads.clear(); rawShellThreads = emptyList(); shellCheckpoints.clear(); shellResume.forget(null); threadProjections.clear(); boundedEtags.clear()
         // Only this client's own calls and socket end above; a pool shared with the probe, the renewer and sibling clients keeps its warm connections.
         if (ownsPool) http.connectionPool.evictAll()
     }

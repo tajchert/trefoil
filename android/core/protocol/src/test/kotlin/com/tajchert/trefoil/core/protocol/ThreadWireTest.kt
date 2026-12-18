@@ -89,4 +89,14 @@ class ThreadWireTest {
         assertEquals(JsonNull, partial["result"])
         assertTrue(ThreadWire.hasUnrestoredBody(partial))
     }
+
+    @Test fun unrestoredItemsAreFoundInSnapshotsAndPagesButNotSubagents() {
+        val blank = """{"id":"i","type":"assistant_message","messageId":"m","text":"","textOmitted":true}"""
+        assertTrue(ThreadWire.hasUnrestoredItems(obj("""{"turnItems":[$blank]}""")))
+        assertTrue(ThreadWire.hasUnrestoredItems(obj("""{"visibleTurnItems":[{"item":$blank}]}""")))
+        assertTrue(ThreadWire.hasUnrestoredItems(obj("""{"items":[{"item":$blank}]}""")))
+        assertFalse(ThreadWire.hasUnrestoredItems(obj("""{"items":[{"item":{"type":"subagent","prompt":"","promptOmitted":true}}]}""")))
+        assertFalse(ThreadWire.hasUnrestoredItems(ThreadWire.decodeSnapshot(fixture.obj("snapshot").obj("compact")).obj("projection")))
+        assertFalse(ThreadWire.hasUnrestoredItems(ThreadWire.decodeHistoryPage(fixture.obj("historyPage").obj("compact"))))
+    }
 }

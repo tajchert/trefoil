@@ -16,15 +16,13 @@ internal val BOUNDED_PAYLOAD_QUERY = listOf("compactTurnItems", "dedupeBodies", 
 internal val HISTORY_PAYLOAD_QUERY = listOf("dedupeBodies", "compactIds")
 
 /**
- * The last `/bounded` window per (environment id, thread id) with its `ETag`, so a refetch of an unchanged thread costs a
- * 304 instead of the whole window. In memory only (windows are conversation content), small, and thread-safe: reads run
- * off the lifecycle lock.
+ * The last `/bounded` windows per (environment id, thread id) with their `ETag`, so a refetch of an unchanged thread costs a
+ * 304 instead of the whole window. In memory only (windows are conversation content) and thread-safe: reads run off the
+ * lifecycle lock. Holds the selected thread and the one before it ([maxEntries]); the client drops an environment's
+ * windows when it forgets the environment and all of them on a full reset.
  */
-internal class BoundedEtagCache<T>(private val maxEntries: Int = 4) {
+internal class BoundedEtagCache<T>(private val maxEntries: Int = 2) {
     class Entry<T>(val etag: String, val value: T)
-
-    /** A 304 arrived for a window the cache does not hold (evicted, or a server that ignores the tag). */
-    class Stale : IllegalStateException("Bounded window not modified, but not cached")
 
     private val entries = LinkedHashMap<Pair<String, String>, Entry<T>>(maxEntries + 1, 0.75f, true)
 
@@ -40,7 +38,11 @@ internal class BoundedEtagCache<T>(private val maxEntries: Int = 4) {
 
     @Synchronized fun remove(key: Pair<String, String>) { entries.remove(key) }
 
+    @Synchronized fun forgetEnvironment(environmentId: String?) { entries.keys.removeAll { it.first == environmentId } }
+
     @Synchronized fun clear() = entries.clear()
+
+    val size: Int @Synchronized get() = entries.size
 
     @Synchronized fun notModified() { notModifiedCount++ }
 }
@@ -54,14 +56,18 @@ internal class BoundedEtagCache<T>(private val maxEntries: Int = 4) {
 internal object HistoryContinuation {
     class Budget(val pages: Int = 0, val items: Int = 0, val bytes: Long = 0)
 
-    fun next(page: HistoryPage, budget: Budget): Budget? {
+    /**
+     * [responseBytes] is the page's response length when the server sent one (`Content-Length`); otherwise the rows are
+     * serialised to estimate it, as T3 does.
+     */
+    fun next(page: HistoryPage, budget: Budget, responseBytes: Long? = null): Budget? {
         if (page.detached || !page.hasMore) return null
         val wantsMore = page.hasEarlierUserMessage || page.items.none(::startsTurnOrUserPrompt)
         if (!wantsMore) return null
         val pages = budget.pages + 1
         val items = budget.items + page.items.size
         if (pages >= MAX_HISTORY_PAGES || items >= MAX_HISTORY_ITEMS) return null
-        val bytes = budget.bytes + JsonArray(page.items).toString().length
+        val bytes = budget.bytes + (responseBytes?.takeIf { it >= 0 } ?: JsonArray(page.items).toString().length.toLong())
         return if (bytes >= MAX_HISTORY_BYTES) null else Budget(pages, items, bytes)
     }
 

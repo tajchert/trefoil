@@ -178,6 +178,21 @@ object ThreadWire {
             (value.flag("resultOmitted") && isNull(value["result"]))
     }
 
+    /**
+     * True when a decoded projection or history page still holds a message or checkpoint turn item whose deduped body
+     * came back blank (its record was missing from the payload): `turnItems`, `visibleTurnItems[].item` and
+     * `items[].item`. Subagent bodies are left out, since a record can carry its own omitted prompt or result. The client
+     * reads such a payload again without `dedupeBodies`.
+     */
+    fun hasUnrestoredItems(value: JsonObject): Boolean {
+        fun blank(item: JsonObject?) = item != null && item.string("type") in BODY_ITEM_TYPES && hasUnrestoredBody(item)
+        return value.objects("turnItems").any(::blank) ||
+            value.objects("visibleTurnItems").any { blank(it["item"] as? JsonObject) } ||
+            value.objects("items").any { blank(it["item"] as? JsonObject) }
+    }
+
+    private val BODY_ITEM_TYPES = setOf("user_message", "assistant_message", "checkpoint")
+
     private fun hasBodyMarker(item: JsonObject): Boolean =
         item.flag("textOmitted") || item.flag("filesOmitted") || item.flag("promptOmitted") || item.flag("resultOmitted")
 

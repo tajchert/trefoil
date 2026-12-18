@@ -31,6 +31,8 @@ class ThreadHistorySessionTest {
         /** When set, `/bounded` answers with this `ETag`, and a 304 when `If-None-Match` carries it. */
         @Volatile var etag: String? = null
         val boundedLog = CopyOnWriteArrayList<RecordedRequest>()
+        /** When set, `/bounded` answers 200 with this body instead of [window]. */
+        @Volatile var boundedBody: ((RecordedRequest) -> JsonObject)? = null
         /** The projection RPC answers with more than the client's frame limit. */
         @Volatile var bigRpc = false
         @Volatile var history: (String) -> MockResponse = { json(IssueWireTest.fixture("history-page.json").toString()) }
@@ -53,7 +55,7 @@ class ThreadHistorySessionTest {
                             when {
                                 !boundedRoute -> MockResponse().setResponseCode(404)
                                 tag != null && request.getHeader("If-None-Match") == tag -> MockResponse().setResponseCode(304).setHeader("ETag", tag)
-                                else -> json(window().toString()).apply { tag?.let { setHeader("ETag", it) } }
+                                else -> json((boundedBody?.invoke(request) ?: window()).toString()).apply { tag?.let { setHeader("ETag", it) } }
                             }
                         }
                         path.startsWith("/api/orchestration/threads/$THREAD/history") -> {
@@ -139,6 +141,15 @@ class ThreadHistorySessionTest {
             fun page(rows: List<JsonObject>, next: String?, more: Boolean) = json(buildJsonObject {
                 put("snapshotSequence", 42); put("items", JsonArray(rows)); put("nextCursor", next); put("hasMoreHistory", more)
             }.toString())
+            /** [body] with every row's message text deduped away and no message record to restore it from. */
+            fun blanked(body: JsonObject): JsonObject {
+                val projection = body.obj("projection")
+                val rows = (projection["visibleTurnItems"] as JsonArray).map { row ->
+                    val item = (row as JsonObject).obj("item")
+                    JsonObject(row + ("item" to JsonObject(item + mapOf("text" to JsonPrimitive(""), "textOmitted" to JsonPrimitive(true)))))
+                }
+                return JsonObject(body + ("projection" to JsonObject(projection + mapOf("visibleTurnItems" to JsonArray(rows), "turnItems" to JsonArray(rows.map { it.obj("item") }), "messages" to JsonArray(emptyList())))))
+            }
             fun error(status: Int, body: String) = MockResponse().setResponseCode(status).setHeader("Content-Type", "application/json").setBody(body)
         }
     }
@@ -366,6 +377,70 @@ class ThreadHistorySessionTest {
                 withTimeout(5000) { f.client.state.first { it.canWrite } }
             }
             assertTrue(f.boundedLog.all { it.getHeader("If-None-Match") == null })
+        }
+    }
+
+    @Test fun boundedWindowWithAnUnrestorableBodyIsReadAgainWithoutDedupe() = runBlocking<Unit> {
+        Fixture().apply { etag = "W/\"tbs-0123456789abcdef0123456789abcdef\"" }.use { f ->
+            f.open()
+            val texts = f.client.state.value.messages.map { it.text }
+            f.boundedBody = { request -> if (request.requestUrl!!.queryParameter("dedupeBodies") == "1") Fixture.blanked(f.window()) else f.window() }
+            f.pushEvent()
+            withTimeout(5000) { while (f.boundedRequests.get() < 2) delay(20) }
+            withTimeout(5000) { f.client.state.first { it.canWrite } }
+            assertEquals("1", f.boundedLog[0].requestUrl!!.queryParameter("dedupeBodies"))
+            assertNull(f.boundedLog[1].requestUrl!!.queryParameter("dedupeBodies"))
+            assertEquals("1", f.boundedLog[1].requestUrl!!.queryParameter("compactIds"))
+            assertEquals(texts, f.client.state.value.messages.map { it.text })
+            // Neither read was cached: the next refetch sends no If-None-Match.
+            f.boundedBody = null
+            f.pushEvent()
+            withTimeout(5000) { while (f.boundedRequests.get() < 3) delay(20) }
+            assertNull(f.boundedLog[2].getHeader("If-None-Match"))
+        }
+    }
+
+    @Test fun historyPageWithAnUnrestorableBodyIsReadAgainWithoutDedupe() = runBlocking<Unit> {
+        Fixture().use { f ->
+            f.history = { _ ->
+                val dedupe = f.historyRequests.last().requestUrl!!.queryParameter("dedupeBodies") == "1"
+                val row = Fixture.row(1, "user_message")
+                val item = row.obj("item")
+                val sent = if (dedupe) JsonObject(row + ("item" to JsonObject(item + mapOf("text" to JsonPrimitive(""), "textOmitted" to JsonPrimitive(true))))) else row
+                Fixture.page(listOf(sent), null, false)
+            }
+            f.open()
+            assertTrue(f.client.loadEarlierHistory().isSuccess)
+            assertEquals(listOf("1", null), f.historyRequests.map { it.requestUrl!!.queryParameter("dedupeBodies") })
+            assertTrue(f.client.state.value.messages.any { it.text == "Fixture 1" })
+        }
+    }
+
+    @Test fun notModifiedWindowIsNotPresentedAgain() = runBlocking<Unit> {
+        Fixture().apply { etag = "W/\"tbs-0123456789abcdef0123456789abcdef\"" }.use { f ->
+            f.open()
+            f.pushEvent()
+            withTimeout(5000) { while (f.boundedRequests.get() == 0) delay(20) }
+            withTimeout(5000) { f.client.state.first { it.canWrite } }
+            val shown = f.client.state.value.messages
+            f.pushEvent()
+            withTimeout(5000) { while (f.boundedRequests.get() < 2) delay(20) }
+            withTimeout(5000) { f.client.state.first { it.canWrite } }
+            assertEquals(f.etag, f.boundedLog[1].getHeader("If-None-Match"))
+            assertSame(shown, f.client.state.value.messages)
+        }
+    }
+
+    @Test fun forgettingTheEnvironmentDropsItsCachedWindows() = runBlocking<Unit> {
+        Fixture().apply { etag = "W/\"tbs-0123456789abcdef0123456789abcdef\"" }.use { f ->
+            f.open()
+            f.pushEvent()
+            withTimeout(5000) { while (f.boundedRequests.get() == 0) delay(20) }
+            withTimeout(5000) { f.client.state.first { it.canWrite } }
+            val cache = T3Client::class.java.getDeclaredField("boundedEtags").apply { isAccessible = true }.get(f.client) as BoundedEtagCache<*>
+            assertEquals(1, cache.size)
+            f.client.forgetEnvironment("env")
+            assertEquals(0, cache.size)
         }
     }
 
