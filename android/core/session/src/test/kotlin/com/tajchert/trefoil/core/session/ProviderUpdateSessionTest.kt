@@ -45,6 +45,16 @@ class ProviderUpdateSessionTest {
         assertNull(providerUpdateState(json("""{"status":"failed","output":"  "}"""))!!.output)
     }
 
+    @Test fun theLatestVersionCompatibilityIsRead() {
+        val parsed = providerInstances(listOf(
+            json("""{"instanceId":"a","driver":"codex","compatibilityAdvisory":{"status":"graceful","latestVersionStatus":"broken"}}"""),
+            json("""{"instanceId":"b","driver":"codex","compatibilityAdvisory":{"status":"ok"}}"""),
+            json("""{"instanceId":"c","driver":"codex","compatibilityAdvisory":"nope"}"""),
+            json("""{"instanceId":"d","driver":"codex"}"""),
+        ))
+        assertEquals(listOf("broken", null, null, null), parsed.map { it.latestVersionCompatibility })
+    }
+
     @Test fun wireShapesMatchTheFixtures() {
         val wire = json(fixture("server-provider-update.json"))
         assertEquals(wire.obj("request").obj("payload"), providerUpdatePayload("codex", "codex", null))

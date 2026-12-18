@@ -47,13 +47,14 @@ import androidx.compose.ui.unit.dp
 import com.tajchert.trefoil.AgentRun
 import com.tajchert.trefoil.AgentUpdateRow
 import com.tajchert.trefoil.ProviderUpdateViewState
+import com.tajchert.trefoil.resolveRun
 import com.tajchert.trefoil.ui.adaptive.handPointer
 
 /** What the agent card's buttons do. Sending an update only ever follows the confirmation dialog. */
 internal class ProviderUpdateActions(
     val onUpdate: (instanceId: String) -> Unit,
-    val onUpdateAll: () -> Unit,
-    val onDismiss: (instanceId: String) -> Unit,
+    val onUpdateAll: (instanceIds: List<String>) -> Unit,
+    val onDismiss: (driver: String) -> Unit,
 )
 
 /** The controller's state and actions, for the Machines screen. */
@@ -63,6 +64,7 @@ internal data class ProviderUpdateUi(val view: ProviderUpdateViewState, val acti
 internal val LocalProviderUpdate = staticCompositionLocalOf<ProviderUpdateUi?> { null }
 
 internal const val AGENT_PERMISSION_TEXT = "This sign-in cannot update agents on this machine."
+internal const val AGENT_UNKNOWN_TEXT = "The update may have started. Check the agent's version before trying again."
 internal const val AGENT_UPDATED_TEXT = "New sessions will use the updated agent."
 
 private fun agentVersion(value: String?) = value?.let { if (it.startsWith("v")) it else "v$it" }
@@ -119,7 +121,7 @@ internal fun AgentUpdatesCard(
         Text("Agents", Modifier.semantics { heading() }, style = TrefoilType.section, color = c.muted)
         rows.forEachIndexed { index, row ->
             if (index > 0) HorizontalDivider(color = c.line)
-            AgentRow(row, runs[row.instanceId], enabled, actions, onUpdate = { confirming = listOf(row.instanceId) })
+            AgentRow(row, resolveRun(runs[row.driver], row), enabled, actions, onUpdate = { confirming = listOf(row.instanceId) })
         }
         if (offerable.size >= 2) OutlinedButton(onClick = { confirming = offerable.map { it.instanceId } }, enabled = enabled, border = BorderStroke(1.dp, c.line),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = c.text), modifier = Modifier.handPointer(enabled).testTag("agent-update-all")) { Text(if (updatingAll) "Updating…" else "Update all") }
@@ -128,7 +130,7 @@ internal fun AgentUpdatesCard(
     }
     val chosen = confirming?.let { ids -> offerable.filter { it.instanceId in ids } }.orEmpty()
     if (chosen.isNotEmpty()) AgentUpdateConfirmDialog(machine, chosen,
-        onConfirm = { confirming = null; if (chosen.size == 1) actions.onUpdate(chosen.single().instanceId) else actions.onUpdateAll() }, onDismiss = { confirming = null })
+        onConfirm = { confirming = null; if (chosen.size == 1) actions.onUpdate(chosen.single().instanceId) else actions.onUpdateAll(chosen.map { it.instanceId }) }, onDismiss = { confirming = null })
 }
 
 @Composable
@@ -136,7 +138,7 @@ private fun AgentRow(row: AgentUpdateRow, run: AgentRun?, enabled: Boolean, acti
     val c = Tf.colors
     var showOutput by rememberSaveable(row.instanceId) { mutableStateOf(false) }
     // This app's own result wins; otherwise what the server reports for the update.
-    val failedMessage = (run as? AgentRun.Failed)?.message ?: if (run == null && row.updateStatus == "failed") row.updateMessage ?: "Provider update failed." else null
+    val failedMessage = ((run as? AgentRun.Failed)?.message ?: (run as? AgentRun.Unknown)?.let { AGENT_UNKNOWN_TEXT }) ?: if (run == null && (row.updateStatus == "failed" || row.updateStatus == "unchanged")) row.updateMessage ?: "Provider update failed." else null
     Column(Modifier.testTag("agent-row-${row.instanceId}"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(row.name, style = MaterialTheme.typography.bodyLarge, color = c.text)
         val working = run is AgentRun.Sending || row.active
@@ -148,11 +150,11 @@ private fun AgentRow(row: AgentUpdateRow, run: AgentRun?, enabled: Boolean, acti
             }
             run is AgentRun.Succeeded -> {
                 AgentStatus("${row.name} updated. $AGENT_UPDATED_TEXT", c.green)
-                TextButton(onClick = { actions.onDismiss(row.instanceId) }, modifier = Modifier.handPointer()) { Text("Dismiss") }
+                TextButton(onClick = { actions.onDismiss(row.driver) }, modifier = Modifier.handPointer()) { Text("Dismiss") }
             }
             failedMessage != null -> {
                 AgentStatus(failedMessage, c.red)
-                if (run is AgentRun.Failed) TextButton(onClick = { actions.onDismiss(row.instanceId) }, modifier = Modifier.handPointer()) { Text("Dismiss") }
+                if (run is AgentRun.Failed || run is AgentRun.Unknown) TextButton(onClick = { actions.onDismiss(row.driver) }, modifier = Modifier.handPointer()) { Text("Dismiss") }
             }
             row.behind -> AgentStatus(agentAvailableText(row), c.text)
             else -> AgentStatus("${row.name} is up to date.", c.muted)

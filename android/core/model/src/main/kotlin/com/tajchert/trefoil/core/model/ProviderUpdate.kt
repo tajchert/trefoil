@@ -17,7 +17,7 @@ data class ProviderVersionAdvisory(
     val isBehind: Boolean get() = status == "behind_latest"
 }
 
-/** T3 `ServerProviderUpdateState`; [status] is "idle" | "queued" | "running" | "succeeded" | "failed". [output] is capped by the server at 10 000 chars. */
+/** T3 `ServerProviderUpdateState`; [status] is "idle" | "queued" | "running" | "succeeded" | "failed" | "unchanged". [output] is capped by the server at 10 000 chars. */
 data class ProviderUpdateState(
     val status: String,
     val startedAt: String? = null,

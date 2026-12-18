@@ -39,6 +39,7 @@ data class AgentUpdateRow(
     val updateStatus: String?,
     val updateMessage: String?,
     val updateOutput: String?,
+    val updateFinishedAt: String? = null,
 )
 
 /** What the controller knows about an update it sent for [AgentUpdateRow.instanceId]. */
@@ -46,13 +47,33 @@ sealed interface AgentRun {
     data object Sending : AgentRun
     data object Succeeded : AgentRun
     data class Failed(val message: String) : AgentRun
+    /** The reply was lost or timed out after the request went out; [sentAt] (ISO instant) tells the server's later result from an old one. */
+    data class Unknown(val sentAt: String) : AgentRun
+}
+
+/**
+ * What to show for [run] on [row]: an [AgentRun.Unknown] follows the catalog (still running, or a terminal state finished after the send)
+ * and only says the outcome is unknown while the catalog has nothing newer. Other runs show as they are.
+ */
+fun resolveRun(run: AgentRun?, row: AgentUpdateRow): AgentRun? {
+    if (run !is AgentRun.Unknown) return run
+    if (row.active) return AgentRun.Sending
+    val finished = row.updateFinishedAt?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() }
+    val sent = runCatching { java.time.Instant.parse(run.sentAt) }.getOrNull()
+    if (finished != null && sent != null && finished.isAfter(sent)) when (row.updateStatus) {
+        "succeeded" -> return AgentRun.Succeeded
+        "failed", "unchanged" -> return AgentRun.Failed(row.updateMessage ?: "Provider update failed.")
+    }
+    return run
 }
 
 data class ProviderUpdateViewState(val environmentId: String? = null, val runs: Map<String, AgentRun> = emptyMap(), val updatingAll: Boolean = false) {
     val sending: Boolean get() = runs.values.any { it is AgentRun.Sending }
 }
 
-private fun ProviderInstance.isCandidate() = enabled && versionAdvisory?.isBehind == true && versionAdvisory?.latestVersion != null
+/** Upstream `isProviderUpdateCandidate`: enabled, behind a latest version that is not known broken or unsupported. */
+private fun ProviderInstance.isCandidate() = enabled && versionAdvisory?.isBehind == true && versionAdvisory?.latestVersion != null &&
+    latestVersionCompatibility != "broken" && latestVersionCompatibility != "unsupported"
 
 /** Upstream `chooseRepresentativeProvider`: the default instance (id equals driver), else the most recently checked. */
 private fun representative(instances: List<ProviderInstance>): ProviderInstance =
@@ -60,25 +81,25 @@ private fun representative(instances: List<ProviderInstance>): ProviderInstance 
 
 /**
  * The agents of a machine that an update card shows (upstream `collectProviderUpdateCandidates`, one per driver): enabled agents behind their
- * latest version, plus agents with an update running or one this app sent ([runs], so its result can be read and dismissed).
+ * latest version, plus agents with an update running or one this app sent ([runs], keyed by driver, so its result can be read and dismissed).
  */
 fun agentUpdateRows(providers: List<ProviderInstance>, runs: Map<String, AgentRun> = emptyMap()): List<AgentUpdateRow> =
     providers.groupBy { it.driver }.mapNotNull { (driver, all) ->
         val enabled = all.filter { it.enabled }
         val candidates = enabled.filter { it.isCandidate() }
         val active = enabled.any { it.updateState?.isActive == true }
-        val rep = representative(candidates.ifEmpty { enabled.filter { it.updateState?.isActive == true || it.instanceId in runs }.ifEmpty { return@mapNotNull null } })
+        val rep = representative(candidates.ifEmpty {
+            (if (driver in runs) enabled else enabled.filter { it.updateState?.isActive == true }).ifEmpty { return@mapNotNull null }
+        })
         val advisory = rep.versionAdvisory
         // Upstream `hasOneClickUpdateProviderCandidate`: the rep can update, and every behind instance of the driver can and uses one command.
         val oneClick = rep.isCandidate() && !active && advisory?.canUpdate == true &&
             candidates.all { it.versionAdvisory?.canUpdate == true } && candidates.mapTo(HashSet()) { it.versionAdvisory?.updateCommand }.size == 1
         AgentUpdateRow(driver, rep.instanceId, providerDisplayName(rep), advisory?.currentVersion, advisory?.latestVersion, rep.isCandidate(),
-            advisory?.updateCommand?.takeIf { it.isNotBlank() }, oneClick, active, rep.updateState?.status, rep.updateState?.message, rep.updateState?.output)
+            advisory?.updateCommand?.takeIf { it.isNotBlank() }, oneClick, active, rep.updateState?.status, rep.updateState?.message, rep.updateState?.output, rep.updateState?.finishedAt)
     }.sortedBy { it.name.lowercase() }
 
-internal const val AGENT_UPDATE_SETTLE_MS = 5_000L
 internal const val AGENT_UPDATE_UNCERTAIN_MESSAGE = "The update may have started. Check the agent's version before trying again."
-internal const val AGENT_UPDATE_UNFINISHED_MESSAGE = "Provider update did not finish."
 
 /**
  * Updates the agent CLIs (Codex, Claude, ...) on the connected machine. Every request goes through [track] (a counted mutation), is sent once
@@ -89,7 +110,7 @@ class ProviderUpdateController(
     private val scope: CoroutineScope,
     private val client: TrefoilClient,
     private val track: suspend (suspend () -> Unit) -> Unit = { it() },
-    private val settleMillis: Long = AGENT_UPDATE_SETTLE_MS,
+    private val now: () -> java.time.Instant = { java.time.Instant.now() },
 ) {
     private val _state = MutableStateFlow(ProviderUpdateViewState())
     val state: StateFlow<ProviderUpdateViewState> = _state.asStateFlow()
@@ -108,28 +129,33 @@ class ProviderUpdateController(
     /** Update one agent. Ignored unless it is offerable one-click now. The UI confirms first. */
     fun update(instanceId: String) = start(listOf(instanceId), all = false)
 
-    /** Update every offerable agent, one request after the other (upstream "Update all": all one-click candidates of the machine). */
-    fun updateAll() = start(null, all = true)
+    /** Update the [instanceIds] the user confirmed ("Update all"), one request after the other; each is checked again right before its send. */
+    fun updateAll(instanceIds: List<String>) = start(instanceIds, all = true)
 
-    /** Clears a finished result. */
-    fun dismiss(instanceId: String) = _state.update { s -> if (s.runs[instanceId] is AgentRun.Sending) s else s.copy(runs = s.runs - instanceId) }
+    /** Clears a finished result of [driver]. */
+    fun dismiss(driver: String) = _state.update { s -> if (s.runs[driver] is AgentRun.Sending) s else s.copy(runs = s.runs - driver) }
 
-    private fun start(only: List<String>?, all: Boolean) {
+    private fun start(only: List<String>, all: Boolean) {
         val current = client.state.value
         val environmentId = current.environment?.id ?: return
         if (current.connection != ConnectionStatus.Connected || !current.shellLive || !current.canManageProviders) return
         if (_state.value.sending || worker?.isActive == true) return
         val rows = agentUpdateRows(current.providers, _state.value.runs)
         if (rows.any { it.active }) return
-        val targets = rows.filter { it.oneClick && (only == null || it.instanceId in only) }
+        val targets = rows.filter { it.oneClick && it.instanceId in only }
         if (targets.isEmpty()) return
-        _state.value = ProviderUpdateViewState(environmentId, targets.associate { it.instanceId to AgentRun.Sending }, updatingAll = all)
+        _state.value = ProviderUpdateViewState(environmentId, targets.associate { it.driver to AgentRun.Sending }, updatingAll = all)
         worker = scope.launch {
             for (row in targets) {
-                if (!stillLive(environmentId)) { finish(row.instanceId, AgentRun.Failed("Disconnected before the update was sent.")); continue }
-                finish(row.instanceId, send(environmentId, row))
+                if (!stillLive(environmentId)) { finish(row.driver, AgentRun.Failed("Disconnected before the update was sent.")); continue }
+                // The catalog moves while earlier agents update: one that is no longer offerable is skipped without a word.
+                val fresh = agentUpdateRows(client.state.value.providers, _state.value.runs).firstOrNull { it.driver == row.driver }
+                if (fresh == null || !fresh.oneClick || fresh.instanceId != row.instanceId) { _state.update { it.copy(runs = it.runs - row.driver) }; continue }
+                finish(row.driver, send(environmentId, row))
             }
-            _state.update { it.copy(updatingAll = false) }
+            // Switched machines during the sends: the results are about the old one.
+            if (client.state.value.environment?.id != environmentId) _state.value = ProviderUpdateViewState()
+            else _state.update { it.copy(updatingAll = false) }
         }
     }
 
@@ -138,26 +164,16 @@ class ProviderUpdateController(
         return current.environment?.id == environmentId && current.connection == ConnectionStatus.Connected && current.shellLive && current.canManageProviders
     }
 
-    private fun finish(instanceId: String, run: AgentRun) = _state.update { it.copy(runs = it.runs + (instanceId to run)) }
+    private fun finish(driver: String, run: AgentRun) = _state.update { it.copy(runs = it.runs + (driver to run)) }
 
+    /** The client returns normally only for a succeeded update; its reason (or an unknown outcome) comes as an exception. */
     private suspend fun send(environmentId: String, row: AgentUpdateRow): AgentRun {
+        val sentAt = now().toString()
         try {
             track { client.updateProvider(environmentId, row.driver, row.instanceId) }
         } catch (error: CancellationException) { throw error }
-        catch (_: UncertainOutcomeException) { return AgentRun.Failed(AGENT_UPDATE_UNCERTAIN_MESSAGE) }
+        catch (_: UncertainOutcomeException) { return AgentRun.Unknown(sentAt) }
         catch (error: Exception) { return AgentRun.Failed(error.message ?: "Provider update failed.") }
-        // The refreshed providers arrive through the catalog; upstream reads the instance's update state from the reply.
-        val settled = withTimeoutOrNull(settleMillis) {
-            client.state.map { s -> s.providers.firstOrNull { it.instanceId == row.instanceId } }
-                .first { p -> p != null && p.updateState?.status.let { it == "succeeded" || it == "failed" || it == "unchanged" } }
-        } ?: client.state.value.providers.firstOrNull { it.instanceId == row.instanceId }
-        val status = settled?.updateState
-        return when {
-            status?.status == "succeeded" -> AgentRun.Succeeded
-            status != null && status.isActive -> AgentRun.Succeeded // accepted and still being applied; the row follows the catalog
-            status != null && status.status != "idle" -> AgentRun.Failed(status.message ?: AGENT_UPDATE_UNFINISHED_MESSAGE)
-            settled != null && settled.versionAdvisory?.isBehind == false -> AgentRun.Succeeded
-            else -> AgentRun.Failed(status?.message ?: AGENT_UPDATE_UNFINISHED_MESSAGE)
-        }
+        return AgentRun.Succeeded
     }
 }

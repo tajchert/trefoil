@@ -24,7 +24,7 @@ import com.tajchert.trefoil.ui.ProviderUpdateActions
 import com.tajchert.trefoil.ui.ProviderUpdateUi
 import com.tajchert.trefoil.ui.Tf
 
-private val noActions = ProviderUpdateActions({}, {}, {})
+private val noActions = ProviderUpdateActions({}, { _ -> }, {})
 
 private fun advisory(canUpdate: Boolean, current: String, latest: String, command: String? = null) =
     ProviderVersionAdvisory("behind_latest", current, latest, command, canUpdate)

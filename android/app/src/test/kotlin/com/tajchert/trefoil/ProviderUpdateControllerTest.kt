@@ -45,13 +45,15 @@ class ProviderUpdateControllerTest {
         override fun close() = Unit
     }
 
+    private var clock = "2026-12-18T10:00:00Z"
+
     private class Rig(val scope: CoroutineScope, val client: Client, val controller: ProviderUpdateController, val tracked: IntArray)
 
     private fun TestScope.rig(state: ClientState): Rig {
         val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
         val client = Client(state)
         val tracked = IntArray(1)
-        return Rig(scope, client, ProviderUpdateController(scope, client, track = { tracked[0]++; it() }, settleMillis = 100), tracked)
+        return Rig(scope, client, ProviderUpdateController(scope, client, track = { tracked[0]++; it() }, now = { java.time.Instant.parse(clock) }), tracked)
     }
 
     // --- rows ---
@@ -108,7 +110,7 @@ class ProviderUpdateControllerTest {
                 if (it.instanceId == id) it.copy(versionAdvisory = advisory(status = "current"), updateState = ProviderUpdateState("succeeded")) else it
             })
         }
-        r.controller.updateAll(); runCurrent()
+        r.controller.updateAll(listOf("codex", "claude")); runCurrent()
         assertEquals(setOf("claude", "codex"), r.client.sent.map { it.third }.toSet())
         assertEquals(1, peak)
         assertEquals(2, r.tracked[0])
@@ -118,7 +120,7 @@ class ProviderUpdateControllerTest {
     @Test fun nothingIsSentWhenStaleDisconnectedOrWithoutPermission() = runTest {
         for (state in listOf(live(codex(), shell = false), live(codex(), connection = ConnectionStatus.Disconnected), live(codex(), manage = false), ClientState())) {
             val r = rig(state)
-            r.controller.update("codex"); r.controller.updateAll(); runCurrent()
+            r.controller.update("codex"); r.controller.updateAll(listOf("codex", "claude")); runCurrent()
             assertTrue(r.client.sent.isEmpty())
             assertEquals(0, r.tracked[0])
             r.scope.cancel()
@@ -139,7 +141,7 @@ class ProviderUpdateControllerTest {
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
         r.client.send = { gate.await() }
         r.controller.update("codex"); runCurrent()
-        r.controller.update("claude"); r.controller.update("codex"); r.controller.updateAll(); runCurrent()
+        r.controller.update("claude"); r.controller.update("codex"); r.controller.updateAll(listOf("codex", "claude")); runCurrent()
         assertEquals(1, r.client.sent.size)
         assertTrue(r.controller.state.value.sending)
         gate.complete(Unit); runCurrent()
@@ -158,20 +160,71 @@ class ProviderUpdateControllerTest {
         val r = rig(live(codex()))
         r.client.send = { throw UncertainOutcomeException("lost") }
         r.controller.update("codex"); runCurrent()
-        assertEquals(AgentRun.Failed(AGENT_UPDATE_UNCERTAIN_MESSAGE), r.controller.state.value.runs["codex"])
+        assertEquals(AgentRun.Unknown("2026-12-18T10:00:00Z"), r.controller.state.value.runs["codex"])
         r.client.state.value = live(codex()) // reconnect with the same catalog: nothing resends by itself
         runCurrent()
         assertEquals(1, r.client.sent.size)
         r.scope.cancel()
     }
 
-    @Test fun aFailedUpdateStateShowsTheServersMessage() = runTest {
-        val r = rig(live(codex()))
-        r.client.send = { r.client.state.value = live(codex(state = ProviderUpdateState("failed", message = "Permission denied."))) }
-        r.controller.update("codex"); runCurrent()
-        assertEquals(AgentRun.Failed("Permission denied."), r.controller.state.value.runs["codex"])
+    @Test fun aNormalReturnIsSuccessEvenWithAStaleCatalog() = runTest {
+        val r = rig(live(codex(state = ProviderUpdateState("failed", message = "old failure", finishedAt = "2026-12-18T09:00:00Z"))))
+        r.controller.update("codex"); advanceUntilIdle()
+        assertEquals(AgentRun.Succeeded, r.controller.state.value.runs["codex"])
         r.controller.dismiss("codex")
         assertTrue(r.controller.state.value.runs.isEmpty())
+        r.scope.cancel()
+    }
+
+    @Test fun anUnknownOutcomeFollowsTheCatalog() {
+        val sent = "2026-12-18T10:00:00Z"
+        val run = AgentRun.Unknown(sent)
+        fun row(state: ProviderUpdateState?) = agentUpdateRows(listOf(codex(state = state)), mapOf("codex" to run)).single()
+        assertEquals(run, resolveRun(run, row(null)))
+        assertEquals(run, resolveRun(run, row(ProviderUpdateState("failed", message = "old", finishedAt = "2026-12-18T09:00:00Z"))))
+        assertEquals(AgentRun.Sending, resolveRun(run, row(ProviderUpdateState("running"))))
+        assertEquals(AgentRun.Succeeded, resolveRun(run, row(ProviderUpdateState("succeeded", finishedAt = "2026-12-18T10:05:00Z"))))
+        assertEquals(AgentRun.Failed("EACCES"), resolveRun(run, row(ProviderUpdateState("failed", message = "EACCES", finishedAt = "2026-12-18T10:05:00Z"))))
+        assertEquals(AgentRun.Failed("Provider update failed."), resolveRun(run, row(ProviderUpdateState("unchanged", finishedAt = "2026-12-18T10:05:00Z"))))
+    }
+
+    @Test fun brokenOrUnsupportedLatestVersionsAreNotOffered() {
+        assertTrue(agentUpdateRows(listOf(codex().copy(latestVersionCompatibility = "broken"))).isEmpty())
+        assertTrue(agentUpdateRows(listOf(codex().copy(latestVersionCompatibility = "unsupported"))).isEmpty())
+        assertEquals(1, agentUpdateRows(listOf(codex().copy(latestVersionCompatibility = "compatible"))).size)
+    }
+
+    @Test fun updateAllOnlySendsTheConfirmedAgents() = runTest {
+        val r = rig(live(codex(), claude()))
+        r.controller.updateAll(listOf("claude")); advanceUntilIdle()
+        assertEquals(listOf("claude"), r.client.sent.map { it.third })
+        assertNull(r.controller.state.value.runs["codex"])
+        r.scope.cancel()
+    }
+
+    @Test fun anAgentThatStoppedBeingOfferableIsSkippedBeforeItsSend() = runTest {
+        val r = rig(live(claude(), codex()))
+        r.client.send = { id -> // the first agent's update also brings codex up to date
+            r.client.state.value = r.client.state.value.copy(providers = r.client.state.value.providers.map {
+                if (it.instanceId == "codex") it.copy(versionAdvisory = advisory(status = "current")) else it })
+        }
+        r.controller.updateAll(listOf("claude", "codex")); advanceUntilIdle()
+        assertEquals(listOf("claude"), r.client.sent.map { it.third })
+        assertNull(r.controller.state.value.runs["codex"])
+        r.scope.cancel()
+    }
+
+    @Test fun aRunSurvivesTheRepresentativeInstanceFlipping() {
+        val rows = agentUpdateRows(listOf(codex(advisory(status = "current")), codex(advisory(status = "current"), id = "codex_work")), mapOf("codex" to AgentRun.Succeeded))
+        assertEquals("codex", rows.single().driver)
+    }
+
+    @Test fun switchingMachinesDuringTheSendDropsTheResultWhenItEnds() = runTest {
+        val r = rig(live(codex()))
+        r.client.send = { r.client.state.value = r.client.state.value.copy(environment = machine.copy(id = "other")) }
+        r.controller.update("codex"); advanceUntilIdle()
+        assertTrue(r.controller.state.value.runs.isEmpty())
+        assertNull(r.controller.state.value.environmentId)
         r.scope.cancel()
     }
 

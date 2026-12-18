@@ -193,6 +193,8 @@ data class ProviderInstance(
     val versionAdvisory: ProviderVersionAdvisory? = null,
     /** Server `ServerProvider.updateState`; null when absent. */
     val updateState: ProviderUpdateState? = null,
+    /** Server `ServerProvider.compatibilityAdvisory.latestVersionStatus` ("compatible" | "broken" | "unsupported" | ...); null when absent. */
+    val latestVersionCompatibility: String? = null,
 )
 /** [allowCustom] is T3 `allowCustomAnswer != false` (a typed answer is accepted); [minSelections] the fewest options a required multi-select needs. */
 data class Question(val id: String, val title: String, val options: List<String> = emptyList(), val multiple: Boolean = false, val required: Boolean = true, val allowCustom: Boolean = true, val minSelections: Int? = null)
