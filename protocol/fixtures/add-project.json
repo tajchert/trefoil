@@ -14,6 +14,10 @@
   "lookupRepository": {"provider": "github", "nameWithOwner": "octo/demo", "url": "https://github.com/octo/demo.git", "sshUrl": "git@github.com:octo/demo.git"},
   "browse": {"parentPath": "/home/dev/code", "entries": [{"name": "alpha", "fullPath": "/home/dev/code/alpha"}, {"name": "beta", "fullPath": "/home/dev/code/beta"}]},
   "browseMissing": {"_tag": "FilesystemBrowseError", "failure": "read_directory_failed", "parentPath": "/home/dev/new", "pathMissing": true, "message": "Directory does not exist"},
+  "shellProjectWithRepositoryIdentity": {"id": "p-demo", "title": "demo", "workspaceRoot": "/home/dev/code/demo", "defaultModelSelection": null, "scripts": [],
+    "repositoryIdentity": {"canonicalKey": "github.com/octo/demo", "locator": {"source": "git-remote", "remoteName": "origin", "remoteUrl": "git@github.com:octo/demo.git"},
+      "displayName": "octo/demo", "provider": "github", "owner": "octo", "name": "demo", "futureField": {"x": 1}},
+    "createdAt": "2026-12-18T10:00:00.000Z", "updatedAt": "2026-12-18T10:00:00.000Z"},
   "createNew": {"projectId": "p-new", "workspaceRoot": "/home/dev/projects/demo-app", "commitError": "Author identity unknown"},
   "projectClones": [
     {"projectId": "p-clone", "remoteUrl": "https://github.com/octo/demo.git", "destinationPath": "/home/dev/code/demo", "repository": {"provider": "github", "nameWithOwner": "octo/demo", "url": "https://github.com/octo/demo.git", "sshUrl": "git@github.com:octo/demo.git"},

@@ -304,7 +304,9 @@ internal fun NewThreadSheetContent(
     val attachmentKey = environmentId?.let { env -> projectId.takeIf { it.isNotEmpty() }?.let { ComposerDraftKey.NewThread(env, it) } }
     val attachmentHold = attachments.sendHold(attachmentKey)
     val clone = selectedProject?.let { state.unfinishedClone(it.id) }
-    val canStart = state.canLaunchThreads && !state.busy && selectedProject != null && model != null && attachmentHold == null && clone == null
+    // Until the clone stream has answered on this connection, an unfinished clone of the project is unknown: hold Start.
+    val cloneStatusLoading = selectedProject != null && state.addProjectConfig?.cloneSupported == true && !state.projectClonesLoaded
+    val canStart = state.canLaunchThreads && !state.busy && selectedProject != null && model != null && attachmentHold == null && clone == null && !cloneStatusLoading
     // Ctrl/Meta+Enter starts the thread exactly as the Start button does, under the same rule, once: a held key or a second press does nothing.
     var startedByKey by remember { mutableStateOf(false) }
     // The field edits a TextFieldValue that follows the prompt (as the message box does), so the key handler can see an IME composition.
@@ -464,6 +466,7 @@ internal fun NewThreadSheetContent(
             DictationActionRow(dictationTarget, ::insertDictation, actionRowPadding, editable = promptEditable) { Row(Modifier.fillMaxWidth().then(actionRowPadding), verticalAlignment = Alignment.CenterVertically) {
                 if (attachmentHold != null) Text(attachmentHold, Modifier.weight(1f).padding(start = 8.dp).testTag("attachment-hold-notice"), style = TrefoilType.meta.copy(fontSize = 12.sp), color = c.amber)
                 else if (clone != null) Text(CLONE_HOLD, Modifier.weight(1f).padding(start = 8.dp).testTag("clone-hold-notice"), style = TrefoilType.meta.copy(fontSize = 12.sp), color = c.amber)
+                else if (cloneStatusLoading) Text(CLONE_STATUS_HOLD, Modifier.weight(1f).padding(start = 8.dp).testTag("clone-status-hold-notice"), style = TrefoilType.meta.copy(fontSize = 12.sp), color = c.muted)
                 else Spacer(Modifier.weight(1f))
                 AttachButton(attachmentKey)
                 DictationMicButton(dictationTarget, enabled = promptEditable,

@@ -27,7 +27,9 @@ fun List<SavedEnvironment>.pinnedFirst(): List<SavedEnvironment> = sortedByDesce
 @Serializable
 data class Project(val id: String, val title: String, val path: String = "",
     /** T3 `isScratchProject`: the server's scratch workspace (or a project the wire marks `isScratch`); it never changes project. */
-    val isScratch: Boolean = false)
+    val isScratch: Boolean = false,
+    /** T3 `repositoryIdentity.canonicalKey` (see [RepositoryKeys]); null for a folder with no remote or an older server. */
+    val repositoryKey: String? = null)
 data class ThreadTarget(val environmentId: String, val threadId: String)
 enum class ThreadAction { Settle, Unsettle, Pin, Unpin, Rename, Snooze, Wake, MarkUnread }
 /** The pending undo of the last settle; [count] rows when it was a bulk settle, [target] being the first of them. */
@@ -428,6 +430,8 @@ data class ClientState(
     val addProjectConfig: AddProjectConfig? = null,
     /** `subscribeProjectClones` of the live connection, by project id. Cleared on disconnect and environment switch. */
     val projectClones: Map<String, ProjectCloneProgress> = emptyMap(),
+    /** The live connection's clone stream answered (or ended, or is not offered): until then [projectClones] may be missing a running clone. */
+    val projectClonesLoaded: Boolean = false,
     /** Session grants `filesystem:read` (folder browsing for add project). */
     val canReadFiles: Boolean = false,
 ) {

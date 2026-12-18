@@ -42,7 +42,12 @@ data class AddProjectFlow(
     val creating: Boolean = false,
     val settled: Boolean = false,
     val error: String? = null,
+    /** The repository to clone is already a project of this environment: nothing is cloned, the sheet offers to open it. */
+    val alreadyAdded: AlreadyAddedProject? = null,
 )
+
+/** An existing project whose `repositoryIdentity.canonicalKey` matches the repository about to be cloned. */
+data class AlreadyAddedProject(val projectId: String, val title: String)
 
 /** A project that arrived in the shell and should open in a new-thread draft. */
 data class AddedProject(val environmentId: String, val projectId: String)
@@ -76,6 +81,8 @@ interface AddProjectActions {
     fun lookup(flowId: String, input: String) {}
     fun browse(flowId: String, directory: String) {}
     fun clone(flowId: String, destination: String) {}
+    /** Opens [AddProjectFlow.alreadyAdded] in a new-thread draft instead of cloning it again. */
+    fun openAlreadyAdded(flowId: String) {}
     fun addFolder(flowId: String, path: String) {}
     fun createProject(flowId: String, name: String) {}
     fun consumeAdded() {}
@@ -95,11 +102,15 @@ internal const val ADD_PROJECT_NOT_ARRIVED =
     "The project was created but has not reached this device yet. It will appear in the project list once the connection catches up."
 internal const val CLONE_ACTION_UNKNOWN = "That may or may not have happened. Check the project before trying again."
 internal const val CLONE_ACTION_IGNORED = "Nothing changed. The clone may have already moved on."
+/** How long an uncertain create keeps watching (read-only, across reconnects) for the project id it sent. */
+internal const val ADD_PROJECT_RECONCILE_MILLIS = 10 * 60_000L
 
 private sealed interface Sent {
     data class Created(val project: CreatedProject) : Sent
-    data class Existing(val projectId: String) : Sent
 }
+
+/** How a write that did not return ended. [mayExist]: it may have happened; [projectId]: the id it sent, to reconcile by. */
+private data class Failure(val message: String, val mayExist: Boolean, val projectId: String? = null)
 
 /**
  * Adds a project to the connected environment: an existing folder, a new repository from a name, or a clone. Every write is
@@ -191,7 +202,21 @@ class AddProjectController(
 
     override fun editRepository(flowId: String) {
         lookupJob?.cancel()
-        edit(flowId) { if (it.lookingUp || it.error != null) it.copy(lookingUp = false, error = null) else it }
+        edit(flowId) { if (it.lookingUp || it.error != null || it.alreadyAdded != null) it.copy(lookingUp = false, error = null, alreadyAdded = null) else it }
+    }
+
+    /** The project of [environmentId] that already holds the repository of [remoteUrl] (T3 `repositoryKeyFromRemote`). */
+    private fun alreadyAdded(environmentId: String, remoteUrl: String): AlreadyAddedProject? {
+        val current = client.state.value.takeIf { it.environment?.id == environmentId } ?: return null
+        val key = RepositoryKeys.fromRemote(remoteUrl)
+        return current.projects.firstOrNull { !it.isScratch && it.repositoryKey?.trim()?.lowercase() == key }?.let { AlreadyAddedProject(it.id, it.title) }
+    }
+
+    override fun openAlreadyAdded(flowId: String) {
+        val flow = flow(flowId)?.takeIf { !it.creating && !it.settled } ?: return
+        val existing = flow.alreadyAdded ?: return
+        if (client.state.value.projects.none { it.id == existing.projectId }) { edit(flowId) { it.copy(alreadyAdded = null) }; return }
+        show(flowId, flow.environmentId, existing.projectId, message = null)
     }
 
     override fun lookup(flowId: String, input: String) {
@@ -199,26 +224,35 @@ class AddProjectController(
         val value = input.trim()
         if (value.isEmpty()) return
         val kind = flow.providerKind
+        // The field keeps no credentials; the URL to clone keeps what the user pasted.
+        val shown = AddProjectRules.withoutCredentials(value)
         if (kind == null) {
             val url = AddProjectRules.normalizePastedCloneUrl(value)
-            edit(flowId) { it.copy(step = AddProjectStep.Destination, repositoryInput = value, remoteUrl = url, repository = null, browse = AddProjectBrowse(), error = null) }
+            val existing = alreadyAdded(flow.environmentId, url)
+            edit(flowId) {
+                if (existing != null) it.copy(repositoryInput = shown, alreadyAdded = existing, error = null)
+                else it.copy(step = AddProjectStep.Destination, repositoryInput = shown, remoteUrl = url, repository = null, browse = AddProjectBrowse(), error = null, alreadyAdded = null)
+            }
             return
         }
-        AddProjectRules.repositoryInputError(kind, value)?.let { message -> edit(flowId) { it.copy(repositoryInput = value, error = message) }; return }
+        AddProjectRules.repositoryInputError(kind, value)?.let { message -> edit(flowId) { it.copy(repositoryInput = shown, error = message) }; return }
         if (!client.state.value.canCloneProjects) { edit(flowId) { it.copy(error = ADD_PROJECT_UNAVAILABLE) }; return }
         lookupJob?.cancel()
-        edit(flowId) { it.copy(repositoryInput = value, lookingUp = true, error = null) }
+        edit(flowId) { it.copy(repositoryInput = shown, lookingUp = true, error = null, alreadyAdded = null) }
         lookupJob = scope.launch {
             var message: String? = null
             val found = try { client.lookupRepository(flow.environmentId, kind, value) }
             catch (e: CancellationException) { throw e }
             catch (e: ProjectCreationRefused) { message = e.message; null }
             catch (_: Exception) { null }
+            val url = found?.let(AddProjectRules::defaultCloneUrl)
+            val existing = url?.let { alreadyAdded(flow.environmentId, it) }
             edit(flowId) {
                 when {
                     it.step != AddProjectStep.Repository || it.providerKind != kind -> it
-                    found == null -> it.copy(lookingUp = false, error = message ?: "Could not look up the repository.")
-                    else -> it.copy(step = AddProjectStep.Destination, lookingUp = false, repository = found, remoteUrl = AddProjectRules.defaultCloneUrl(found), browse = AddProjectBrowse())
+                    found == null || url == null -> it.copy(lookingUp = false, error = message ?: "Could not look up the repository.")
+                    existing != null -> it.copy(lookingUp = false, alreadyAdded = existing)
+                    else -> it.copy(step = AddProjectStep.Destination, lookingUp = false, repository = found, remoteUrl = url, browse = AddProjectBrowse())
                 }
             }
         }
@@ -244,6 +278,12 @@ class AddProjectController(
         val path = destination.trim()
         if (!validPath(flowId, path)) return
         if (!client.state.value.canCloneProjects) { edit(flowId) { it.copy(error = ADD_PROJECT_UNAVAILABLE) }; return }
+        // A project for this repository may have arrived since the lookup: open it rather than clone it twice.
+        alreadyAdded(flow.environmentId, flow.remoteUrl)?.let { existing ->
+            lookupJob?.cancel(); browseJob?.cancel()
+            edit(flowId) { it.copy(step = AddProjectStep.Repository, alreadyAdded = existing, browse = AddProjectBrowse(), error = null) }
+            return
+        }
         create(flowId) { environmentId ->
             Sent.Created(client.startProjectClone(environmentId, flow.remoteUrl, path, AddProjectRules.titleFromPath(path), flow.repository))
         }
@@ -252,10 +292,8 @@ class AddProjectController(
     override fun addFolder(flowId: String, path: String) {
         val folder = path.trim()
         if (flow(flowId)?.step != AddProjectStep.LocalFolder || !validPath(flowId, folder)) return
-        create(flowId) { environmentId ->
-            val existing = existingProject(environmentId, folder)
-            if (existing != null) Sent.Existing(existing) else Sent.Created(client.addLocalProject(environmentId, folder))
-        }
+        // The session opens an already added folder (`~` and trailing separators normalised) instead of adding it twice.
+        create(flowId) { environmentId -> Sent.Created(client.addLocalProject(environmentId, folder)) }
     }
 
     override fun createProject(flowId: String, name: String) {
@@ -269,22 +307,6 @@ class AddProjectController(
         val message = AddProjectRules.resolvePathError(path, windows) ?: return true
         edit(flowId) { it.copy(error = message) }
         return false
-    }
-
-    /** The project already registered at [path] (`~` expanded by asking the host for its home). */
-    private suspend fun existingProject(environmentId: String, path: String): String? {
-        var folder = path
-        if (path == "~" || path.startsWith("~/") || path.startsWith("~\\")) {
-            if (client.state.value.canReadFiles) {
-                val home = try { client.browseDirectories(environmentId, "~").parentPath }
-                catch (e: CancellationException) { throw e }
-                catch (_: Exception) { null }
-                if (home != null) folder = home.trimEnd('/', '\\') + path.drop(1)
-            }
-        }
-        val current = client.state.value.takeIf { it.environment?.id == environmentId } ?: return null
-        val wanted = folder.trimEnd('/', '\\')
-        return current.projects.firstOrNull { !it.isScratch && it.path.isNotEmpty() && it.path.trimEnd('/', '\\') == wanted }?.id
     }
 
     private fun create(flowId: String, send: suspend (String) -> Sent) {
@@ -301,15 +323,15 @@ class AddProjectController(
         if (!_state.compareAndSet(before, before.copy(writing = before.writing + environmentId, flow = flow.copy(creating = true, error = null)))) return
         val job = scope.launch {
             var sent: Sent? = null
-            // A failure text and whether the write may have happened.
-            val failure: Pair<String, Boolean>? = try { track { sent = send(environmentId) }; null }
+            val failure: Failure? = try { track { sent = send(environmentId) }; null }
             catch (e: CancellationException) { throw e }
-            catch (e: ProjectCreationRefused) { (e.message ?: "Could not add the project.") to false }
-            catch (_: UncertainOutcomeException) { ADD_PROJECT_UNKNOWN to true }
-            // Anything else failed before the command was sent.
-            catch (_: Exception) { ADD_PROJECT_NOT_SENT to false }
+            catch (e: ProjectCreationRefused) { Failure(e.message ?: "Could not add the project.", mayExist = false) }
+            catch (_: ProjectCreationNotSent) { Failure(ADD_PROJECT_NOT_SENT, mayExist = false) }
+            catch (e: ProjectCreationUncertain) { Failure(ADD_PROJECT_UNKNOWN, mayExist = true, projectId = e.projectId) }
+            // Anything else may have failed after the command left: the outcome is unknown.
+            catch (_: Exception) { Failure(ADD_PROJECT_UNKNOWN, mayExist = true) }
             when (val result = sent) {
-                is Sent.Existing -> { notify("Project already exists"); show(flowId, environmentId, result.projectId, message = null) }
+                is Sent.Created if result.project.existing -> { notify("Project already exists"); show(flowId, environmentId, result.project.projectId, message = null) }
                 is Sent.Created -> {
                     if (result.project.commitError != null) notify("Created without a first commit")
                     val arrived = try { client.awaitProject(environmentId, result.project.projectId) }
@@ -318,12 +340,13 @@ class AddProjectController(
                     if (arrived) show(flowId, environmentId, result.project.projectId, message = "Project added") else settle(flowId, ADD_PROJECT_NOT_ARRIVED)
                 }
                 null -> if (failure != null) {
-                    if (failure.second) {
-                        settle(flowId, failure.first)
+                    if (failure.mayExist) {
+                        settle(flowId, failure.message)
+                        failure.projectId?.let { reconcile(flowId, environmentId, it) }
                         // Read-only: brings the project into the list if it was created.
                         try { client.refreshThreads() } catch (e: CancellationException) { throw e } catch (_: Exception) { }
-                    } else if (flow(flowId) != null) edit(flowId) { it.copy(creating = false, error = failure.first) }
-                    else notify(failure.first)
+                    } else if (flow(flowId) != null) edit(flowId) { it.copy(creating = false, error = failure.message) }
+                    else notify(failure.message)
                 }
             }
         }
@@ -332,6 +355,19 @@ class AddProjectController(
                 val open = s.flow?.takeIf { it.id == flowId && cause != null }
                 s.copy(writing = s.writing - environmentId, flow = if (open == null) s.flow else open.copy(creating = false, settled = true, error = ADD_PROJECT_UNKNOWN))
             }
+        }
+    }
+
+    /**
+     * Watches (read-only, across reconnects) for the project id an uncertain write sent; nothing is resent. When it appears the
+     * still-open sheet opens its draft, otherwise "Project added" is reported. If it never appears the "may not" message stands.
+     */
+    private fun reconcile(flowId: String, environmentId: String, projectId: String) {
+        scope.launch {
+            val arrived = try { client.awaitProject(environmentId, projectId, ADD_PROJECT_RECONCILE_MILLIS) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { false }
+            if (arrived) show(flowId, environmentId, projectId, message = "Project added")
         }
     }
 
@@ -374,8 +410,9 @@ class AddProjectController(
             val error = try { track { applied = send() }; if (applied) null else CLONE_ACTION_IGNORED }
             catch (e: CancellationException) { throw e }
             catch (e: ProjectCreationRefused) { e.message ?: "The server refused that." }
-            catch (_: UncertainOutcomeException) { CLONE_ACTION_UNKNOWN }
-            catch (_: Exception) { ADD_PROJECT_NOT_SENT }
+            catch (_: ProjectCreationNotSent) { ADD_PROJECT_NOT_SENT }
+            // Anything else may have failed after the command left.
+            catch (_: Exception) { CLONE_ACTION_UNKNOWN }
             if (error != null) _state.update { it.copy(clones = it.clones + (key to CloneActionState(error = error, phase = phase))) }
         }
         job.invokeOnCompletion {

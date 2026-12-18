@@ -48,8 +48,14 @@ data class ProjectCloneProgress(
     val error: String?, val sequence: Long,
 )
 
-/** A project the server created. [commitError]: `projects.createNew` made it without a first commit (non-blocking). */
-data class CreatedProject(val projectId: String, val workspaceRoot: String, val commitError: String? = null)
+/**
+ * A project the server created. [commitError]: `projects.createNew` made it without a first commit (non-blocking).
+ * [existing]: the folder was already a project, so nothing was sent and [projectId] is that project.
+ */
+data class CreatedProject(val projectId: String, val workspaceRoot: String, val commitError: String? = null, val existing: Boolean = false)
+
+/** An add-project write that was never sent (offline, stale or the machine changed): safe to try again. */
+class ProjectCreationNotSent(message: String = "Reconnect and try again; nothing was sent") : IllegalStateException(message)
 
 /** Refusals are definite: nothing changed on the server. [message] is the server's reason, safe to show. */
 class ProjectCreationRefused(message: String) : IllegalStateException(message)

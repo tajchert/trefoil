@@ -93,9 +93,7 @@ class ProjectCreationSessionTest {
         assertEquals(json("""{"type":"project.delete","commandId":"c","projectId":"p"}"""), projectDeletePayload("c", "p"))
         assertEquals(json("""{"name":"Demo"}"""), createNewProjectPayload("Demo"))
         assertEquals(json("""{"projectId":"p","title":"demo","createdAt":"t","remoteUrl":"https://x/y.git","destinationPath":"/d"}"""),
-            projectCloneStartPayload("p", "demo", "t", "https://x/y.git", "/d", null))
-        assertEquals(json("""{"projectId":"p","title":"demo","createdAt":"t","provider":"github","repository":"octo/demo","remoteUrl":"u","destinationPath":"/d"}"""),
-            projectCloneStartPayload("p", "demo", "t", "u", "/d", RepositoryInfo("github", "octo/demo", "u", "s")))
+            projectCloneStartPayload("p", "demo", "t", "https://x/y.git", "/d"))
         assertEquals(json("""{"projectId":"p"}"""), projectClonePayload("p"))
         assertTrue(cloneApplied(json("""{"applied":true}"""))); assertFalse(cloneApplied(json("""{"applied":"true"}""")))
         assertEquals("SourceControlRepositoryError has no message on the wire", "Repository not found",
@@ -109,6 +107,7 @@ class ProjectCreationSessionTest {
         val permissions: String = """"orchestration:read","orchestration:operate","source-control:write","filesystem:read"""",
         requestTimeoutMillis: Long = 30_000,
         newProjectsRoot: String? = "/home/dev/projects",
+        val shellProjects: String = """[{"id":"p","title":"P","workspaceRoot":"/w"}]""",
     ) : AutoCloseable {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val client = T3Client(scope, requestTimeoutMillis = requestTimeoutMillis)
@@ -144,7 +143,7 @@ class ProjectCreationSessionTest {
                             when (val tag = frame.string("tag")) {
                                 "server.getConfig" -> complete(webSocket, id, config)
                                 "subscribeServerConfig" -> chunk(webSocket, id, """{"version":1,"type":"snapshot","config":$config}""")
-                                "orchestration.subscribeShell" -> chunk(webSocket, id, """{"kind":"snapshot","snapshot":{"snapshotSequence":10,"projects":[{"id":"p","title":"P","workspaceRoot":"/w"}],"threads":[]}},{"kind":"synchronized"}""")
+                                "orchestration.subscribeShell" -> chunk(webSocket, id, """{"kind":"snapshot","snapshot":{"snapshotSequence":10,"projects":$shellProjects,"threads":[]}},{"kind":"synchronized"}""")
                                 "subscribeProjectClones" -> {
                                     calls += tag to frame.obj("payload")
                                     cloneSocket = webSocket to id
@@ -234,7 +233,8 @@ class ProjectCreationSessionTest {
     @Test fun anAlreadyAddedFolderSkipsTheWrite() = runBlocking<Unit> {
         Fixture().use { f ->
             f.connect()
-            assertEquals(CreatedProject("p", "/w"), f.client.addLocalProject("env", "/w/"))
+            assertEquals(CreatedProject("p", "/w", existing = true), f.client.addLocalProject("env", "/w/"))
+            assertEquals(CreatedProject("p", "/w", existing = true), f.client.addLocalProject("env", "/w"))
             assertTrue(f.calls("projects.mutate").isEmpty())
         }
     }
@@ -279,11 +279,11 @@ class ProjectCreationSessionTest {
     @Test fun nothingIsSentWhileDisconnectedOrOnAnotherMachine() = runBlocking<Unit> {
         Fixture().use { f ->
             f.connect()
-            assertTrue(runCatching { f.client.addLocalProject("other", "/x") }.isFailure)
+            assertTrue(runCatching { f.client.addLocalProject("other", "/x") }.exceptionOrNull() is ProjectCreationNotSent)
             assertTrue(runCatching { f.client.createNewProject("other", "Demo") }.isFailure)
             f.client.disconnect()
             val offline = runCatching { f.client.createNewProject("env", "Demo") }.exceptionOrNull()
-            assertTrue("$offline", offline is IllegalStateException && offline !is ProjectCreationRefused && offline !is UncertainOutcomeException)
+            assertTrue("$offline", offline is ProjectCreationNotSent)
             assertTrue(runCatching { f.client.startProjectClone("env", "u", "/d", "d", null) }.isFailure)
             assertTrue(runCatching { f.client.browseDirectories("env", "~") }.isFailure)
             assertTrue(f.calls.none { it.first != "subscribeProjectClones" })
@@ -319,7 +319,8 @@ class ProjectCreationSessionTest {
             val sent = f.calls("projectClone.start").single()
             assertEquals(clone.projectId, sent.string("projectId"))
             assertEquals("Home expands on the host through filesystem.browse", "/home/dev/code/demo", sent.string("destinationPath"))
-            assertEquals("octo/demo", sent.string("repository")); assertEquals("github", sent.string("provider"))
+            assertNull("Only remoteUrl names the repository (T3 mobile)", sent["repository"]); assertNull(sent["provider"])
+            assertEquals("https://github.com/octo/demo.git", sent.string("remoteUrl"))
             assertTrue(runCatching { java.time.Instant.parse(sent.string("createdAt")) }.isSuccess)
             assertEquals("/home/dev/code/demo", clone.workspaceRoot)
             assertTrue(f.client.cancelProjectClone("env", clone.projectId))
@@ -328,6 +329,48 @@ class ProjectCreationSessionTest {
             f.client.removeProject("env", clone.projectId)
             val delete = f.calls("projects.mutate").single()
             assertEquals("project.delete", delete.string("type")); assertNull(delete["force"])
+        }
+    }
+
+    @Test fun projectRepositoryIdentityParsesAndToleratesAbsence() {
+        val project = fixture().getValue("shellProjectWithRepositoryIdentity").jsonObject
+        assertEquals("github.com/octo/demo", projectRepositoryKey(project))
+        assertTrue(RepositoryKeys.sameRepository(projectRepositoryKey(project), "git@github.com:octo/demo.git"))
+        assertNull(projectRepositoryKey(json("""{"id":"p","repositoryIdentity":null}""")))
+        assertNull(projectRepositoryKey(json("""{"id":"p"}""")))
+        assertNull(projectRepositoryKey(json("""{"repositoryIdentity":{"canonicalKey":"  "}}""")))
+        assertEquals("gitlab.com/g/p", projectRepositoryKey(json("""{"repositoryIdentity":{"_tag":"Some","value":{"canonicalKey":"gitlab.com/g/p"}}}""")))
+    }
+
+    @Test fun shellProjectsCarryTheirRepositoryKey() = runBlocking<Unit> {
+        val identity = fixture().getValue("shellProjectWithRepositoryIdentity").toString()
+        Fixture(shellProjects = """[{"id":"p","title":"P","workspaceRoot":"/w"},$identity]""").use { f ->
+            f.connect()
+            val projects = withTimeout(10_000) { f.client.state.first { it.projects.size == 2 } }.projects
+            assertNull(projects.single { it.id == "p" }.repositoryKey)
+            assertEquals("github.com/octo/demo", projects.single { it.id == "p-demo" }.repositoryKey)
+        }
+    }
+
+    @Test fun settingsBeforeAnyConfigAreKept() {
+        val settings = json("""{"addProjectBaseDirectory":"~/src","ghqCloneLayout":true}""")
+        val alone = addProjectSourceWithSettings(null, settings)
+        assertEquals("~/src", addProjectConfig(alone).baseDirectory); assertTrue(addProjectConfig(alone).ghqCloneLayout)
+        val merged = addProjectSourceWithSettings(json("""{"newProjectsRoot":"/p","settings":{"addProjectBaseDirectory":"~/old"}}"""), settings)
+        assertEquals("/p", addProjectConfig(merged).newProjectsRoot); assertEquals("~/src", addProjectConfig(merged).baseDirectory)
+    }
+
+    @Test fun cloneStreamMarksItselfLoadedPerConnection() = runBlocking<Unit> {
+        Fixture().use { f ->
+            f.connect()
+            withTimeout(10_000) { f.client.state.first { it.projectClonesLoaded } }
+            f.client.disconnect()
+            assertFalse(f.client.state.value.projectClonesLoaded)
+        }
+        Fixture(capabilities = "").use { f ->
+            f.connect()
+            delay(200)
+            assertFalse("Without clone tracking there is no stream to wait for (Start is not held)", f.client.state.value.projectClonesLoaded)
         }
     }
 

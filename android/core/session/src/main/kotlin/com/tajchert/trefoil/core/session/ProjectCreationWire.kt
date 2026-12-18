@@ -164,13 +164,25 @@ internal fun createdProject(reply: JsonElement): CreatedProject {
     return CreatedProject(row.wireText("projectId") ?: error("Invalid project reply"), row.wireText("workspaceRoot").orEmpty(), row["commitError"].optionText())
 }
 
-/** `projectClone.start` (T3 mobile sends `remoteUrl`; `provider`/`repository` add the looked-up repository). */
-internal fun projectCloneStartPayload(projectId: String, title: String, createdAt: String, remoteUrl: String, destinationPath: String, repository: RepositoryInfo?): JsonObject =
+/** `projectClone.start` as T3 mobile sends it: only `remoteUrl` names the repository, so the URL shown is the URL cloned. */
+internal fun projectCloneStartPayload(projectId: String, title: String, createdAt: String, remoteUrl: String, destinationPath: String): JsonObject =
     buildJsonObject {
         put("projectId", projectId); put("title", title); put("createdAt", createdAt)
-        if (repository != null) { put("provider", repository.provider); put("repository", repository.nameWithOwner) }
         put("remoteUrl", remoteUrl); put("destinationPath", destinationPath)
     }
+
+/**
+ * The add-project source after a `settingsUpdated` [settings]: the last config with its settings replaced, or the settings alone
+ * when no config arrived yet (never dropped; the next snapshot replaces it whole).
+ */
+internal fun addProjectSourceWithSettings(source: JsonObject?, settings: JsonObject): JsonObject = JsonObject(source.orEmpty() + ("settings" to settings))
+
+/** `OrchestrationProject.repositoryIdentity.canonicalKey` (optional, nullable, additive fields ignored); null when absent or blank. */
+internal fun projectRepositoryKey(project: JsonObject): String? =
+    (project["repositoryIdentity"] as? JsonObject)
+        // Tolerates an Effect Option encoding of the identity too.
+        ?.let { identity -> if (identity.wireText("_tag") == "Some") identity["value"] as? JsonObject else identity }
+        ?.wireText("canonicalKey")
 
 internal fun projectClonePayload(projectId: String): JsonObject = buildJsonObject { put("projectId", projectId) }
 

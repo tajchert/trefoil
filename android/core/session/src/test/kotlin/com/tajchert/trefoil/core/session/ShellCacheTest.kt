@@ -33,9 +33,9 @@ class ShellCacheTest {
             "ThreadSummary" to ThreadSummary.serializer().descriptor.elementNames.toList(),
             "CachedShellCursor" to CachedShellCursor.serializer().descriptor.elementNames.toList(),
         )
-        assertEquals("Bump ShellCacheCodec.VERSION when the persisted fields change", 11, ShellCacheCodec.VERSION)
+        assertEquals("Bump ShellCacheCodec.VERSION when the persisted fields change", 12, ShellCacheCodec.VERSION)
         assertEquals("Persisted fields changed: bump ShellCacheCodec.VERSION, then update this list", mapOf(
-            "Project" to listOf("id", "title", "path", "isScratch"),
+            "Project" to listOf("id", "title", "path", "isScratch", "repositoryKey"),
             "ThreadSummary" to listOf("id", "projectId", "title", "status", "createdAt", "updatedAt", "latestUserMessageAt",
                 "latestUserAuthoredMessageAt", "archivedAt", "archived", "pinnedAt", "settledAt", "settledOverride", "activeOrderKey",
                 "pinOrderKey", "pendingRequestKind", "latestMessage", "branch", "model", "blockedOnThreadWait", "activityRunStatus",

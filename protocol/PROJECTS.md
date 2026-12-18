@@ -126,6 +126,18 @@ These are pure rules ported from the upstream mobile app. They live in Trefoil's
   `defaultModelSelection: null`. Project creation never creates a thread.
 - **Existing project.** If the resolved path equals an existing project's `workspaceRoot`, skip the RPC and continue
   to a draft for that project. For a clone, do this only when the repository matches.
+- **Repository identity (Trefoil dedupe).** Shell projects may carry `repositoryIdentity` (plain or as an Option
+  `Some`) with `canonicalKey`, e.g. `github.com/octo/demo`. Absent or blank means no key. Trefoil computes the key of
+  a remote with `RepositoryKeys.fromRemote` (port of `repositoryKeyFromRemote`) and, before any clone, opens the
+  project of the same environment whose key matches instead of cloning. This is broader than upstream, which compares
+  keys only when a project already sits at the destination path. Fixture: `add-project.json`
+  `shellProjectWithRepositoryIdentity`.
+- **Clone start payload.** Trefoil sends only `remoteUrl` and `destinationPath` (plus ids, title, `createdAt`), never
+  `provider` or `repository`, so the server clones exactly the URL shown.
+- **Settings before config.** A `settingsUpdated` event that arrives before the server config is kept and merged when
+  the config lands; it is never dropped.
+- **Clone status.** Until `subscribeProjectClones` has answered on the current connection, Start on the new-thread
+  sheet holds, so a thread never starts in a project whose clone may still be running.
 
 ## Upstream file paths at the pin
 
