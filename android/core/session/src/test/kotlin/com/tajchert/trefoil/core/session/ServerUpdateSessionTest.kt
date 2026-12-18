@@ -47,6 +47,7 @@ class ServerUpdateSessionTest {
         assertFalse("A server with serverUpdateScope wants the scope itself",
             grantsEnvironmentMaintain(json("""{"authenticated":true,"scopes":["orchestration:operate"],"auth":{"serverUpdateScope":"environment:maintain"}}""")))
         assertFalse(grantsEnvironmentMaintain(json("""{"authenticated":false,"permissions":["environment:maintain"]}""")))
+        assertFalse("A session that does not say it is authenticated grants nothing", grantsEnvironmentMaintain(json("""{"permissions":["environment:maintain"]}""")))
     }
 
     @Test fun wireShapesMatchTheFixtures() {
@@ -98,6 +99,10 @@ class ServerUpdateSessionTest {
         val client: T3Client
         val calls = CopyOnWriteArrayList<Pair<String, JsonObject>>()
         val githubRequests = CopyOnWriteArrayList<RecordedRequest>()
+        /** Request ids of update requests, and every Interrupt the client sent. */
+        val updateIds = CopyOnWriteArrayList<String>()
+        val interrupts = CopyOnWriteArrayList<String>()
+        fun updateInterrupted() = interrupts.any { it in updateIds }
         @Volatile var socket: WebSocket? = null
         /** Answers one update request; it may send chunks, an Exit, or drop the socket. */
         @Volatile var onUpdate: (WebSocket, String) -> Unit = { ws, id ->
@@ -123,6 +128,7 @@ class ServerUpdateSessionTest {
                         override fun onMessage(webSocket: WebSocket, text: String) {
                             val frame = EffectRpc.decode(text).single()
                             if (frame.string("_tag") == "Ping") { webSocket.send("""{"_tag":"Pong"}"""); return }
+                            if (frame.string("_tag") == "Interrupt") { interrupts += frame.string("requestId"); return }
                             if (frame.string("_tag") != "Request") return
                             val id = frame.string("id")
                             when (val tag = frame.string("tag")) {
@@ -131,7 +137,7 @@ class ServerUpdateSessionTest {
                                 "orchestration.subscribeShell" -> chunk(webSocket, id, """{"kind":"snapshot","snapshot":{"snapshotSequence":10,"projects":[],"threads":[]}},{"kind":"synchronized"}""")
                                 "server.getNpmRelease" -> { calls += tag to frame.obj("payload"); complete(webSocket, id, npmReply) }
                                 "subscribeServerLifecycle" -> { calls += tag to frame.obj("payload"); chunk(webSocket, id, """{"version":1,"sequence":1,"type":"welcome","payload":{}}"""); chunk(webSocket, id, lifecycle) }
-                                "server.updateServerWithProgress", "server.updateServer" -> { calls += tag to frame.obj("payload"); onUpdate(webSocket, id) }
+                                "server.updateServerWithProgress", "server.updateServer" -> { calls += tag to frame.obj("payload"); updateIds += id; onUpdate(webSocket, id) }
                             }
                         }
                     })
@@ -224,6 +230,33 @@ class ServerUpdateSessionTest {
             f.onUpdate = { ws, id -> Fixture.chunk(ws, id, """{"type":"progress","stage":"downloading"}"""); Fixture.complete(ws, id, "null") }
             val error = runCatching { f.update() }.exceptionOrNull()
             assertTrue("$error", error is ServerUpdateException)
+        }
+    }
+
+    @Test fun aSilentUpdateTimesOutWithoutInterruptingTheInstall() = runBlocking<Unit> {
+        Fixture(serverUpdateTimeoutMillis = 500).use { f ->
+            f.connect()
+            f.onUpdate = { ws, id -> Fixture.chunk(ws, id, """{"type":"progress","stage":"downloading"}""") }
+            assertTrue(runCatching { f.update() }.exceptionOrNull() is UncertainOutcomeException)
+            delay(200)
+            assertTrue("The update request is never interrupted", !f.updateInterrupted())
+            assertEquals(ConnectionStatus.Connected, f.client.state.value.connection)
+        }
+        Fixture(capabilities = """"serverSelfUpdate":"respawn"""", serverUpdateTimeoutMillis = 500).use { f ->
+            f.connect()
+            f.onUpdate = { _, _ -> }
+            assertTrue(runCatching { f.update() }.exceptionOrNull() is UncertainOutcomeException)
+            delay(200)
+            assertTrue("The unary update request is never interrupted", !f.updateInterrupted())
+        }
+        Fixture().use { f ->
+            f.connect()
+            f.onUpdate = { _, _ -> }
+            val job = launch(Dispatchers.Default) { runCatching { f.update() } }
+            withTimeout(10_000) { while (f.calls("server.updateServerWithProgress").isEmpty()) delay(20) }
+            job.cancelAndJoin()
+            delay(200)
+            assertTrue("Leaving the screen never interrupts the update", !f.updateInterrupted())
         }
     }
 

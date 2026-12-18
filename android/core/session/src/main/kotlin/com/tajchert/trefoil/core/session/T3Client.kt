@@ -1492,7 +1492,8 @@ class T3Client(
     }
     /** [onSent] runs (under [lifecycleLock]) once the request frame is on the socket: failures before it were never sent. */
     /** [onSettled] runs where the request settles (a reply under [lifecycleLock]), even if the caller was cancelled meanwhile. */
-    private suspend fun rpc(tag: String, payload: JsonObject, epoch: Long = generation, guard: () -> Boolean = { true }, timeoutMillis: Long = requestTimeoutMillis, onSent: () -> Unit = {}, onSettled: ((Throwable?) -> Unit)? = null): JsonElement {
+    /** [interruptOnAbandon] false leaves a request the caller stops waiting for running on the server (a server update). */
+    private suspend fun rpc(tag: String, payload: JsonObject, epoch: Long = generation, guard: () -> Boolean = { true }, timeoutMillis: Long = requestTimeoutMillis, onSent: () -> Unit = {}, onSettled: ((Throwable?) -> Unit)? = null, interruptOnAbandon: Boolean = true): JsonElement {
         check(pending.size < 64) { "Too many outstanding requests" }
         val id = serial.incrementAndGet().toString()
         val result = CompletableDeferred<JsonElement>()
@@ -1505,7 +1506,7 @@ class T3Client(
             if (epoch != generation || !guard()) throw CommandNotSent()
             send(EffectRpc.request(id, tag, payload)); sent = true; onSent()
         }; return withTimeoutOrNull(timeoutMillis) { result.await() } ?: throw RequestTimedOut() }
-        finally { if (pending.remove(id) != null && sent) runCatching { send(EffectRpc.signal("Interrupt", id)) } }
+        finally { if (pending.remove(id) != null && sent && interruptOnAbandon) runCatching { send(EffectRpc.signal("Interrupt", id)) } }
     }
     private fun subscribe(tag: String, payload: JsonObject, handler: (JsonObject) -> Unit): String {
         val id = serial.incrementAndGet().toString(); streams[id] = handler
@@ -3923,7 +3924,8 @@ class T3Client(
                 }
             }
         } finally {
-            synchronized(lifecycleLock) { if (requestStreams.remove(id) != null) runCatching { send(EffectRpc.signal("Interrupt", id)) } }
+            // Stop listening only: an Interrupt could stop the server mid-install (T3 has no client timeout here).
+            synchronized(lifecycleLock) { requestStreams.remove(id) }
         }
         val accepted = complete
         if (!ended.isCompleted) return accepted ?: throw UncertainOutcomeException(SERVER_UPDATE_UNKNOWN)
@@ -3943,7 +3945,7 @@ class T3Client(
     /** Unary `server.updateServer`: older servers can drop the socket before their acknowledgement arrives. */
     private suspend fun updateUnary(epoch: Long, target: String, method: String, payload: JsonObject, guard: () -> Boolean): ServerUpdateAccepted {
         var sent = false
-        val reply = try { rpc("server.updateServer", payload, epoch, guard = guard, timeoutMillis = serverUpdateTimeoutMillis, onSent = { sent = true }) }
+        val reply = try { rpc("server.updateServer", payload, epoch, guard = guard, timeoutMillis = serverUpdateTimeoutMillis, onSent = { sent = true }, interruptOnAbandon = false) }
         catch (error: CancellationException) { throw error }
         catch (error: ServerRejected) { throw ServerUpdateException(serverUpdateRefusal(error.error) ?: SERVER_UPDATE_FAILED) }
         catch (error: Exception) {

@@ -58,7 +58,7 @@ private fun JsonObject.strings(key: String): List<String>? =
  * `scopes` grant, or, on servers whose `auth` descriptor predates `serverUpdateScope`, `orchestration:operate`.
  */
 internal fun grantsEnvironmentMaintain(session: JsonObject): Boolean {
-    if (session.boolField("authenticated") == false) return false
+    if (session.boolField("authenticated") != true) return false
     session.strings("permissions")?.let { return ENVIRONMENT_MAINTAIN_SCOPE in it }
     val scopes = session.strings("scopes").orEmpty()
     if (ENVIRONMENT_MAINTAIN_SCOPE in scopes) return true
