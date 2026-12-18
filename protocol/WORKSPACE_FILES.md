@@ -48,8 +48,8 @@ read is safe to repeat, so the screen offers Retry.
 
 | Kind | Source |
 |---|---|
-| Text and source | `projects.readFile`, highlighted with the app's code styling |
-| Markdown | `projects.readFile`, rendered like assistant prose |
+| Text and source | `projects.readFile`, monospace with line numbers and sideways scrolling; no syntax colouring (the app has none yet) |
+| Markdown | `projects.readFile`, rendered like assistant prose; a Source toggle shows the markup |
 | HTML | `projects.readFile` contents in the existing `html_render` WebView, no network subresources (upstream loads a signed asset URL, see commit `eea23ed79f6`); a Source toggle shows the markup |
 | Images (png, jpg, gif, webp, heic) | `assets.createUrl` `media-file` with the absolute path, downloaded into memory by the existing signed-file path (`FILES.md`) |
 | Anything else (SVG, archives, audio, video, PDF) | no inline preview; the file can still be added to the draft |
@@ -66,4 +66,6 @@ connection is down.
 
 `protocol/fixtures/workspace-list-entries.json`, `workspace-read-file.json` and `workspace-read-file-truncated.json` back
 `WorkspaceFilesWireTest` (`:core:session:test`); tree order, file kinds and mention text are in `WorkspaceFilesTest`
-(`:core:model:test`).
+(`:core:model:test`). The app side (directory loading, per-directory failures, stale-selection guard, the mention text and the
+workspace root) is in `WorkspaceFilesControllerTest` and `FileMentionInsertTest` (`:app:testDebugUnitTest`); the screens are
+`FilesScreenshots.kt`.

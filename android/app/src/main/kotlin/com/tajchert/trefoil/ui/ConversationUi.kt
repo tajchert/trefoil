@@ -164,6 +164,9 @@ internal fun Conversation(
     /** A thread reference waiting to be put into this conversation's composer ("Add to chat"); [onThreadReferenceInserted] once it was handled. */
     threadReferenceInsert: ThreadReferenceInsert? = null,
     onThreadReferenceInserted: () -> Unit = {},
+    /** A file mention waiting to be put into this conversation's composer (Files browser "Add to draft"); [onFileMentionInserted] once it was handled. */
+    fileMentionInsert: com.tajchert.trefoil.ui.files.FileMentionInsert? = null,
+    onFileMentionInserted: () -> Unit = {},
     /** Opens a tapped timeline link as an issue when it names a known one and returns true; false leaves it to the platform handler. */
     onOpenIssueLink: ((String) -> Boolean)? = null,
     /** Thread moves: the selected thread's move bar, `handoff_request` cards and their actions; see [HandoffUi]. */
@@ -368,6 +371,14 @@ internal fun Conversation(
         val next = addThreadReference(current, insert.reference, ComposerDraftStore.MAX_TEXT)
         if (next == null) sideNotice = noRoomForReference else if (next != current) editText(next)
         onThreadReferenceInserted()
+    }
+    LaunchedEffect(fileMentionInsert, composerDrafts.loaded, draft != null) {
+        val insert = fileMentionInsert ?: return@LaunchedEffect
+        if (draft != null || readOnly || !composerDrafts.loaded || insert.environmentId != environmentId || insert.threadId != state.selectedThreadId) return@LaunchedEffect
+        val current = if (!edited && text.isBlank()) editorKey?.let { composerDrafts.get(it)?.text }.orEmpty() else text
+        val next = com.tajchert.trefoil.ui.files.addFileMention(current, insert.mention, ComposerDraftStore.MAX_TEXT)
+        if (next == null) sideNotice = noRoomForReference else if (next != current) editText(next)
+        onFileMentionInserted()
     }
     // Survives recomposition and configuration change so the seed is never submitted twice.
     var seedHandled by rememberSaveable(seedPrompt) { mutableStateOf(false) }

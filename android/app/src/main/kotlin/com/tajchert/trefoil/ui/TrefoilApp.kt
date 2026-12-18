@@ -196,6 +196,8 @@ fun TrefoilApp(
     onCloseScreen: () -> Unit = {},
     isScreenAccessCurrent: (ScreenAccess) -> Boolean = { false },
     fileDownloadUi: FileDownloadUi = FileDownloadUi(),
+    /** The workspace Files browser; null hides it (previews, tests). */
+    workspaceFiles: com.tajchert.trefoil.ui.files.WorkspaceFilesCoordinator? = null,
     sendFailed: Flow<Unit> = emptyFlow(),
     onThreadAction: (ThreadTarget, ThreadAction, String?) -> Unit = { _, _, _ -> },
     onLoadOlderThreads: (String?) -> Unit = {},
@@ -286,6 +288,8 @@ fun TrefoilApp(
         var inspectorFrom by rememberSaveable { mutableStateOf(start.inspectorFrom) }
         // "Add to chat" from the Thread tab: a reference for the selected thread's composer, until that composer has taken it.
         var referenceInsert by remember { mutableStateOf<ThreadReferenceInsert?>(null) }
+        // "Add to draft" from the Files browser: a file mention for the selected thread's composer, until that composer has taken it.
+        var fileInsert by remember { mutableStateOf<com.tajchert.trefoil.ui.files.FileMentionInsert?>(null) }
         var inspectorParent by rememberSaveable { mutableStateOf(start.inspectorThreadId?.let { state.selectedThreadId }) }
         val dropInspector: () -> Unit = { inspectorThreadId = null; inspectorFrom = null; if (sidePanelTabName == SidePanelTab.Thread.name) sidePanelTabName = null }
         if (environmentId != null && panelEnvironment != environmentId) { panelEnvironment = environmentId; sidePanelTabName = null; dropInspector() }
@@ -396,6 +400,7 @@ fun TrefoilApp(
         var showAgents by rememberSaveable { mutableStateOf(false) }
         // Keyed by thread: another thread starts with the issue sheet closed.
         var showIssueLinks by rememberSaveable(state.selectedThreadId) { mutableStateOf(false) }
+        var showFiles by rememberSaveable(state.selectedThreadId) { mutableStateOf(false) }
         val selectedThread = state.threads.firstOrNull { it.id == state.selectedThreadId }
         val issueLinks = if (draft == null) selectedThread?.issues.orEmpty() else emptyList()
         val uriHandler = LocalUriHandler.current
@@ -756,7 +761,7 @@ fun TrefoilApp(
                     shortcutHost.bindings = bindings
                     shortcutHost.visible = { id -> registeredShortcutVisible(id, listHidden, transient) }
                     shortcutHost.modalOpen = {
-                        creating || adding || sshConnecting || sshLogin != null || sshHostKey != null || pairing || shortcutsOpen || showAgents || (showIssueLinks && issueLinks.isNotEmpty()) ||
+                        creating || adding || sshConnecting || sshLogin != null || sshHostKey != null || pairing || shortcutsOpen || showAgents || showFiles || (showIssueLinks && issueLinks.isNotEmpty()) ||
                             (presentation.agentsSheet && roster != null) || (presentation.prSheet && hasPullRequests) || !drawerState.isClosed
                     }
                 }
@@ -792,6 +797,7 @@ fun TrefoilApp(
                                     leading = if (listHidden) ({ ShowThreadListButton(otherNeedsYou, showList, showListFocus) }) else null,
                                 ) else Conversation(state, onSend, onStop, onRespond, submitMessage = onSubmitMessage, sendOutcomes = sendOutcomes, sendsInFlight = sendsInFlight, onConsumeSendOutcome = onConsumeSendOutcome, stopPendingKeys = stopPendingKeys, queueOperationKeys = queueOperationKeys, onCancelQueued = onCancelQueued, onSteerQueued = onSteerQueued, onReorderQueued = onReorderQueued, onResumeQueue = onResumeQueue, onLoadActivity = onLoadActivity, history = history, onLoadEarlierHistory = onLoadEarlierHistory, composerDrafts = composerDrafts, promptSuggestions = promptSuggestions, commands = composerCommands, fileDownloadUi = fileDownloadUi,
                                     sideChat = sideChat, handoff = handoff, workspace = workspace, answer = onAnswer, answersPending = answersPending, threadReferenceInsert = referenceInsert, onThreadReferenceInserted = { referenceInsert = null },
+                                    fileMentionInsert = fileInsert, onFileMentionInserted = { fileInsert = null },
                                     onOpenIssueLink = openIssueLink(canDock),
                                     draft = draft, onSetRuntimeMode = onSetRuntimeMode, onSetEnvMode = onSetEnvMode, onSetModel = onSetModel, onSetModelOption = onSetModelOption, onSetModelFavorite = onSetModelFavorite, sendFailed = sendFailed,
                                     onBack = if (backParent != null) ({ select(backParent.id) }) else if (twoPane) null else ({ cancelDraft(); showThread = false }),
@@ -830,6 +836,7 @@ fun TrefoilApp(
                                             state.threads.firstOrNull { it.id == state.selectedThreadId }?.let { ThreadActionsMenu(state, it, leadingItems = demoted,
                                                 onOpenAgents = if (roster != null && !budget.menuAgents) openAgents else null,
                                                 onOpenChanges = if (hasCheckpoints) ({ openChanges(null) }) else null,
+                                                onOpenFiles = if (workspaceFiles != null && draft == null && com.tajchert.trefoil.ui.files.threadWorkspaceCwd(state, it) != null) ({ showFiles = true }) else null,
                                                 onContinueElsewhere = if (canStartThreadHandoff(state)) handoff.onContinueElsewhere else null,
                                                 onChangeProject = if (workspace.canMove) ({ workspace.onOpenSheet(WorkspaceMoveMode.Project) }) else null, onAction = { target, operation, value ->
                                                 onThreadAction(target, operation, value)
@@ -978,6 +985,17 @@ fun TrefoilApp(
                 if (presentation.prSheet && panelTab == SidePanelTab.PullRequest && hasPullRequests && connected) PullRequestSheet(state, pullRequests, closePanel)
                 if ((showAgents || presentation.agentsSheet) && roster != null) ThreadAgentsSheet(roster, state.providers, state.models, steadyWrite,
                     { showAgents = false; if (presentation.agentsSheet) closePanel() }, { id -> showAgents = false; if (presentation.agentsSheet) closePanel(); select(id) }, onStopSubagent)
+                val filesThread = selectedThread?.takeIf { showFiles && workspaceFiles != null && draft == null }
+                val filesCwd = filesThread?.let { com.tajchert.trefoil.ui.files.threadWorkspaceCwd(state, it) }
+                val filesEnvironment = state.environment?.id
+                if (filesThread != null && filesCwd != null && filesEnvironment != null && workspaceFiles != null) {
+                    val controller = remember(workspaceFiles, filesEnvironment, filesThread.id, filesCwd) { workspaceFiles.open(filesEnvironment, filesThread.id, filesCwd) }
+                    com.tajchert.trefoil.ui.files.WorkspaceFilesHost(
+                        controller = controller, connected = controller.isLive(state), workspaceName = filesCwd.trimEnd('/', '\\').substringAfterLast('/').ifEmpty { filesCwd },
+                        onAddToDraft = { mention -> fileInsert = com.tajchert.trefoil.ui.files.FileMentionInsert(filesEnvironment, filesThread.id, mention); showFiles = false },
+                        onClose = { showFiles = false },
+                    )
+                }
                 if (showIssueLinks && issueLinks.isNotEmpty()) ThreadIssueLinksSheet(issueLinks, onOpen = { showIssueLinks = false; openIssueDetail(it, canDock) }, onDismiss = { showIssueLinks = false },
                     onUnlink = if (state.connection == ConnectionStatus.Connected && state.canWriteThreads && state.issuesSupported) ({ link -> issues.onUnlinkIssue(link.key) }) else null,
                     unlinkEnabled = issues.linkPending == null)

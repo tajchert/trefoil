@@ -389,6 +389,7 @@ class MainActivity : ComponentActivity() {
                     { environmentId, threadId, reference -> model.fileDownloads.cancel(reference, environmentId, threadId) },
                     { openDownloaded(it) }, { openDownloaded(it, share = true) }, { openDownloaded(it, install = true) },
                     imageLoader = model.fileDownloads.images, htmlLoader = model.fileDownloads.htmlRenders),
+                workspaceFiles = model.workspaceFiles,
                 portBrowser = portBrowser,
                 onOpenPortInApp = model.portForwards::openInApp,
                 onOpenPortExternal = model.portForwards::openExternal,

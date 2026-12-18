@@ -143,6 +143,7 @@ class TrefoilViewModel internal constructor(
     val screenSessions = com.tajchert.trefoil.ui.screens.ScreenSessionCoordinator(viewModelScope, client)
     val fileDownloads = com.tajchert.trefoil.downloads.FileDownloadCoordinator(viewModelScope, client,
         com.tajchert.trefoil.downloads.MediaStoreDownloadStore(application))
+    val workspaceFiles = com.tajchert.trefoil.ui.files.WorkspaceFilesCoordinator(viewModelScope, client)
     private val connector = SshTunnelConnector()
     private val vaultMutex = Mutex()
     private val connectionMutex = Mutex()
