@@ -117,6 +117,43 @@ class ThreadDiskSessionTest {
         }
     }
 
+    @Test fun aSlowDiskReadForAnEarlierTapNeverOverridesALaterSelection() = runBlocking {
+        val store = persistedThread("Slow reply")
+        store.readDelays = mapOf("t" to 300L)
+        Fixture(store).use { f ->
+            f.shell(f.connect())
+            val slow = async { f.client.selectThread("t") }
+            delay(50)
+            f.client.selectThread("u")
+            slow.await()
+            assertEquals("u", f.client.state.value.selectedThreadId)
+            assertTrue(f.client.state.value.messages.isEmpty())
+        }
+    }
+
+    @Test fun aDeletedThreadLosesItsPersistedWindow() = runBlocking {
+        val store = persistedThread("Deleted reply")
+        Fixture(store).use { f ->
+            f.shell(f.connect())
+            f.client.selectThread("t")
+            val stream = withTimeout(30_000) { f.threads.receive() }
+            f.threadSnapshot(stream, "Live reply")
+            f.chunk(stream, """{"kind":"event","event":{"type":"thread.deleted","threadId":"t","occurredAt":"2026-12-18T10:00:00Z","payload":{"threadId":"t"}}}""")
+            withTimeout(10_000) { while (store.entries.isNotEmpty()) delay(10) }
+        }
+    }
+
+    @Test fun aCompleteShellSnapshotDropsWindowsOfThreadsItNoLongerLists() = runBlocking {
+        val store = persistedThread("Listed reply")
+        val gone = CachedThreadWindow("env", "gone", buildJsonObject { }, 1L)
+        assertTrue(store.write(gone, store.ticket("env")))
+        Fixture(store).use { f ->
+            f.shell(f.connect())
+            withTimeout(10_000) { while (("env" to "gone") in store.entries) delay(10) }
+            assertTrue(("env" to "t") in store.entries)
+        }
+    }
+
     @Test fun forgettingTheMachineDropsItsPersistedThreads() = runBlocking {
         val store = persistedThread("Forgotten reply")
         Fixture(store).use { f ->

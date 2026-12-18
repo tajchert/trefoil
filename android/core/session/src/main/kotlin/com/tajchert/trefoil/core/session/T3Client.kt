@@ -1831,10 +1831,16 @@ class T3Client(
             mutation(epoch, subject) { requireReceipt(rpc("orchestration.dispatchCommand", payload, epoch)) }
         }
     }
-    override suspend fun selectThread(threadId: String) { seedFromDisk(threadId); selectThreadNow(threadId) }
+    override suspend fun selectThread(threadId: String) {
+        val token = selectionToken()
+        seedFromDisk(threadId)
+        synchronized(lifecycleLock) { if (!superseded(token)) selectThreadNow(threadId) }
+    }
     override suspend fun selectThreadIn(environmentId: String, threadId: String): Boolean {
+        val token = selectionToken()
         seedFromDisk(threadId, environmentId)
         val (epoch, snapshots) = synchronized(lifecycleLock) {
+            if (superseded(token)) return false
             // Checked under the lock that every environment switch takes, so the environment cannot change before the selection.
             val current = state.value
             // Only against the live, synchronized shell: retained or cached rows may list a thread deleted meanwhile.
@@ -1849,6 +1855,7 @@ class T3Client(
         synchronized(lifecycleLock) {
             val current = state.value
             if (epoch != generation || current.environment?.id != environmentId || current.connection != ConnectionStatus.Connected) return false
+            if (superseded(token)) return false
             if (snapshots == shellSnapshots) {
                 familiesRead.add(threadId)
                 if (shellExtras.add(reply.objects("threads").map { threadSummary(it) }, reply.replySequence())) update { it.copy(threads = shownShellThreads(rawShellThreads)) }
@@ -1884,9 +1891,11 @@ class T3Client(
     private fun selectThreadNow(threadId: String): Unit = synchronized(lifecycleLock) {
         // The open thread is cached (and a reselect repainted) with every item its stream applied, not the last frame.
         presenter.flush()
-        // The thread being left is written to disk now rather than after its quiet period.
-        state.value.selectedThreadId?.takeIf { it != threadId }?.let { left -> state.value.environment?.id?.let { threadDiskCache?.flush(it, left) } }
+        val left = state.value.selectedThreadId?.takeIf { it != threadId }
         if (state.value.selectedThreadId != threadId) { fileDownloads.forEach { it.cancel() }; fileDownloads.clear(); resetScreens(interrupt = true); inspector.close(); resetHistory() }
+        // The thread being left is written to disk now rather than after its quiet period, as its bounded window
+        // ([resetHistory] has just put expanded history back to it).
+        left?.let { id -> state.value.environment?.id?.let { threadDiskCache?.flush(it, id) } }
         if (state.value.connection != ConnectionStatus.Connected) {
             val cached = state.value.environment?.id?.let { threadProjections[it to threadId] }
             threadReady = false
@@ -1972,6 +1981,10 @@ class T3Client(
                 .getOrNull()?.takeUnless { snapshot -> (snapshot["projection"] as? JsonObject)?.let(ThreadWire::hasUnrestoredItems) == true }
                 ?: JsonObject(mapOf("kind" to JsonPrimitive("undecodable")))
             if (generation == epoch && selection == threadGeneration && state.value.selectedThreadId == threadId) {
+                // A deleted thread's persisted window goes with it (the refetch then reports the thread gone).
+                if (item.string("kind") == "event" && (item["event"] as? JsonObject)?.string("type") == "thread.deleted") {
+                    state.value.environment?.id?.let { environmentId -> threadDiskCache?.let { cache -> scope.launch { cache.delete(environmentId, threadId) } } }
+                }
                 when (item.string("kind")) {
                     "snapshot" -> { live.snapshot(item); applyWindow(item.obj("projection"), item.cursor("historyCursor"), item.flagTrue("hasMoreHistory")); appliedRevision = revision }
                     "synchronized" -> { synchronizedSeen = true; threadReady = appliedRevision == revision; writable() }
@@ -2629,6 +2642,12 @@ class T3Client(
                         shellExtras.clear(); familiesRead.clear(); olderCountJob?.cancel(); shellSnapshots++
                         val cut = if (slimShell) olderSettledCut(snapshot) else null
                         update { it.copy(projects = projects, threads = visibleShellThreads(parsedThreads), shellLoaded = true, olderSettled = cut) }
+                        // A complete shell lists every thread, so persisted windows of the others belong to deleted threads.
+                        // A slim one leaves threads out on purpose and deletes nothing.
+                        if (!slimShell) state.value.environment?.id?.let { environmentId ->
+                            val ids = parsedThreads.mapTo(HashSet()) { it.id }
+                            threadDiskCache?.let { cache -> scope.launch { cache.retainThreads(environmentId, ids) } }
+                        }
                     }
                     shellResume.applied(item, ShellRows(state.value.projects, rawShellThreads))
                     if (shellSynced) { checkpointShell(marker = false); inspector.shellChanged(state.value.threads) }
@@ -2810,8 +2829,25 @@ class T3Client(
      */
     /** [threadId]'s window as the memory cache holds it now, for [threadDiskCache]; null once evicted or forgotten. */
     private fun threadDiskWindow(environmentId: String, threadId: String): CachedThreadWindow? = synchronized(lifecycleLock) {
-        threadProjections[environmentId to threadId]?.let { CachedThreadWindow(environmentId, threadId, it.projection, System.currentTimeMillis()) }
+        // Only the window the stream sent is kept: older history paged in and bodies read on demand stay in memory.
+        val current = state.value
+        val expanded = heldHistory.expanded && current.environment?.id == environmentId && current.selectedThreadId == threadId
+        val window = (if (expanded) historyWindow else null) ?: threadProjections[environmentId to threadId]?.projection ?: return@synchronized null
+        CachedThreadWindow(environmentId, threadId, withoutFetchedDetails(window), System.currentTimeMillis())
     }
+    /** Which selection request this is, and what was selected when it began (see [superseded]). */
+    private class SelectionToken(val request: Long, val environmentId: String?, val threadId: String?)
+    /** Counts [selectThread]/[selectThreadIn] calls; guarded by [lifecycleLock]. */
+    private var selectionRequests = 0L
+    private fun selectionToken() = synchronized(lifecycleLock) {
+        SelectionToken(++selectionRequests, state.value.environment?.id, state.value.selectedThreadId)
+    }
+    /**
+     * A selection that waited for the disk (each tap is its own coroutine) gives way when a later one was asked for, or the
+     * selection or environment changed meanwhile (back, a new draft, a switch). Caller holds [lifecycleLock].
+     */
+    private fun superseded(token: SelectionToken) = token.request != selectionRequests ||
+        token.environmentId != state.value.environment?.id || token.threadId != state.value.selectedThreadId
     /**
      * Puts [threadId]'s on-disk window into the memory cache before it is selected, when memory has none, so the selection
      * repaints it read-only at once (also offline or before the shell is live; see [applyCachedThread]) and the thread's own

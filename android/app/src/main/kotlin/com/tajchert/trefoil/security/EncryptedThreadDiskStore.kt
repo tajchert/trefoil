@@ -75,37 +75,50 @@ class EncryptedThreadDiskStore internal constructor(
 
     override fun ticket(environmentId: String) = sequencer.ticket(environmentId)
     override fun valid(environmentId: String, ticket: ThreadDiskTicket) = sequencer.valid(environmentId, ticket)
+    override fun valid(environmentId: String, threadId: String, ticket: ThreadDiskTicket) = sequencer.valid(environmentId, threadId, ticket)
+
+    override suspend fun contains(environmentId: String, threadId: String): Boolean =
+        withContext(Dispatchers.IO) { entryFile(environmentId, threadId).isFile }
 
     override suspend fun read(environmentId: String, threadId: String): CachedThreadWindow? = withContext(Dispatchers.IO) {
-        synchronized(LOCK) {
-            val target = entryFile(environmentId, threadId)
-            val file = AtomicFile(target)
+        val target = entryFile(environmentId, threadId)
+        // Only the file read holds the lock; authentication and parsing run beside other threads' reads and writes.
+        val (bytes, stamp) = synchronized(LOCK) {
+            seed()
+            val stamp = target.lastModified()
             // The read stops past the cap: an oversized file never becomes one allocation before authentication.
             // Gzip may grow incompressible JSON by a fraction of a percent, hence the slack.
-            val bytes = try { file.openRead().use { readAtMost(it, maxJsonBytes + maxJsonBytes / 64 + 1024 + ENVELOPE_OVERHEAD) } }
-                catch (_: FileNotFoundException) { return@synchronized null } catch (_: Exception) { return@synchronized null }
-            if (bytes == null) { file.delete(); return@synchronized null }
-            val plaintext = try { cipher.open(bytes, aad(environmentId, threadId)) }
-                catch (_: IllegalArgumentException) { file.delete(); return@synchronized null }
-                catch (_: AEADBadTagException) { file.delete(); return@synchronized null }
-                // The Keystore may be briefly unavailable: keep the file for the next open.
-                catch (_: Exception) { return@synchronized null }
-            val window = ThreadDiskCodec.decode(plaintext, environmentId, threadId, maxJsonBytes) ?: run { file.delete(); return@synchronized null }
-            touch(target)
-            window
+            val bytes = try { AtomicFile(target).openRead().use { readAtMost(it, maxJsonBytes + maxJsonBytes / 64 + 1024 + ENVELOPE_OVERHEAD) } }
+                catch (_: FileNotFoundException) { return@withContext null } catch (_: Exception) { return@withContext null }
+            if (bytes == null) { AtomicFile(target).delete(); return@withContext null }
+            bytes to stamp
         }
+        val plaintext = try { cipher.open(bytes, aad(environmentId, threadId)) }
+            catch (_: IllegalArgumentException) { null }
+            catch (_: AEADBadTagException) { null }
+            // The Keystore may be briefly unavailable: keep the file for the next open.
+            catch (_: Exception) { return@withContext null }
+        val window = plaintext?.let { ThreadDiskCodec.decode(it, environmentId, threadId, maxJsonBytes) }
+        synchronized(LOCK) {
+            // A write (or delete) since the read replaced the file: its result stands, recency included.
+            if (target.lastModified() == stamp) { if (window == null) AtomicFile(target).delete() else touch(target) }
+        }
+        window
     }
 
     override suspend fun write(window: CachedThreadWindow, ticket: ThreadDiskTicket): Boolean = withContext(Dispatchers.IO) {
+        val env = window.environmentId; val thread = window.threadId
+        if (!sequencer.mayCommit(env, thread, ticket)) return@withContext false
+        // Encoding, compression and sealing run outside the lock; the ticket is checked again under it.
+        val encoded = ThreadDiskCodec.encode(window, maxJsonBytes)
+        val sealed = encoded?.let { cipher.seal(it, aad(env, thread)) }
         synchronized(LOCK) {
-            val env = window.environmentId; val thread = window.threadId
             if (!sequencer.mayCommit(env, thread, ticket)) return@synchronized false
+            seed()
             val target = entryFile(env, thread)
             val file = AtomicFile(target)
             // Too large to keep: the older copy would paint stale on the next open, so it goes too (as in T3 mobile).
-            val encoded = ThreadDiskCodec.encode(window, maxJsonBytes) ?: run { file.delete(); return@synchronized false }
-            val sealed = cipher.seal(encoded, aad(env, thread))
-            if (sealed.size > maxTotalBytes) { file.delete(); return@synchronized false }
+            if (sealed == null || sealed.size > maxTotalBytes) { file.delete(); return@synchronized false }
             target.parentFile?.mkdirs()
             val stream = file.startWrite()
             try { stream.write(sealed); file.finishWrite(stream) } catch (e: Exception) { file.failWrite(stream); throw e }
@@ -116,6 +129,19 @@ class EncryptedThreadDiskStore internal constructor(
             touch(target)
             evict(keep = target)
             true
+        }
+    }
+
+    override suspend fun delete(environmentId: String, threadId: String) = withContext(Dispatchers.IO) {
+        synchronized(LOCK) { sequencer.invalidate(environmentId, threadId); AtomicFile(entryFile(environmentId, threadId)).delete() }
+    }
+
+    override suspend fun retainThreads(environmentId: String, threadIds: Set<String>) = withContext(Dispatchers.IO) {
+        synchronized(LOCK) {
+            sequencer.invalidateThreadsExcept(environmentId, threadIds)
+            val keep = threadIds.mapTo(HashSet()) { hash(it) }
+            environmentDir(environmentId).listFiles()?.forEach { if (it.name.substringBefore('.') !in keep) it.delete() }
+            Unit
         }
     }
 
@@ -132,17 +158,41 @@ class EncryptedThreadDiskStore internal constructor(
         }
     }
 
-    /** Marks [file] most recently used; the order is the files' modification times. */
-    private fun touch(file: File) { lastStamp = maxOf(clock(), lastStamp + 1); file.setLastModified(lastStamp) }
+    /** Whether [lastStamp] has been raised past this directory's newest entry (the wall clock may have moved back since). */
+    private var seeded = false
+
+    private fun files() = dir.listFiles().orEmpty().filter { it.isDirectory }.flatMap { env -> env.listFiles().orEmpty().toList() }.filter { it.isFile }
+
+    /**
+     * First use in this process: raises [lastStamp] past the newest entry, so a clock set back across a restart does not
+     * make new touches older than old ones, and sweeps temporary `.new`/`.bak` files a crash left behind (no write is
+     * running: they are written only under [LOCK]). Caller holds [LOCK].
+     */
+    private fun seed() {
+        if (seeded) return
+        seeded = true
+        files().forEach { file ->
+            if (file.name.endsWith(".bin")) lastStamp = maxOf(lastStamp, file.lastModified()) else file.delete()
+        }
+    }
+
+    /**
+     * Marks [file] most recently used; the order is the files' modification times, strictly increasing within a process.
+     * When the file system refuses the time, the entry keeps the time its last write gave it (it ages sooner, nothing else).
+     * Caller holds [LOCK].
+     */
+    private fun touch(file: File) {
+        lastStamp = maxOf(clock(), lastStamp + 1)
+        if (!file.setLastModified(lastStamp)) lastStamp = maxOf(lastStamp, file.lastModified())
+    }
 
     /**
      * Deletes the least recently used entries until at most [maxEntries] remain within [maxTotalBytes]; [keep] (just
-     * written) stays. Only committed `.bin` entries count; deleting one through [AtomicFile] also removes its backup.
-     * Caller holds [LOCK].
+     * written) stays. Every file in the cache counts (a stray file the sweep missed too); deleting one through
+     * [AtomicFile] also removes its backup. Caller holds [LOCK].
      */
     private fun evict(keep: File) {
-        val entries = dir.listFiles().orEmpty().filter { it.isDirectory }.flatMap { env -> env.listFiles().orEmpty().toList() }
-            .filter { it.isFile && it.name.endsWith(".bin") }
+        val entries = files()
             .sortedWith(compareBy<File> { it.lastModified() }.thenBy { it.name })
             .toMutableList()
         var count = entries.size

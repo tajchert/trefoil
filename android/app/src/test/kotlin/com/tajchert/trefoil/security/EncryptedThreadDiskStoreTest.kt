@@ -139,4 +139,41 @@ class EncryptedThreadDiskStoreTest {
         assertFalse(store.write(window("t", "old"), older))
         assertEquals(window("t", "new").projection, store.read("env", "t")!!.projection)
     }
+
+    @Test fun aDeletedThreadIsGoneAndItsEarlierCapturesNeverCommit() = test {
+        val store = store()
+        store.put(window("t")); store.put(window("u"))
+        val late = store.ticket("env")
+        store.delete("env", "t")
+        assertFalse(store.contains("env", "t"))
+        assertFalse(store.write(window("t"), late))
+        assertNull(store.read("env", "t"))
+        assertTrue(store.put(window("t", "recreated")))
+        store.retainThreads("env", setOf("u"))
+        assertNull(store.read("env", "t")); assertNotNull(store.read("env", "u"))
+        assertEquals(1, allFiles().size)
+    }
+
+    @Test fun strayTemporaryFilesAreSweptOnFirstUse() = test {
+        val first = store()
+        first.put(window("t"))
+        val entry = first.entryFile("env", "t")
+        File(entry.path + ".new").writeBytes(ByteArray(4096))
+        File(entry.parentFile, "0".repeat(64) + ".bin.bak").writeBytes(ByteArray(4096))
+        val store = store()
+        assertNotNull(store.read("env", "t"))
+        assertEquals(listOf(entry), allFiles())
+    }
+
+    @Test fun recencySurvivesAClockSetBackAcrossARestart() = test {
+        val before = store()
+        before.put(window("a")); before.put(window("b"))
+        // Written before a restart whose clock now reads earlier: the old times stay newer than the clock.
+        before.entryFile("env", "a").setLastModified(now.get() + 1_000_000_000)
+        val store = store(maxEntries = 2)
+        assertNotNull(store.read("env", "b")) // b is now the most recent, past a's time
+        store.put(window("c"))
+        assertNull(store.read("env", "a"))
+        assertNotNull(store.read("env", "b")); assertNotNull(store.read("env", "c"))
+    }
 }

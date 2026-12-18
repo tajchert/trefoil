@@ -363,9 +363,11 @@ internal fun hydrateActivityProjection(projection: JsonObject, itemId: String, f
         // Detail reads expand summarized input; retain its wire identity, including absent vs null.
         val compactInput = item["_trefoilCompactInput"] as? JsonObject ?: JsonObject(item.filterKeys { it == "input" })
         // The full read is untruncated; drop the snapshot's flag unless the reply repeats it.
+        // The item as the stream sent it, so a persisted window drops the fetched body ([withoutFetchedDetails]).
+        val base = item["_trefoilBase"] as? JsonObject ?: item
         return JsonObject(item.filterKeys { it != "detailTruncated" } + fullItem.filterKeys { it !in metadata } + mapOf(
             "outputOmitted" to JsonPrimitive(false), "_trefoilDetailsLoaded" to JsonPrimitive(true),
-            "_trefoilCompactInput" to compactInput,
+            "_trefoilCompactInput" to compactInput, "_trefoilBase" to base,
         ))
     }
     return JsonObject(projection + buildMap {
@@ -382,6 +384,27 @@ internal fun hydrateActivityProjection(projection: JsonObject, itemId: String, f
                 if (item.string("id") == itemId) hydrate(item) else item
             }))
         }
+    })
+}
+
+/**
+ * [projection] with every body read by `orchestration.getTurnItem` ([hydrateActivityProjection]) put back to the item the
+ * stream sent: what the thread's window holds, for the disk cache. The same instance when nothing was fetched.
+ */
+internal fun withoutFetchedDetails(projection: JsonObject): JsonObject {
+    fun base(item: JsonObject) = item["_trefoilBase"] as? JsonObject
+    val rows = projection["visibleTurnItems"] as? JsonArray
+    val items = projection["turnItems"] as? JsonArray
+    val fetched = rows.orEmpty().any { ((it as? JsonObject)?.get("item") as? JsonObject)?.let(::base) != null } ||
+        items.orEmpty().any { (it as? JsonObject)?.let(::base) != null }
+    if (!fetched) return projection
+    return JsonObject(projection + buildMap {
+        rows?.let { put("visibleTurnItems", JsonArray(it.map { element ->
+            val row = element as? JsonObject ?: return@map element
+            val item = row["item"] as? JsonObject ?: return@map row
+            base(item)?.let { original -> JsonObject(row + ("item" to original)) } ?: row
+        })) }
+        items?.let { put("turnItems", JsonArray(it.map { element -> (element as? JsonObject)?.let(::base) ?: element })) }
     })
 }
 

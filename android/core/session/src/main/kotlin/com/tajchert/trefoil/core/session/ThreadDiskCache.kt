@@ -2,6 +2,7 @@ package com.tajchert.trefoil.core.session
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlinx.coroutines.CancellationException
@@ -61,8 +62,23 @@ class ThreadDiskSequencer {
         epochs[environmentId] == ticket.epoch && ticket.revision > (committedRevisions[environmentId to threadId] ?: 0L)
     }
 
+    /** Neither [environmentId] nor this thread was deleted, and no later capture of it committed, since [ticket]. */
+    fun valid(environmentId: String, threadId: String, ticket: ThreadDiskTicket): Boolean = synchronized(lock) {
+        epochs[environmentId] == ticket.epoch && ticket.revision >= (committedRevisions[environmentId to threadId] ?: 0L)
+    }
+
     fun committed(environmentId: String, threadId: String, ticket: ThreadDiskTicket) = synchronized(lock) {
         committedRevisions[environmentId to threadId] = ticket.revision
+    }
+
+    /** One thread was deleted: captures taken before now never commit. */
+    fun invalidate(environmentId: String, threadId: String) = synchronized(lock) {
+        committedRevisions[environmentId to threadId] = ++counter; Unit
+    }
+
+    /** Threads of [environmentId] outside [keep] that this process wrote were deleted: their earlier captures never commit. */
+    fun invalidateThreadsExcept(environmentId: String, keep: Set<String>) = synchronized(lock) {
+        committedRevisions.keys.filter { it.first == environmentId && it.second !in keep }.forEach { committedRevisions[it] = ++counter }
     }
 
     fun invalidate(environmentId: String) = synchronized(lock) {
@@ -82,6 +98,10 @@ class ThreadDiskSequencer {
 interface ThreadDiskStore {
     fun ticket(environmentId: String): ThreadDiskTicket
     fun valid(environmentId: String, ticket: ThreadDiskTicket): Boolean
+    /** [ThreadDiskSequencer.valid] for one thread: nothing deleted it or committed a later capture since [ticket]. */
+    fun valid(environmentId: String, threadId: String, ticket: ThreadDiskTicket): Boolean
+    /** Whether an entry is stored (it may have been evicted or deleted since this process wrote it). */
+    suspend fun contains(environmentId: String, threadId: String): Boolean
     /** The stored entry (now the most recently used), or null when there is none or it is unusable (deleted then). */
     suspend fun read(environmentId: String, threadId: String): CachedThreadWindow?
     /**
@@ -89,6 +109,10 @@ interface ThreadDiskStore {
      * whether it was written. One the codec rejects as too large deletes the older entry, which would paint stale.
      */
     suspend fun write(window: CachedThreadWindow, ticket: ThreadDiskTicket): Boolean
+    /** Deletes [threadId]'s entry (the thread was deleted); writes captured before it never commit. */
+    suspend fun delete(environmentId: String, threadId: String)
+    /** Deletes the entries of [environmentId] for threads outside [threadIds] (an authoritative list of its threads). */
+    suspend fun retainThreads(environmentId: String, threadIds: Set<String>)
     /** Deletes every entry of [environmentId]; writes captured before it never commit. */
     suspend fun deleteEnvironment(environmentId: String)
     /** Deletes every entry of environments other than [environmentIds], like [deleteEnvironment]. */
@@ -172,8 +196,13 @@ class ThreadDiskCache(
 
     private val lock = Any()
     private val pending = mutableMapOf<Pair<String, String>, Pending>()
-    /** Projections last written or read per thread, compared by identity first and then by value on the I/O thread. */
-    private val written = mutableMapOf<Pair<String, String>, JsonObject>()
+    /**
+     * Content hash of the window last written or read per thread (least recently used first, bounded past any store's
+     * entries). A match skips a write only while the store still holds the entry, so an evicted thread is written again.
+     */
+    private val written = object : LinkedHashMap<Pair<String, String>, String>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String>, String>?) = size > MAX_REMEMBERED
+    }
     private var closed = false
 
     /** [threadId]'s window changed; [capture] returns it (or null when it must not be stored) when the write runs. */
@@ -224,30 +253,43 @@ class ThreadDiskCache(
     /** Reads [threadId]'s stored window, remembering it as written so an unchanged revisit is not written back. */
     suspend fun read(environmentId: String, threadId: String): CachedThreadWindow? {
         if (!persistable(environmentId)) return null
+        val key = environmentId to threadId
         val ticket = store.ticket(environmentId)
         val window = try { store.read(environmentId, threadId) } catch (error: CancellationException) { throw error } catch (_: Exception) { null }
-            ?: return null
-        if (!store.valid(environmentId, ticket)) return null
-        synchronized(lock) { written[environmentId to threadId] = window.projection }
+        if (window == null) { synchronized(lock) { written.remove(key) }; return null }
+        val hash = contentHash(window.projection)
+        // Checked in the same section that records it: a delete clears [written] after its store call too (see [forget]).
+        synchronized(lock) {
+            if (!store.valid(environmentId, threadId, ticket)) return null
+            written[key] = hash
+        }
         return window
     }
 
     /** Removes every stored thread of [environmentId]; pending and running writes for it are dropped. */
-    suspend fun wipe(environmentId: String) {
-        synchronized(lock) {
-            pending.keys.filter { it.first == environmentId }.forEach { pending.remove(it)?.job?.cancel() }
-            written.keys.removeAll { it.first == environmentId }
-        }
-        attempt { store.deleteEnvironment(environmentId) }
-    }
+    suspend fun wipe(environmentId: String) = forget({ it.first == environmentId }) { store.deleteEnvironment(environmentId) }
 
     /** Removes every stored thread of environments other than [environmentIds]. */
-    suspend fun retainOnly(environmentIds: Set<String>) {
+    suspend fun retainOnly(environmentIds: Set<String>) = forget({ it.first !in environmentIds }) { store.retainOnly(environmentIds) }
+
+    /** Removes [threadId]'s stored window: the thread was deleted. */
+    suspend fun delete(environmentId: String, threadId: String) = forget({ it == environmentId to threadId }) { store.delete(environmentId, threadId) }
+
+    /** Removes [environmentId]'s stored threads missing from [threadIds], an authoritative (complete) list of its threads. */
+    suspend fun retainThreads(environmentId: String, threadIds: Set<String>) =
+        forget({ it.first == environmentId && it.second !in threadIds }) { store.retainThreads(environmentId, threadIds) }
+
+    /**
+     * Drops pending writes and remembered hashes of the keys [matches] selects, runs [delete], then drops the hashes again:
+     * a read or write that recorded one while [delete] ran was valid before the store invalidated it.
+     */
+    private suspend fun forget(matches: (Pair<String, String>) -> Boolean, delete: suspend () -> Unit) {
         synchronized(lock) {
-            pending.keys.filter { it.first !in environmentIds }.forEach { pending.remove(it)?.job?.cancel() }
-            written.keys.removeAll { it.first !in environmentIds }
+            pending.keys.filter(matches).forEach { pending.remove(it)?.job?.cancel() }
+            written.keys.removeAll(matches)
         }
-        attempt { store.retainOnly(environmentIds) }
+        attempt { delete() }
+        synchronized(lock) { written.keys.removeAll(matches) }
     }
 
     /** Captures now (the ticket first, so a delete between them invalidates it) and writes on [scope]. */
@@ -266,11 +308,25 @@ class ThreadDiskCache(
     }
 
     private suspend fun persist(window: CachedThreadWindow, ticket: ThreadDiskTicket) {
-        val key = window.environmentId to window.threadId
+        val env = window.environmentId; val thread = window.threadId
+        val key = env to thread
+        val hash = contentHash(window.projection)
         val last = synchronized(lock) { written[key] }
-        if (last != null && (last === window.projection || last == window.projection)) return
+        var present = false
+        if (last == hash && attempt { present = store.contains(env, thread) } && present) return
         var stored = false
-        if (attempt { stored = store.write(window, ticket) } && stored) synchronized(lock) { written[key] = window.projection }
+        if (attempt { stored = store.write(window, ticket) } && stored) synchronized(lock) {
+            if (store.valid(env, thread, ticket)) written[key] = hash
+        }
+    }
+
+    private companion object {
+        /** Hashes remembered; more than any store keeps, so only threads long gone from disk are forgotten. */
+        const val MAX_REMEMBERED = 64
+
+        /** SHA-256 of [projection]'s JSON: equal windows hash equal, and no content is kept. */
+        fun contentHash(projection: JsonObject): String =
+            MessageDigest.getInstance("SHA-256").digest(projection.toString().encodeToByteArray()).joinToString("") { "%02x".format(it) }
     }
 
     private suspend fun attempt(block: suspend () -> Unit): Boolean = try { block(); true }

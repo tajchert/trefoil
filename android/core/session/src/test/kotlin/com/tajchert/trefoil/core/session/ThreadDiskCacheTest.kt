@@ -25,8 +25,23 @@ internal class MemoryThreadDiskStore : ThreadDiskStore {
     val entries = linkedMapOf<Pair<String, String>, CachedThreadWindow>()
     val writes = AtomicLong()
     override fun ticket(environmentId: String) = sequencer.ticket(environmentId)
+    /** Per-thread read latency, for selections that race a slow disk. */
+    @Volatile var readDelays: Map<String, Long> = emptyMap()
     override fun valid(environmentId: String, ticket: ThreadDiskTicket) = sequencer.valid(environmentId, ticket)
-    override suspend fun read(environmentId: String, threadId: String) = synchronized(this) { entries[environmentId to threadId] }
+    override fun valid(environmentId: String, threadId: String, ticket: ThreadDiskTicket) = sequencer.valid(environmentId, threadId, ticket)
+    override suspend fun contains(environmentId: String, threadId: String) = synchronized(this) { (environmentId to threadId) in entries }
+    override suspend fun read(environmentId: String, threadId: String): CachedThreadWindow? {
+        readDelays[threadId]?.let { kotlinx.coroutines.delay(it) }
+        return synchronized(this) { entries[environmentId to threadId] }
+    }
+    override suspend fun delete(environmentId: String, threadId: String) = synchronized(this) {
+        sequencer.invalidate(environmentId, threadId); entries.remove(environmentId to threadId); Unit
+    }
+    override suspend fun retainThreads(environmentId: String, threadIds: Set<String>) = synchronized(this) {
+        sequencer.invalidateThreadsExcept(environmentId, threadIds); entries.keys.removeAll { it.first == environmentId && it.second !in threadIds }; Unit
+    }
+    /** An eviction or another process removed the entry behind the cache's back. */
+    fun evict(environmentId: String, threadId: String) = synchronized(this) { entries.remove(environmentId to threadId); Unit }
     override suspend fun write(window: CachedThreadWindow, ticket: ThreadDiskTicket): Boolean = synchronized(this) {
         if (!sequencer.mayCommit(window.environmentId, window.threadId, ticket)) return false
         writes.incrementAndGet()
@@ -174,5 +189,48 @@ class ThreadDiskCacheTest {
         cache.changed("env", "t") { window("after close") }
         cache.flushAll().join()
         assertEquals(1L, store.writes.get())
+    }
+
+    @Test fun anEvictedThreadIsWrittenAgainEvenUnchanged() = test {
+        val store = MemoryThreadDiskStore()
+        val cache = ThreadDiskCache(store, scope, quietMillis = 60_000)
+        cache.changed("env", "t") { window("same") }; cache.flush("env", "t").join()
+        store.evict("env", "t")
+        cache.changed("env", "t") { window("same") }; cache.flush("env", "t").join()
+        assertEquals(2L, store.writes.get())
+        assertEquals(projection("same"), store.entries["env" to "t"]!!.projection)
+    }
+
+    @Test fun aDeletedThreadDropsItsPendingAndStoredWindowAndCapturesTakenBefore() = test {
+        val store = MemoryThreadDiskStore()
+        val cache = ThreadDiskCache(store, scope, quietMillis = 60_000)
+        cache.changed("env", "t") { window("stored") }; cache.flush("env", "t").join()
+        cache.changed("env", "u") { window("kept", thread = "u") }; cache.flush("env", "u").join()
+        cache.changed("env", "t") { window("pending") }
+        val early = store.ticket("env")
+        cache.delete("env", "t")
+        cache.flushAll().join()
+        assertEquals(setOf("env" to "u"), store.entries.keys)
+        assertFalse(store.write(window("late"), early))
+        // Recreated with the same content: it is not taken for already written.
+        cache.changed("env", "t") { window("stored") }; cache.flush("env", "t").join()
+        assertTrue(("env" to "t") in store.entries)
+        cache.retainThreads("env", setOf("u"))
+        assertEquals(setOf("env" to "u"), store.entries.keys)
+    }
+
+    @Test fun fetchedToolBodiesAreNotPersisted() {
+        val base = buildJsonObject {
+            put("turnItems", buildJsonArray { add(buildJsonObject { put("id", "a"); put("type", "command_execution"); put("status", "completed"); put("outputOmitted", true) }) })
+        }
+        val full = buildJsonObject { put("id", "a"); put("type", "command_execution"); put("status", "completed"); put("output", "fetched body") }
+        val hydrated = hydrateActivityProjection(base, "a", full)
+        assertTrue(hydrated.toString().contains("fetched body"))
+        assertEquals(base, withoutFetchedDetails(hydrated))
+        // Kept across a refresh that repeats the stripped item, and still dropped from what is persisted.
+        val refreshed = retainHydratedActivities(base, hydrated)
+        assertTrue(refreshed.toString().contains("fetched body"))
+        assertEquals(base, withoutFetchedDetails(refreshed))
+        assertSame(base, withoutFetchedDetails(base))
     }
 }
