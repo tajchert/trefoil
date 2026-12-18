@@ -50,6 +50,9 @@ class ServerUpdateControllerTest {
         val times = mutableMapOf<String, Long>()
         override fun lastCheck(environmentId: String) = times[environmentId]
         override fun recordCheck(environmentId: String, at: Long) { times[environmentId] = at }
+        val found = mutableMapOf<String, ServerReleaseCheck>()
+        override fun foundRelease(environmentId: String) = found[environmentId]
+        override fun recordFoundRelease(environmentId: String, check: ServerReleaseCheck?) { if (check == null) found.remove(environmentId) else found[environmentId] = check }
     }
 
     private class Rig(val scope: CoroutineScope, val client: Client, val controller: ServerUpdateController, val nudges: MutableList<String>, val tracked: IntArray)
@@ -353,10 +356,9 @@ class ServerUpdateControllerTest {
         val store = Store()
         val r = rig(null, store = store)
         var calls = 0
-        r.client.check = { calls++; ServerReleaseCheck("0.37.0", "0.38.0") }
+        r.client.check = { calls++; ServerReleaseCheck("0.37.0", null) }
         r.client.serverMaintenance.value = selfUpdating; runCurrent()
         assertEquals(1, calls)
-        r.controller.dismiss()
         wall += sixHours - 1
         r.client.serverMaintenance.value = null; runCurrent(); r.client.serverMaintenance.value = selfUpdating; runCurrent()
         assertEquals(1, calls)
@@ -401,6 +403,55 @@ class ServerUpdateControllerTest {
         r.client.check = { calls++; ServerReleaseCheck("0.37.0", "0.38.0") }
         runCurrent()
         assertEquals(0, calls)
+        r.scope.cancel()
+    }
+
+    @Test fun aFailedOrDiscardedAutoCheckDoesNotStartTheWindow() = runTest {
+        val store = Store()
+        val r = rig(selfUpdating, store = store)
+        r.client.check = { throw ServerUpdateException("offline") }
+        runCurrent()
+        assertNull(store.times["env"])
+        r.scope.cancel()
+        val s2 = Store()
+        val d = rig(null, store = s2)
+        d.client.check = { kotlinx.coroutines.delay(1_000); ServerReleaseCheck("0.37.0", "0.38.0") }
+        d.client.serverMaintenance.value = selfUpdating; runCurrent()
+        d.client.state.value = live().copy(environment = machine.copy(id = "other")); runCurrent()
+        advanceTimeBy(2_000); runCurrent()
+        assertNull(s2.times["env"]); assertNull(s2.found["env"])
+        d.scope.cancel()
+    }
+
+    @Test fun aFoundReleaseIsShownAgainWithoutARequestUntilTheServerCatchesUp() = runTest {
+        val store = Store()
+        val r = rig(null, store = store)
+        var calls = 0
+        r.client.check = { calls++; ServerReleaseCheck("0.37.0", "0.38.0", 41) }
+        r.client.serverMaintenance.value = selfUpdating; runCurrent()
+        assertEquals(1, calls)
+        assertEquals("0.38.0", store.found["env"]?.targetVersion)
+        r.controller.dismiss(); runCurrent()
+        val again = r.controller.state.value.update as ServerUpdateState.Checked
+        assertEquals(1, calls)
+        assertEquals(ServerReleaseCheck("0.37.0", "0.38.0", 41), again.check)
+        r.controller.dismiss()
+        r.client.serverMaintenance.value = selfUpdating.copy(serverVersion = "0.38.0"); runCurrent()
+        assertEquals(ServerUpdateState.Idle, r.controller.state.value.update)
+        assertNull(store.found["env"])
+        r.scope.cancel()
+    }
+
+    @Test fun switchingMachinesMidCheckDoesNotSkipTheNewOne() = runTest {
+        val store = Store()
+        val r = rig(selfUpdating, store = store)
+        val asked = mutableListOf<String>()
+        r.client.check = { asked += "x"; kotlinx.coroutines.delay(10_000); ServerReleaseCheck("0.37.0", "0.38.0") }
+        runCurrent()
+        assertEquals(1, asked.size)
+        r.client.state.value = live().copy(environment = machine.copy(id = "b"))
+        r.client.serverMaintenance.value = selfUpdating.copy(environmentId = "b"); runCurrent()
+        assertEquals(2, asked.size)
         r.scope.cancel()
     }
 }

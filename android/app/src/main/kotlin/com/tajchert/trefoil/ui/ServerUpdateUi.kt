@@ -28,6 +28,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -259,10 +260,11 @@ internal fun UpdateDot(ring: androidx.compose.ui.graphics.Color, modifier: Modif
 /** The sheet behind "Updates available…": the update cards of the current machine, with the arguments the Machines card passes. */
 @Composable
 internal fun CurrentMachineUpdateDialog(state: ClientState, onClose: () -> Unit) {
-    val environment = state.environment ?: return
-    val server = LocalServerUpdate.current?.takeIf { it.appliesTo(environment.id) }
+    val environment = state.environment
+    val server = environment?.let { env -> LocalServerUpdate.current?.takeIf { it.appliesTo(env.id) } }
     val agents = LocalProviderUpdate.current
-    val rows = agents?.rowsFor(environment.id, state.providers).orEmpty()
-    if (server == null && rows.isEmpty()) return
+    val rows = if (environment != null) agents?.rowsFor(environment.id, state.providers).orEmpty() else emptyList()
+    // Nothing to show (disconnected, capabilities gone): tell the host to forget it was open, so it does not pop up again on reconnect.
+    if (environment == null || (server == null && rows.isEmpty())) { LaunchedEffect(Unit) { onClose() }; return }
     ServerUpdateDialog(environment, state.connection == ConnectionStatus.Connected && state.shellLive, server, agents?.takeIf { rows.isNotEmpty() }, rows, state.canManageProviders, onClose)
 }

@@ -1071,6 +1071,17 @@ class TrefoilViewModel internal constructor(
         autoCheckStore = object : ServerUpdateAutoCheckStore {
             override fun lastCheck(environmentId: String) = prefs.getLong("server_update_auto_check_$environmentId", -1L).takeIf { it >= 0 }
             override fun recordCheck(environmentId: String, at: Long) { prefs.edit().putLong("server_update_auto_check_$environmentId", at).apply() }
+            override fun foundRelease(environmentId: String): ServerReleaseCheck? {
+                val target = prefs.getString("server_update_found_target_$environmentId", null) ?: return null
+                val migration = prefs.getInt("server_update_found_migration_$environmentId", -1).takeIf { it >= 0 }
+                return ServerReleaseCheck("", target, migration)
+            }
+            override fun recordFoundRelease(environmentId: String, check: ServerReleaseCheck?) {
+                prefs.edit().apply {
+                    if (check?.targetVersion == null) { remove("server_update_found_target_$environmentId"); remove("server_update_found_migration_$environmentId") }
+                    else { putString("server_update_found_target_$environmentId", check.targetVersion); putInt("server_update_found_migration_$environmentId", check.targetDatabaseMigration ?: -1) }
+                }.apply()
+            }
         })
     /** "Update" for the agents (Codex, Claude, ...) on the connected machine; each request is a counted mutation, sent once. */
     val providerUpdate = ProviderUpdateController(viewModelScope, client, track = { block -> mutationsInFlight.tracked { block() } })

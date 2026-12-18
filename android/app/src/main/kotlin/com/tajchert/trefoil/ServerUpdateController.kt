@@ -8,6 +8,8 @@ import com.tajchert.trefoil.core.model.ServerLifecycleReady
 import com.tajchert.trefoil.core.model.ServerMaintenance
 import com.tajchert.trefoil.core.model.ServerReleaseCheck
 import com.tajchert.trefoil.core.model.ServerUpdateStage
+import com.tajchert.trefoil.core.model.compareT3Versions
+import com.tajchert.trefoil.core.model.crossesT3ReleaseTrack
 import com.tajchert.trefoil.core.model.ServerUpdateState
 import com.tajchert.trefoil.core.model.TrefoilClient
 import com.tajchert.trefoil.core.model.UncertainOutcomeException
@@ -51,6 +53,9 @@ internal const val SERVER_UPDATE_LAUNCHER_MESSAGE = "The service launcher resume
 interface ServerUpdateAutoCheckStore {
     fun lastCheck(environmentId: String): Long?
     fun recordCheck(environmentId: String, at: Long)
+    /** The newer release the last check found for a machine (null: none), so the dot survives a restart or a machine switch. */
+    fun foundRelease(environmentId: String): ServerReleaseCheck?
+    fun recordFoundRelease(environmentId: String, check: ServerReleaseCheck?)
 }
 
 /**
@@ -88,6 +93,7 @@ class ServerUpdateController(
     }.stateIn(scope, SharingStarted.Eagerly, client.serverMaintenance.value)
     private var checking: Job? = null
     private var autoChecking: Job? = null
+    private var autoCheckingEnvironment: String? = null
     private var resuming: Job? = null
     /** The machine whose install request is in flight or being resumed; a second one never starts beside it. */
     private var updating: String? = null
@@ -96,6 +102,7 @@ class ServerUpdateController(
         // Switching machines drops a result or check that is about another one; a running update keeps being followed.
         scope.launch {
             client.state.map { it.environment?.id }.distinctUntilChanged().collect { id ->
+                if (id != null && autoCheckingEnvironment != id) autoChecking?.cancel()
                 val shown = _state.value.update.environmentIdOrNull() ?: return@collect
                 if (id != null && id != shown && _state.value.update !is ServerUpdateState.Running) reset()
             }
@@ -105,23 +112,38 @@ class ServerUpdateController(
             combine(client.serverMaintenance, client.state.map { s -> s.environment?.id?.takeIf { s.connection == ConnectionStatus.Connected } }.distinctUntilChanged(),
                 _state.map { it.update == ServerUpdateState.Idle }.distinctUntilChanged()) { live, connected, idle ->
                 live?.takeIf { it.environmentId == connected && idle && it.updatesManagedBy == null }
-            }.distinctUntilChanged().collect { found -> if (found != null) autoCheck(found.environmentId, autoCheckStore) }
+            }.distinctUntilChanged().collect { found -> if (found != null) autoCheck(found, autoCheckStore) }
         }
     }
 
-    /** A silent, read-only look for a newer release: only a result with a target is shown; a failure or "up to date" leaves the card as it was. */
-    private fun autoCheck(environmentId: String, store: ServerUpdateAutoCheckStore) {
-        if (updating != null || autoChecking?.isActive == true || _state.value.update != ServerUpdateState.Idle) return
+    /**
+     * A silent, read-only look for a newer release: only a result with a target is shown; a failure or "up to date" leaves the card as it was.
+     * A release found earlier and still newer than the server is shown again without a request. The 6 h window starts only from a reply that was used.
+     */
+    private fun autoCheck(maintenance: ServerMaintenance, store: ServerUpdateAutoCheckStore) {
+        val environmentId = maintenance.environmentId
+        if (updating != null || (autoCheckingEnvironment == environmentId && autoChecking?.isActive == true) || _state.value.update != ServerUpdateState.Idle) return
+        val kept = store.foundRelease(environmentId)
+        val keptTarget = kept?.targetVersion
+        if (kept != null && keptTarget != null) {
+            if (!crossesT3ReleaseTrack(maintenance.serverVersion, keptTarget) && compareT3Versions(keptTarget, maintenance.serverVersion) > 0) {
+                _state.update { if (it.update == ServerUpdateState.Idle) ServerUpdateViewState(ServerUpdateState.Checked(environmentId, kept.copy(fromVersion = maintenance.serverVersion))) else it }
+                return
+            }
+            store.recordFoundRelease(environmentId, null)
+        }
         val at = wallClock()
         val last = store.lastCheck(environmentId)
         if (last != null && at - last in 0 until autoCheckIntervalMillis) return
-        store.recordCheck(environmentId, at)
+        autoCheckingEnvironment = environmentId
         autoChecking = scope.launch {
             val check = try { client.checkServerRelease(environmentId) } catch (error: CancellationException) { throw error } catch (_: Exception) { return@launch }
-            if (check.targetVersion == null) return@launch
+            if (check.targetVersion == null) { store.recordCheck(environmentId, at); store.recordFoundRelease(environmentId, null); return@launch }
+            var shown = false
             _state.update {
-                if (it.update == ServerUpdateState.Idle && updating == null && client.state.value.environment?.id == environmentId) ServerUpdateViewState(ServerUpdateState.Checked(environmentId, check)) else it
+                if (it.update == ServerUpdateState.Idle && updating == null && client.state.value.environment?.id == environmentId) { shown = true; ServerUpdateViewState(ServerUpdateState.Checked(environmentId, check)) } else it
             }
+            if (shown) { store.recordCheck(environmentId, at); store.recordFoundRelease(environmentId, check) }
         }
     }
 
@@ -132,7 +154,7 @@ class ServerUpdateController(
         autoChecking?.cancel()
         _state.value = ServerUpdateViewState(ServerUpdateState.Checking(environmentId))
         checking = scope.launch {
-            val result = try { ServerUpdateState.Checked(environmentId, client.checkServerRelease(environmentId)) }
+            val result = try { ServerUpdateState.Checked(environmentId, client.checkServerRelease(environmentId).also { autoCheckStore?.recordFoundRelease(environmentId, it.takeIf { c -> c.targetVersion != null }) }) }
             catch (error: CancellationException) { throw error }
             catch (error: Exception) {
                 ServerUpdateState.Failed(environmentId, maintenance.value?.serverVersion.orEmpty(), null,
@@ -187,7 +209,7 @@ class ServerUpdateController(
         reset()
     }
 
-    private fun reset() { checking?.cancel(); _state.value = ServerUpdateViewState() }
+    private fun reset() { checking?.cancel(); autoChecking?.cancel(); _state.value = ServerUpdateViewState() }
 
     private fun showStage(environmentId: String, stage: ServerUpdateStage) = _state.update {
         val running = it.update as? ServerUpdateState.Running
