@@ -42,7 +42,11 @@ import com.tajchert.trefoil.ui.PromptSuggestionUi
 import com.tajchert.trefoil.ui.SideChatUi
 import com.tajchert.trefoil.ui.ThreadWorkspaceUi
 import com.tajchert.trefoil.ui.TrefoilApp
+import com.tajchert.trefoil.ui.LocalMcpSettings
 import com.tajchert.trefoil.ui.LocalMcpSignIn
+import com.tajchert.trefoil.ui.McpSettingsActions
+import com.tajchert.trefoil.ui.McpSettingsSheet
+import com.tajchert.trefoil.ui.mcpSettingsAccess
 import com.tajchert.trefoil.ui.ComposerAttachmentsUi
 import com.tajchert.trefoil.ui.LocalComposerAttachments
 import com.tajchert.trefoil.ui.LocalVoiceDictation
@@ -323,6 +327,8 @@ class MainActivity : ComponentActivity() {
             val mcpSignInUi = remember(mcpSignInState, state.environment?.id, state.connection, state.canManageProviders) {
                 mcpSignInUi(mcpSignInState, state, model.mcpSignIn)
             }
+            val mcpSettingsState by model.mcpSettings.state.collectAsStateWithLifecycle()
+            val openMcpSettings = remember(model) { model.mcpSettings::open }
             var voiceSettingsOpen by rememberSaveable { mutableStateOf(false) }
             val voiceUi = remember { VoiceDictationUi(model.dictation, ::withMicrophone, { voiceSettingsOpen = true }, model.dictationRouter) }
             val attachmentItems by model.attachments.state.collectAsStateWithLifecycle()
@@ -342,7 +348,7 @@ class MainActivity : ComponentActivity() {
                     { openDownloaded(it) }, { openDownloaded(it, share = true) }, { openDownloaded(it, install = true) },
                     imageLoader = model.fileDownloads.images, htmlLoader = model.fileDownloads.htmlRenders)
             }
-            ProvideWindowFold { CompositionLocalProvider(LocalMcpSignIn provides mcpSignInUi, LocalVoiceDictation provides voiceUi, LocalComposerAttachments provides attachmentsUi) { TrefoilApp(
+            ProvideWindowFold { CompositionLocalProvider(LocalMcpSignIn provides mcpSignInUi, LocalMcpSettings provides openMcpSettings,LocalVoiceDictation provides voiceUi, LocalComposerAttachments provides attachmentsUi) { TrefoilApp(
                 onThreadShown = model::setThreadShown,
                 onHtmlPreviewTheme = model::setHtmlPreviewTheme,
                 usageOpenRequest = usageRequest,
@@ -450,6 +456,10 @@ class MainActivity : ComponentActivity() {
                 pullRequests = pullRequestUi,
             )
                 if (voiceSettingsOpen) TrefoilTheme { VoiceSettingsSheet(model.dictation) { voiceSettingsOpen = false } }
+                if (mcpSettingsState.environmentId != null) TrefoilTheme {
+                    McpSettingsSheet(mcpSettingsState, state.environment?.name.orEmpty(), mcpSettingsAccess(state),
+                        remember(model) { McpSettingsActions(model.mcpSettings::refresh, model.mcpSettings::setServer, model.mcpSettings::setAgentServer, model.mcpSettings::close) })
+                }
                 if (microphoneBlocked) TrefoilTheme { MicrophoneBlockedDialog(::openAppSettings) { microphoneBlocked = false } }
             } }
         }

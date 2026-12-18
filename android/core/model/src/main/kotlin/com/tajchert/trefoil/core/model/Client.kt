@@ -721,6 +721,21 @@ interface TrefoilClient {
     suspend fun completeMcpSignIn(environmentId: String, target: McpSignInTarget, callbackUrl: String): String {
         throw McpSignInRefused("Signing in is unavailable")
     }
+    /** Reads the MCP servers of the connected [environmentId] (`protocol/MCP_SERVERS.md`). Throws [McpSettingsException]. */
+    suspend fun readMcpSettings(environmentId: String): McpSettings {
+        throw McpSettingsException("MCP servers are unavailable")
+    }
+    /**
+     * Turns T3's own MCP server [name] on or off, with [ClientState.canManageProviders]. Sent once while the machine is
+     * fresh and never replayed; a failure or unknown outcome throws [McpSettingsException], and reading again shows it.
+     */
+    suspend fun setMcpServerEnabled(environmentId: String, name: String, enabled: Boolean) {
+        throw McpSettingsException("MCP servers are unavailable")
+    }
+    /** Turns a server an agent configures itself off or back on for agents in T3 Code, with [ClientState.canWriteSettings]. */
+    suspend fun setAgentMcpServerOff(environmentId: String, name: String, off: Boolean) {
+        throw McpSettingsException("MCP servers are unavailable")
+    }
     /**
      * Reads and parses (off the main thread) the selected thread's diff for one turn of [ClientState.checkpoints]:
      * `getFullThreadDiff` for turn 1, `getTurnDiff {n-1, n}` otherwise. Read-only; cached in memory per environment.

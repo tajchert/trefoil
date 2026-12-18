@@ -134,6 +134,7 @@ internal fun ColumnScope.ShellMenuItems(state: ClientState, actions: ShellAction
         onClick = { close(); actions.onMachines() })
     DropdownMenuItem(text = { Text("Connect machine") }, enabled = !state.busy, leadingIcon = { Icon(TfIcons.Plus, null, Modifier.size(20.dp)) },
         onClick = { close(); actions.onConnectMachine() })
+    McpSettingsMenuItem(state, close)
     // Voice input works without a machine (only internet), so it is offered whatever the connection.
     LocalVoiceDictation.current?.let { voice ->
         DropdownMenuItem(text = { Text("Voice input…") }, leadingIcon = { Icon(TfIcons.Mic, null, Modifier.size(20.dp)) },

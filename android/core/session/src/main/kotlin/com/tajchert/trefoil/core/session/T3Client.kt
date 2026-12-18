@@ -301,6 +301,8 @@ class T3Client(
     private val commandCatalogs = ProviderCommandCatalogs(usageClockMillis)
     /** The live connection's server answers `server.refreshProviders` with per-cwd workspace snapshots. Guarded by [lifecycleLock]. */
     private var providerSnapshotsOnDemand = false
+    /** The server takes `setAgentMcpServerOff`, per the first config of this connection. */
+    private var agentMcpServerUpdates = false
     /** The live connection's preview-tunnel config, kept current by [serverConfigEvent]. Guarded by [lifecycleLock]. */
     private var tunnelConfig = PreviewTunnelConfig()
     private var linkStateJob: Job? = null
@@ -917,6 +919,7 @@ class T3Client(
                 directEndpoints = endpoints; tunnelConfig = tunnel; liveShellOrigin = origin; shellResume.originKnown(origin)
                 configProviders = config.objects("providers")
                 providerSnapshotsOnDemand = snapshotsOnDemand
+                agentMcpServerUpdates = (config.obj("environment").obj("capabilities")["agentMcpServerUpdates"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true
                 applyScratchRoot(scratchWorkspaceRoot(config))
                 settingsProviderInstances = providerInstanceSettings(config["settings"] as? JsonObject)
                 update { it.copy(canManageProviders = mayManageProviders, usageAccessAnswers = settingsProviderInstances?.let(::usageAccessAnswers)) }
@@ -3458,6 +3461,63 @@ class T3Client(
             throw UncertainOutcomeException("The sign-in outcome is uncertain")
         }
         parse(reply) ?: throw UncertainOutcomeException("The sign-in outcome is uncertain")
+    }
+    /* MCP server settings (`protocol/MCP_SERVERS.md`). */
+    override suspend fun readMcpSettings(environmentId: String): McpSettings {
+        val epoch = synchronized(lifecycleLock) {
+            if (!mcpFresh(environmentId)) throw McpSettingsException("Connect to this machine to see its MCP servers.")
+            generation
+        }
+        val settings = mcpSettingsObject("server.getSettings", JsonObject(emptyMap()), epoch, environmentId)
+        val servers = mcpServerEntries(settings) ?: throw McpSettingsException("This T3 server is too old to manage MCP servers here.")
+        if (!state.value.canManageProviders) return McpSettings(servers, agentServers = null)
+        return try {
+            val reply = mcpSettingsObject("tools.agentMcpServers", JsonObject(emptyMap()), epoch, environmentId)
+            val agents = agentMcpEntries(reply, settings)
+            McpSettings(servers, agents, if (agents == null) "The server's list of agent servers was not understood." else null)
+        } catch (error: McpSettingsException) { McpSettings(servers, agentServers = null, agentServersError = error.message) }
+    }
+    override suspend fun setMcpServerEnabled(environmentId: String, name: String, enabled: Boolean) =
+        writeMcpSettings(environmentId, { providersWritable(environmentId) }) { settings ->
+            mcpServerEnabledPatch(settings, name, enabled) ?: throw McpSettingsException("That server is no longer configured.")
+        }
+    override suspend fun setAgentMcpServerOff(environmentId: String, name: String, off: Boolean) =
+        writeMcpSettings(environmentId, { state.value.canWriteSettings && state.value.environment?.id == environmentId }) { settings ->
+            if (agentMcpServerUpdates) agentMcpServerOffPatch(name, off) else agentMcpServersOffListPatch(settings, name, off)
+        }
+    /** The connected, shell-ready [environmentId]. Caller holds [lifecycleLock] or only reads. */
+    private fun mcpFresh(environmentId: String) = shellReady && state.value.connection == ConnectionStatus.Connected && state.value.environment?.id == environmentId
+    private suspend fun mcpSettingsObject(tag: String, payload: JsonObject, epoch: Long, environmentId: String): JsonObject {
+        val reply = try { rpc(tag, payload, epoch, guard = { mcpFresh(environmentId) }) }
+        catch (error: CancellationException) { throw error }
+        catch (error: Exception) {
+            throw McpSettingsException(if (error is ServerRejected) "T3 refused to read the MCP servers." else "The MCP servers could not be read. Try again.", error)
+        }
+        return reply as? JsonObject ?: throw McpSettingsException("The server's reply was not understood.")
+    }
+    /**
+     * One MCP settings change: reads the settings, builds the patch from them and sends it once while [writable] holds.
+     * A lost reply never fails the session (the next read shows the server's state) and nothing is replayed.
+     */
+    private suspend fun writeMcpSettings(environmentId: String, writable: () -> Boolean, patch: (JsonObject) -> JsonObject): Unit = mutating {
+        val notSent = "Wait for a fresh connection before changing MCP servers."
+        val epoch = synchronized(lifecycleLock) {
+            if (!writable()) throw McpSettingsException(notSent)
+            generation
+        }
+        val settings = mcpSettingsObject("server.getSettings", JsonObject(emptyMap()), epoch, environmentId)
+        var sent = false
+        try { rpc("server.updateSettings", patch(settings), epoch, guard = writable, onSent = { sent = true }) }
+        catch (error: CancellationException) { throw error }
+        catch (error: McpSettingsException) { throw error }
+        catch (error: Exception) {
+            throw McpSettingsException(when {
+                error is ServerRejected -> "T3 rejected the change."
+                !sent -> notSent
+                else -> "The change was not confirmed. Check the list before trying again."
+            }, error)
+        }
+        Unit
     }
     /**
      * A thread mutation on the connected [environmentId], sent once while writable and never replayed. [precheck] runs under
