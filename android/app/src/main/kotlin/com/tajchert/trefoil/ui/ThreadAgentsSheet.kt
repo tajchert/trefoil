@@ -6,9 +6,10 @@ package com.tajchert.trefoil.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -103,28 +104,35 @@ internal fun ThreadAgentsSheetContent(
     var stoppingId by remember { mutableStateOf<String?>(null) }
     // Re-resolve the pending stop target from live rows so a settled agent cannot be stopped from a stale dialog.
     val stopping = stoppingId?.let { id -> rows.firstOrNull { it.id == id && it.canStop } }
-    val scroll = rememberScrollState()
-    @Composable fun ColumnScope.Rows() {
-        if (rows.isEmpty()) Text("No agents in this turn.", Modifier.padding(start = 4.dp, top = 6.dp, bottom = 12.dp), style = TrefoilType.preview, color = c.muted)
-        rows.forEach { row ->
-            AgentRow(row, onOpen, { stoppingId = row.id })
-            if (row !== rows.last()) HorizontalDivider(color = c.line)
+    val list = rememberLazyListState()
+    // A lazy list: only the rows on screen compose, and a row is keyed by its agent so the 1 s elapsed tick recomposes only rows
+    // whose text changed. The heading is the first item, so it scrolls away with the rows as before.
+    val onStopRow: (String) -> Unit = remember { { id -> stoppingId = id } }
+    @Composable fun AgentItems(heading: Boolean, bottomPadding: androidx.compose.ui.unit.Dp, listModifier: Modifier) {
+        LazyColumn(listModifier, state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = bottomPadding)) {
+            if (heading) item(key = "heading", contentType = "heading") {
+                Text("Agents", Modifier.padding(start = 4.dp, bottom = 8.dp), style = MaterialTheme.typography.headlineSmall, color = c.text)
+            }
+            if (rows.isEmpty()) item(key = "empty", contentType = "empty") {
+                Text("No agents in this turn.", Modifier.padding(start = 4.dp, top = 6.dp, bottom = 12.dp), style = TrefoilType.preview, color = c.muted)
+            }
+            itemsIndexed(rows, key = { _, row -> row.id }, contentType = { _, _ -> "agent" }) { index, row ->
+                AgentRow(row, onOpen, onStopRow)
+                if (index < rows.lastIndex) HorizontalDivider(color = c.line)
+            }
         }
     }
     if (onClose == null) {
-        Column(modifier.fillMaxWidth().verticalScroll(scroll).padding(start = 16.dp, end = 16.dp, bottom = 20.dp)) {
-            if (showHeading) Text("Agents", Modifier.padding(start = 4.dp, bottom = 8.dp), style = MaterialTheme.typography.headlineSmall, color = c.text)
-            Rows()
-        }
+        AgentItems(showHeading, 20.dp, modifier.fillMaxWidth())
     } else {
         Column(modifier.fillMaxWidth()) {
             Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Agents", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, color = c.text, maxLines = 1)
                 TfIconButton(TfIcons.Close, "Close", onClose, Modifier.size(48.dp))
             }
-            Column(Modifier.weight(1f, fill = false).verticalScroll(scroll).padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) { Rows() }
+            AgentItems(false, 12.dp, Modifier.weight(1f, fill = false))
             // A fixed 1dp slot, so the hairline appearing and disappearing never moves the list.
-            Box(Modifier.fillMaxWidth().height(1.dp).testTag("agents-scroll-divider").background(if (scroll.canScrollForward) c.line else Color.Transparent))
+            Box(Modifier.fillMaxWidth().height(1.dp).testTag("agents-scroll-divider").background(if (list.canScrollForward) c.line else Color.Transparent))
         }
     }
     stopping?.let { target ->
@@ -137,7 +145,7 @@ internal fun ThreadAgentsSheetContent(
 }
 
 @Composable
-private fun AgentRow(row: AgentRowUi, onOpen: (String) -> Unit, onStop: () -> Unit) {
+private fun AgentRow(row: AgentRowUi, onOpen: (String) -> Unit, onStop: (String) -> Unit) {
     val c = Tf.colors
     val toneColor = when (row.tone) { SubagentTone.Working -> c.blue; SubagentTone.Completed -> c.accent; SubagentTone.Failed -> c.red; SubagentTone.Stopped -> c.muted }
     val openId = row.openThreadId
@@ -158,7 +166,7 @@ private fun AgentRow(row: AgentRowUi, onOpen: (String) -> Unit, onStop: () -> Un
             if (row.detail != null) Text(row.detail, style = TrefoilType.preview, color = if (row.tone == SubagentTone.Failed) c.red else c.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
             if (row.runsOn != null) Text("on ${row.runsOn}", style = TrefoilType.meta, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (row.canStop) TfIconButton(TfIcons.Stop, "Stop ${row.title}", onStop, Modifier.size(40.dp), iconSize = 20.dp, tint = c.text)
+        if (row.canStop) TfIconButton(TfIcons.Stop, "Stop ${row.title}", { onStop(row.id) }, Modifier.size(40.dp), iconSize = 20.dp, tint = c.text)
         if (openId != null) Icon(TfIcons.ChevronRight, null, Modifier.padding(top = 2.dp).size(20.dp), tint = c.muted)
     }
 }

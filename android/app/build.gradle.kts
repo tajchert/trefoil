@@ -54,6 +54,15 @@ android {
         buildTypes.getByName("release").signingConfig = signingConfigs.getByName("release")
     }
 }
+// Core models live in plain JVM modules the Compose compiler never sees; the config marks their value types stable.
+// Opt-in reports for finding skippable/unstable composables: ./gradlew :app:compileDebugKotlin -Ptrefoil.composeReports
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
+    if (providers.gradleProperty("trefoil.composeReports").isPresent) {
+        reportsDestination = layout.buildDirectory.dir("compose-reports")
+        metricsDestination = layout.buildDirectory.dir("compose-reports")
+    }
+}
 // One screenshot run renders every preview in a single test JVM; Gradle's 512 MB default runs out of heap.
 tasks.withType<Test>().configureEach { if (name.contains("ScreenshotTest")) maxHeapSize = "2g" }
 // Offline fixtures (PresentationPreviewActivity, PreviewFixtures) for the debug variant and the two baseline-profile

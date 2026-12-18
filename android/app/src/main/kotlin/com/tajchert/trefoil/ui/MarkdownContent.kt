@@ -50,6 +50,7 @@ import com.tajchert.trefoil.ui.adaptive.TfIconButton
 import kotlin.math.roundToInt
 
 internal data class MarkdownBlock(val text: String, val code: Boolean = false, val language: String = "")
+private val fenceRegex = Regex("^(`{3,}|~{3,})(.*)$")
 internal fun markdownBlocks(text: String): List<MarkdownBlock> {
     val result = mutableListOf<MarkdownBlock>()
     val lines = mutableListOf<String>()
@@ -60,7 +61,8 @@ internal fun markdownBlocks(text: String): List<MarkdownBlock> {
     fun flush() { if (lines.isNotEmpty()) { result += MarkdownBlock(lines.joinToString("\n"), code, language); lines.clear() } }
     text.lines().forEach { line ->
         val trimmed = line.trimStart()
-        val fence = Regex("^(`{3,}|~{3,})(.*)$").matchEntire(trimmed)
+        // Only a line that starts with a fence character can be a fence; skip the regex for every other line.
+        val fence = if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) fenceRegex.matchEntire(trimmed) else null
         val marker = fence?.groupValues?.get(1)
         if (!code && marker != null) {
             flush()
@@ -79,18 +81,21 @@ internal fun markdownBlocks(text: String): List<MarkdownBlock> {
 }
 
 internal enum class MdAlign { Start, Center, End }
+@Immutable
 internal data class MdListItem(val depth: Int, val marker: String, val checked: Boolean?, val text: String)
 
+/** Parsed nodes are never mutated after the parser builds them (the lists are not exposed), so they are stable for Compose and shared by [MarkdownParseCache]. */
+@Immutable
 internal sealed interface MdNode {
-    data class Code(val text: String, val language: String) : MdNode
-    data class Heading(val level: Int, val text: String) : MdNode
-    data class Paragraph(val text: String) : MdNode
-    data class ListBlock(val items: List<MdListItem>) : MdNode
-    data class Quote(val text: String) : MdNode
-    data object Rule : MdNode
-    data class Table(val header: List<String>, val align: List<MdAlign>, val rows: List<List<String>>) : MdNode
+    @Immutable data class Code(val text: String, val language: String) : MdNode
+    @Immutable data class Heading(val level: Int, val text: String) : MdNode
+    @Immutable data class Paragraph(val text: String) : MdNode
+    @Immutable data class ListBlock(val items: List<MdListItem>) : MdNode
+    @Immutable data class Quote(val text: String) : MdNode
+    @Immutable data object Rule : MdNode
+    @Immutable data class Table(val header: List<String>, val align: List<MdAlign>, val rows: List<List<String>>) : MdNode
     /** A paragraph image, drawn as its own block; [destination] is raw (host path, URL or relative). */
-    data class Image(val alt: String, val destination: String) : MdNode
+    @Immutable data class Image(val alt: String, val destination: String) : MdNode
 }
 
 private val ruleRegex = Regex("^\\s{0,3}([-*_])(\\s*\\1){2,}\\s*$")
@@ -229,8 +234,78 @@ internal fun inlineImageReferences(markdown: String): List<RemoteFileReference> 
     .map { RemoteFileReference(path = it, fileName = it.substringAfterLast('/')) }
     .distinctBy { it.identity }
 
-internal fun parseMarkdown(text: String): List<MdNode> = markdownBlocks(text).flatMap { block ->
+/** The nodes of one block. Blocks never depend on each other (they split at blank lines outside a fence), so each parses alone. */
+internal fun parseMarkdownBlock(block: MarkdownBlock): List<MdNode> =
     if (block.code) listOf(MdNode.Code(block.text, block.language)) else parseProse(block.text.lines())
+
+/** The reference parse, with no cache: [parseMarkdown] must always equal it. */
+internal fun parseMarkdownUncached(text: String): List<MdNode> = markdownBlocks(text).flatMap(::parseMarkdownBlock)
+
+/**
+ * Parses [text] block by block through [MarkdownParseCache]. While a reply streams only its last (open) block changes between
+ * frames, so every earlier block is a cache hit and only the tail is parsed again. The result equals [parseMarkdownUncached].
+ */
+internal fun parseMarkdown(text: String): List<MdNode> {
+    val blocks = markdownBlocks(text)
+    val out = ArrayList<MdNode>(blocks.size + 4)
+    blocks.forEachIndexed { index, block -> out += MarkdownParseCache.nodes(block, last = index == blocks.lastIndex) }
+    return out
+}
+
+/**
+ * Process-wide LRU of parsed markdown blocks keyed by the block itself (text, fence flag, language), shared by every message,
+ * reasoning card and issue body. Bounded by entries and by total characters so a long transcript cannot grow it without limit.
+ * The last block of a message may still be growing, so it goes to a one-slot tail instead of the LRU and joins it only once
+ * a later block follows it: streaming frames never evict the finished blocks. Safe from any thread; the parse runs outside the lock.
+ */
+internal object MarkdownParseCache {
+    private const val MAX_ENTRIES = 512
+    private const val MAX_CHARS = 2_000_000
+    private val entries = LinkedHashMap<MarkdownBlock, List<MdNode>>(64, .75f, true)
+    private var chars = 0
+    private var tailKey: MarkdownBlock? = null
+    private var tailNodes: List<MdNode> = emptyList()
+    private var hitCount = 0
+    private var missCount = 0
+
+    fun nodes(block: MarkdownBlock, last: Boolean): List<MdNode> {
+        synchronized(this) {
+            entries[block]?.let { hitCount++; return it }
+            if (tailKey == block) {
+                hitCount++
+                val cached = tailNodes
+                if (!last) { tailKey = null; tailNodes = emptyList(); put(block, cached) }
+                return cached
+            }
+            missCount++
+        }
+        val parsed = parseMarkdownBlock(block)
+        synchronized(this) {
+            if (last) { tailKey = block; tailNodes = parsed } else put(block, parsed)
+        }
+        return parsed
+    }
+
+    private fun put(block: MarkdownBlock, nodes: List<MdNode>) {
+        // A single huge block would flush everything else; it is parsed each time instead.
+        if (block.text.length > MAX_CHARS / 4) return
+        if (entries.put(block, nodes) == null) chars += block.text.length
+        val iterator = entries.entries.iterator()
+        while ((entries.size > MAX_ENTRIES || chars > MAX_CHARS) && iterator.hasNext()) {
+            val eldest = iterator.next()
+            chars -= eldest.key.text.length
+            iterator.remove()
+        }
+    }
+
+    /** Lookups served from the cache and parses done since the last [reset], for tests and measurement. */
+    @get:Synchronized val hits: Int get() = hitCount
+    @get:Synchronized val misses: Int get() = missCount
+    @get:Synchronized val size: Int get() = entries.size
+
+    @Synchronized fun reset() {
+        entries.clear(); chars = 0; tailKey = null; tailNodes = emptyList(); hitCount = 0; missCount = 0
+    }
 }
 
 private const val INLINE_IMAGE_ALT = 13
@@ -262,7 +337,7 @@ internal fun trimBareUrl(raw: String): String {
 }
 
 /** Ranges of bare http(s) URLs in plain text. */
-internal fun bareUrlRanges(text: String): List<IntRange> = bareUrlRegex.findAll(text).mapNotNull { m ->
+internal fun bareUrlRanges(text: String): List<IntRange> = if (!text.contains("://")) emptyList() else bareUrlRegex.findAll(text).mapNotNull { m ->
     val url = trimBareUrl(m.value)
     if (url.substringAfter("://").isEmpty()) null else m.range.first until m.range.first + url.length
 }.toList()
@@ -291,7 +366,17 @@ internal fun rememberLinkified(text: String): AnnotatedString {
 
 internal fun isSafeLink(url: String) = url.startsWith("http://", true) || url.startsWith("https://", true)
 
+/**
+ * Whether [inlineRegex] can match at all: every alternative starts with one of these characters or is a bare URL (`://`).
+ * Plain sentences, the common case, skip the regex scan.
+ */
+private fun mayHaveInlineMarkup(text: String): Boolean {
+    for (ch in text) if (ch == '\\' || ch == '`' || ch == '[' || ch == '<' || ch == '*' || ch == '_' || ch == '~' || ch == '!') return true
+    return text.contains("://")
+}
+
 private fun AnnotatedString.Builder.appendInline(text: String, c: TrefoilColors, codeSize: TextUnit, codeBg: Color, onLink: (String) -> Unit) {
+    if (!mayHaveInlineMarkup(text)) { append(text); return }
     var cursor = 0
     inlineRegex.findAll(text).forEach { m ->
         append(text.substring(cursor, m.range.first))
@@ -340,7 +425,8 @@ private fun rememberInline(text: String, codeSize: TextUnit = 13.sp, codeBg: Col
 internal fun MarkdownContent(text: String, modifier: Modifier = Modifier) {
     val nodes = remember(text) { parseMarkdown(text) }
     SelectionContainer(modifier) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { nodes.forEach { MdNodeView(it) } }
+        // Keyed by position: while a reply streams the earlier nodes are the same cached instances, so their views skip.
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { nodes.forEachIndexed { index, node -> key(index) { MdNodeView(node) } } }
     }
 }
 

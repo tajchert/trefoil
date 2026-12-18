@@ -164,4 +164,30 @@ class UsageWidgetPipelineTest {
         assertEquals(listOf(listOf(0), listOf(1), listOf(2)), packPillGroups(widths, range))
         assertTrue(widgetPillGroupWidth(listOf("Cost"), 2f) > widgetPillGroupWidth(listOf("Cost"), 1f))
     }
+
+    @Test fun aCheckTimeOnlyChangeDoesNotChangeTheWidgetProjectionOrRewriteTheStore() = runBlocking {
+        fun providers(checkedAt: String) = listOf(ProviderInstance("a", "codex", usageLimits = ProviderUsageLimits(checkedAt)))
+        assertEquals(widgetProviders(providers("2026-12-18T10:00:00Z")), widgetProviders(providers("2026-12-18T10:01:00Z")))
+        val limits = ProviderUsageLimits("2026-12-18T10:00:00Z", windows = listOf(UsageLimitWindow("5h", "session", "5 hours", 40.0)))
+        val changed = widgetProviders(listOf(ProviderInstance("a", "codex", usageLimits = limits.copy(windows = listOf(UsageLimitWindow("5h", "session", "5 hours", 41.0))))))
+        assertNotEquals(widgetProviders(listOf(ProviderInstance("a", "codex", usageLimits = limits))), changed)
+
+        var updates = 0
+        val store = UsageWidgetStore(AtomicFile(File(temporary.root, "checked.json"))) { updates++ }
+        store.update { mergeWidgetSnapshot(it, environment, widgetProviders(providers("2026-12-18T10:00:00Z")), 100, true) }
+        store.update { mergeWidgetSnapshot(it, environment, widgetProviders(providers("2026-12-18T10:01:00Z")), 200, true) }
+        store.update { mergeWidgetSnapshot(it, environment, widgetProviders(providers("2026-12-18T10:02:00Z")), 300, true) }
+        assertEquals(1, updates)
+        assertEquals(100L, store.snapshot.value!!.updatedAtMillis)
+    }
+
+    @Test fun theFetchThrottleReportsHowLongToWait() {
+        val throttle = WidgetFetchThrottle()
+        assertEquals(0L, throttle.waitMillis("env", 1_000))
+        assertTrue(throttle.acquire("env", 1_000))
+        assertEquals(WIDGET_FETCH_INTERVAL_MS, throttle.waitMillis("env", 1_000))
+        assertEquals(WIDGET_FETCH_INTERVAL_MS - 60_000, throttle.waitMillis("env", 61_000))
+        assertEquals(0L, throttle.waitMillis("env", 1_000 + WIDGET_FETCH_INTERVAL_MS))
+        assertEquals(0L, throttle.waitMillis("other", 61_000))
+    }
 }
