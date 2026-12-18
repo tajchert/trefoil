@@ -185,3 +185,5 @@ Read-only thread groups; older servers omit these fields and behave as before. N
 - **`lastVisitedAt` absent or `null`.** A current server sends `null` until the first visit (read, not unread). A shell without the key is from a server that records no visits, where a finished run keeps the older "done" mark.
 - **Visits on the open thread.** A completion later than the last sent visit is visited at once (T3 `threadVisits.ts`); other activity stays throttled.
 - **Refusal.** A rejected or unsent `thread.mark-unread` gives back a visit the open thread still owed.
+
+Add project, project creation and repository clone RPCs are specified in [projects](PROJECTS.md).
