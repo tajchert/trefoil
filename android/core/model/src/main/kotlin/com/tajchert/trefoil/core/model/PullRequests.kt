@@ -149,6 +149,10 @@ data class PrDetail(
      * and write them. Null when absent (older servers): the viewed controls stay hidden.
      */
     val viewedFilesStore: String? = null,
+    /** `mergeQueue`: the PR sits in the host's merge queue (this also counts as auto-merge upstream). Null when not queued. */
+    val mergeQueue: PrMergeQueue? = null,
+    /** `capabilities.artifacts`: the host lists PR artifacts (`pullRequests.artifacts`). */
+    val artifactsSupported: Boolean = false,
 ) {
     /** The PR reports [action] as allowed and its state permits it (merge also needs a merge method). */
     fun canRun(action: PrAction): Boolean {

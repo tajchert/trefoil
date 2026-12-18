@@ -739,6 +739,21 @@ interface TrefoilClient {
     /** Sends `pullRequests.comment` once; never retried or replayed. */
     suspend fun commentOnPullRequest(key: PullRequestKey, body: String) { error("Pull request comments are unavailable") }
     /**
+     * One `pullRequests.list` page across the environment's projects; [cursors] continues the hosts they name. Read-only,
+     * safe to repeat; failures throw [PullRequestBrowseException] and never change the connection state.
+     */
+    suspend fun pullRequestList(query: PrListQuery, cursors: Map<String, String>? = null, limit: Int = 50): PrListPage =
+        throw PullRequestBrowseException(PrBrowseFailure.NotSupported, "Pull requests are unavailable")
+    /** Maps a pasted [link] to the key of a project on its host (`pullRequests.list` providers). Read-only. */
+    suspend fun resolvePullRequestLink(link: PrLink): PullRequestKey =
+        throw PullRequestBrowseException(PrBrowseFailure.NotSupported, "Pull requests are unavailable")
+    /** One page (from 1) of `pullRequests.artifacts`; only for a PR whose detail reports [PrDetail.artifactsSupported]. Read-only. */
+    suspend fun pullRequestArtifacts(key: PullRequestKey, page: Int, headSha: String?): PrArtifactsPage =
+        throw PullRequestBrowseException(PrBrowseFailure.NotSupported, "Pull request artifacts are unavailable")
+    /** The HTML source of one artifact (`pullRequests.artifacts {html}`); [updatedAt] is the item's `htmlUpdatedAt`. Read-only. */
+    suspend fun pullRequestHtmlArtifact(key: PullRequestKey, number: Int, updatedAt: String): String =
+        throw PullRequestBrowseException(PrBrowseFailure.NotSupported, "Pull request artifacts are unavailable")
+    /**
      * One `issues.list` page across the environment's projects; [cursors] continues the scopes they name.
      * Read-only: failures throw [IssueException] and never change the connection state.
      */

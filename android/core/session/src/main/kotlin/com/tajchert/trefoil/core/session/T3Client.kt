@@ -4198,6 +4198,21 @@ class T3Client(
         pullRequestWriter().actions.comment(key, body)
     }
 
+    // PR list, artifacts and link reads (wire in T3ClientPullRequests.kt): scoped to the request, never fail the session.
+    override suspend fun pullRequestList(query: PrListQuery, cursors: Map<String, String>?, limit: Int): PrListPage =
+        decodePrListPage(prBrowse(PR_LIST_TAG, prListPayload(query, cursors, limit)))
+    override suspend fun resolvePullRequestLink(link: PrLink): PullRequestKey =
+        resolvePrLink(decodePrListPage(prBrowse(PR_LIST_TAG, prProvidersPayload())), link)
+    override suspend fun pullRequestArtifacts(key: PullRequestKey, page: Int, headSha: String?): PrArtifactsPage =
+        decodePrArtifactsPage(prBrowse(PR_ARTIFACTS_TAG, prArtifactsPayload(key, page, headSha)))
+    override suspend fun pullRequestHtmlArtifact(key: PullRequestKey, number: Int, updatedAt: String): String =
+        decodePrHtmlArtifact(prBrowse(PR_ARTIFACTS_TAG, prArtifactsPayload(key, 1, null, number to updatedAt)))
+    private suspend fun prBrowse(tag: String, payload: JsonObject): JsonElement {
+        if (!state.value.pullRequestsSupported) throw PullRequestBrowseException(PrBrowseFailure.NotSupported, "This server does not offer pull requests")
+        val environment = pullRequestEnvironment() ?: throw PullRequestBrowseException(PrBrowseFailure.Offline, "Connect to read pull requests")
+        return prBrowseRead(environment.transport, tag, payload)
+    }
+
     private fun pullRequestWriter(): PullRequestEnvironment {
         val current = state.value
         check(current.pullRequestsSupported) { "This server does not offer pull requests" }

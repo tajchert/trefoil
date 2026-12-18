@@ -1,0 +1,31 @@
+{
+  "_comment": "Hand-written from upstream PullRequestListResult @ 53262fd9d93; fictional repositories, no real threads.",
+  "viewers": { "github.com": "octo-dev" },
+  "providers": [
+    { "host": "github.com", "kind": "github", "searchesOnHost": true, "actions": ["merge"], "projectCount": 2, "projectIds": ["project-alpha", "project-beta"], "configured": true, "detail": null },
+    { "host": "git.example.test", "kind": "forgejo", "searchesOnHost": false, "projectCount": 1, "configured": false, "detail": "This host cannot be browsed here yet." }
+  ],
+  "entries": [
+    {
+      "provider": "github", "host": "github.com", "projectId": "project-alpha", "projectTitle": "Alpha", "repository": "octo/alpha",
+      "number": 12, "title": "Fix the widget", "url": "https://github.com/octo/alpha/pull/12",
+      "author": { "login": "octo-dev", "name": "Octo Dev", "avatarUrl": "https://avatars.example.test/1" },
+      "headBranch": "fix/widget", "baseBranch": "main", "state": "open", "isDraft": false, "mergeability": "mergeable",
+      "additions": 0, "deletions": 0, "createdAt": "2026-12-01T10:00:00.000Z", "updatedAt": "2026-12-10T10:00:00.000Z",
+      "viewerReviewRequested": true, "labels": [{ "name": "bug", "color": "d73a4a" }, { "name": "ui" }],
+      "reviewDecision": "review-required", "checksState": "passing", "futureField": 7
+    },
+    {
+      "provider": "github", "host": "github.com", "projectId": "project-beta", "projectTitle": "Beta", "repository": "octo/beta",
+      "number": 3, "title": "Add search", "url": "https://github.com/octo/beta/pull/3", "author": null,
+      "headBranch": "feat/search", "baseBranch": "main", "state": "merged", "isDraft": true, "mergeability": "unknown",
+      "additions": 0, "deletions": 0, "createdAt": "2026-12-02T10:00:00.000Z", "updatedAt": "2026-12-12T10:00:00.000Z",
+      "viewerReviewRequested": false, "labels": []
+    },
+    { "provider": "github", "host": "github.com", "projectId": "project-beta", "projectTitle": "Beta", "repository": "octo/beta", "number": 4, "title": "Odd state", "state": "frozen" },
+    { "provider": "github", "host": "github.com", "repository": "octo/beta", "number": 5, "title": "No project", "state": "open" }
+  ],
+  "errors": [ { "projectId": "project-gamma", "projectTitle": "Gamma", "message": "gamma could not be read", "reason": "auth" } ],
+  "truncated": true,
+  "nextCursors": { "github.com/octo/alpha": "cursor-1", "github.com/octo/beta": "cursor-2" }
+}

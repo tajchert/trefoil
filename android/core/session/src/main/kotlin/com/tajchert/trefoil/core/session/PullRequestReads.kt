@@ -432,6 +432,8 @@ internal fun decodePullRequestDetail(element: JsonElement, snapshot: PrSnapshot?
         canComment = caps?.bool("comment") == true && perms?.bool("comment") != false,
         canViewDiff = caps?.bool("diff") == true,
         viewedFilesStore = caps?.str("viewedFiles")?.takeIf { it.isNotBlank() },
+        mergeQueue = decodeMergeQueue(obj["mergeQueue"]),
+        artifactsSupported = caps?.bool("artifacts") == true,
     )
 }
 
@@ -455,7 +457,7 @@ private fun decodeCheckList(element: JsonElement?): List<PrCheck> =
         )
     }.orEmpty()
 
-private fun decodeActor(obj: JsonObject): PrActor? {
+internal fun decodeActor(obj: JsonObject): PrActor? {
     val login = obj.str("login")?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     return PrActor(login = login, name = obj.str("name"), isBot = obj.bool("isBot") == true)
 }

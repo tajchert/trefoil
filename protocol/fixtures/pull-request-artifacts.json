@@ -1,0 +1,10 @@
+{
+  "_comment": "Hand-written from upstream PullRequestArtifacts @ 53262fd9d93 (page form); fictional.",
+  "items": [
+    { "number": 7, "name": "coverage-report", "author": "octo-dev", "commitSha": "abc1234", "markdown": "# Coverage\n\n82%" },
+    { "number": 8, "name": "design-preview", "author": null, "commitSha": null, "markdown": null, "htmlUpdatedAt": "2026-12-11T09:00:00.000Z" },
+    { "number": 9, "name": "bundle.zip", "author": "ci-bot", "commitSha": "abc1234", "markdown": null },
+    { "number": 0, "name": "bad", "author": null, "commitSha": null, "markdown": null }
+  ],
+  "hasNextPage": true
+}
