@@ -140,6 +140,8 @@ class T3Client(
     presentationFrameMillis: Long = PRESENTATION_FRAME_MS,
     /** Where a live burst's presentation is derived, off [lifecycleLock]. */
     presentationContext: CoroutineContext = Dispatchers.Default,
+    /** Encrypted on-disk copies of opened threads (see [ThreadDiskCache]); null keeps threads in memory only. */
+    private val threadDiskCache: ThreadDiskCache? = null,
 ) : TrefoilClient {
     private val clientActivityId = clientActivityId?.takeIf(::clientActivityIdValid)
     private val authorizer = tokens.authorizer
@@ -355,7 +357,7 @@ class T3Client(
     private var historyMissEpoch = -1L
     /** The server rejected the held cursor: the next window replaces the held history instead of keeping it. */
     private var historyResetPending = false
-    // Memory only: navigation/foreground refreshes retain content without writing transcripts to disk. A retained state
+    // Memory only (opened threads go to disk only through [threadDiskCache]). A retained state
     // keeps its rows and `shellLoaded`, so reconnecting to it shows them at once; a new environment starts unloaded.
     private val environmentStates = linkedMapOf<String, ClientState>()
     /** Raw shell threads with server-reported `group` intact, before blanking for `threadGroupsEnabled == false`. */
@@ -1829,8 +1831,9 @@ class T3Client(
             mutation(epoch, subject) { requireReceipt(rpc("orchestration.dispatchCommand", payload, epoch)) }
         }
     }
-    override suspend fun selectThread(threadId: String) = selectThreadNow(threadId)
+    override suspend fun selectThread(threadId: String) { seedFromDisk(threadId); selectThreadNow(threadId) }
     override suspend fun selectThreadIn(environmentId: String, threadId: String): Boolean {
+        seedFromDisk(threadId, environmentId)
         val (epoch, snapshots) = synchronized(lifecycleLock) {
             // Checked under the lock that every environment switch takes, so the environment cannot change before the selection.
             val current = state.value
@@ -1881,6 +1884,8 @@ class T3Client(
     private fun selectThreadNow(threadId: String): Unit = synchronized(lifecycleLock) {
         // The open thread is cached (and a reselect repainted) with every item its stream applied, not the last frame.
         presenter.flush()
+        // The thread being left is written to disk now rather than after its quiet period.
+        state.value.selectedThreadId?.takeIf { it != threadId }?.let { left -> state.value.environment?.id?.let { threadDiskCache?.flush(it, left) } }
         if (state.value.selectedThreadId != threadId) { fileDownloads.forEach { it.cancel() }; fileDownloads.clear(); resetScreens(interrupt = true); inspector.close(); resetHistory() }
         if (state.value.connection != ConnectionStatus.Connected) {
             val cached = state.value.environment?.id?.let { threadProjections[it to threadId] }
@@ -2803,6 +2808,32 @@ class T3Client(
      * copy. Its rows are stale until the thread's own stream answers; the caller has already cleared `threadReady`, so writes
      * stay disabled until then. Caller holds [lifecycleLock].
      */
+    /** [threadId]'s window as the memory cache holds it now, for [threadDiskCache]; null once evicted or forgotten. */
+    private fun threadDiskWindow(environmentId: String, threadId: String): CachedThreadWindow? = synchronized(lifecycleLock) {
+        threadProjections[environmentId to threadId]?.let { CachedThreadWindow(environmentId, threadId, it.projection, System.currentTimeMillis()) }
+    }
+    /**
+     * Puts [threadId]'s on-disk window into the memory cache before it is selected, when memory has none, so the selection
+     * repaints it read-only at once (also offline or before the shell is live; see [applyCachedThread]) and the thread's own
+     * stream then replaces it. Waits at most [DISK_SEED_WAIT_MS] for the file; a slower read seeds nothing.
+     */
+    private suspend fun seedFromDisk(threadId: String, environmentId: String? = null) {
+        val cache = threadDiskCache ?: return
+        val envId = synchronized(lifecycleLock) {
+            state.value.environment?.id?.takeIf { (environmentId == null || it == environmentId) && threadProjections[it to threadId] == null }
+        } ?: return
+        // On the client's scope: a file or Keystore call cannot be interrupted, so only the wait for it is bounded.
+        val read = scope.async(Dispatchers.Default) {
+            try { cache.read(envId, threadId)?.let { CachedThread(it.projection, threadPresentation(it.projection)) } }
+            catch (error: CancellationException) { throw error } catch (_: Exception) { null }
+        }
+        val seeded = withTimeoutOrNull(DISK_SEED_WAIT_MS) { read.await() } ?: return
+        synchronized(lifecycleLock) {
+            val current = state.value
+            if (current.environment?.id != envId || threadProjections[envId to threadId] != null) return
+            threadProjections.put(envId to threadId, seeded, keep = current.selectedThreadId?.let { envId to it })
+        }
+    }
     private fun applyCachedThread(cached: CachedThread, threadId: String) {
         projectionRevision++; projectionLive = false
         showProjection(cached.projection, cached.presentation, threadId)
@@ -2825,7 +2856,11 @@ class T3Client(
         )
         val environmentId = current.environment?.id
         val entry = CachedThread(value, shown)
-        if (environmentId != null && threadId != null) threadProjections.put(environmentId to threadId, entry)
+        if (environmentId != null && threadId != null) {
+            threadProjections.put(environmentId to threadId, entry)
+            // Only what the thread's own stream sent is persisted (a repaint from memory or disk is not new); debounced.
+            if (projectionLive) threadDiskCache?.changed(environmentId, threadId) { threadDiskWindow(environmentId, threadId) }
+        }
         if (framed) presented = entry else resetPresented(entry)
         // Small lists read straight from the projection (a cached repaint parses them again); unchanged ones keep their instances.
         val sameThread = current.selectedThreadId == threadId

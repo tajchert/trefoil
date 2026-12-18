@@ -101,7 +101,8 @@ Turn on **T3 Connect** in T3 Code under **Settings → Sharing & access** and pa
 ## 🛡️ Security and privacy
 
 - Tokens are encrypted with Android Keystore and excluded from backups.
-- Forgetting an environment removes its local credentials; revoke the session in T3 to revoke server access.
+- The last 20 opened threads (8 MiB at most) are cached on the device, encrypted with Android Keystore and excluded from backups, so they open at once and offline as read-only copies.
+- Forgetting an environment removes its local credentials and cached threads; revoke the session in T3 to revoke server access.
 - Remote work continues when Trefoil closes.
 - Uncertain writes are never replayed automatically. Check the conversation before retrying.
 

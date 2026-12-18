@@ -65,7 +65,7 @@ internal fun threadPresentation(value: JsonObject): ThreadPresentation {
 }
 
 /**
- * Recently viewed threads, keyed by (environment id, thread id). Memory only: nothing here is written to disk. Each
+ * Recently viewed threads, keyed by (environment id, thread id). Memory only (the encrypted disk copy is [ThreadDiskCache]). Each
  * environment has its own budget of [maxThreads] threads and [maxRows] rows; the client keeps at most five (the open one and
  * four retained; `evictRetained` calls [forgetEnvironment] for the rest). Within an environment the most recently stored thread is always kept (it is
  * the one on screen, held in memory anyway) and older ones are evicted least recently used first. A projection is

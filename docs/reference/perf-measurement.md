@@ -134,3 +134,21 @@ and checks that the normalizer turns the opt-in event back into exactly the lega
 Real catalogs vary, so the snapshot ratio depends on how many models share descriptors; the delta events are small
 regardless of catalog size. The shell's HTTP snapshot fallback moves a resume's snapshot from a WebSocket frame to a
 compressed HTTP response; it was not measured.
+
+### Persisted thread cold open (`ThreadDiskTimingTest`, `:core:session`)
+
+Encodes the 400-turn `ThreadPresentationTimingTest` projection with `ThreadDiskCodec` (gzip JSON), then times what a cold
+open does off the main thread before the first paint: decode plus `threadPresentation`. AES-GCM runs in the app's
+`EncryptedThreadDiskStore` and is not in these numbers (a few ms for ~100 KB).
+
+```sh
+./gradlew :core:session:test --tests '*ThreadDiskTimingTest' -Ptrefoil.perf=true
+```
+
+| Case (Mac, JDK 21) | Result |
+| --- | --- |
+| On-disk size, 400 turns | 2,047,136 B JSON, 102,098 B gzip (5%) |
+| Encode (write path, off the main thread) | 9.0 ms median, 12.4 ms p90 |
+| Cold open: decode + `threadPresentation` | 10.2 ms median, 14.0 ms p90 |
+
+The client waits at most 400 ms (`DISK_SEED_WAIT_MS`) for the read; past that it carries on to the server as before.

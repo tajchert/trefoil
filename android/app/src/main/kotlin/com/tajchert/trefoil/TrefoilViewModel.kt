@@ -28,6 +28,8 @@ import com.tajchert.trefoil.core.session.CachedShell
 import com.tajchert.trefoil.core.session.ShellCacheStore
 import com.tajchert.trefoil.core.session.ShellCacheTicket
 import com.tajchert.trefoil.core.session.ShellCacheWriter
+import com.tajchert.trefoil.core.session.ThreadDiskCache
+import com.tajchert.trefoil.core.session.ThreadDiskStore
 import com.tajchert.trefoil.core.session.withTokenOf
 import com.tajchert.trefoil.core.session.ComposerDraft
 import com.tajchert.trefoil.core.session.ComposerDraftDiscard
@@ -52,6 +54,7 @@ import com.tajchert.trefoil.security.EnvironmentWrites
 import com.tajchert.trefoil.security.EnvironmentVault
 import com.tajchert.trefoil.security.EncryptedShellCacheStore
 import com.tajchert.trefoil.security.RecentSearchStore
+import com.tajchert.trefoil.security.EncryptedThreadDiskStore
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
@@ -91,11 +94,21 @@ class TrefoilViewModel internal constructor(
     http: OkHttpClient = AppHttp.client,
     /** Encrypted on-device shell rows per machine; replaced only by tests. */
     private val shellCache: ShellCacheStore = EncryptedShellCacheStore.get(application),
+    /** Encrypted on-device copies of opened threads; replaced only by tests. */
+    threadDiskStore: ThreadDiskStore = EncryptedThreadDiskStore.get(application),
 ) : AndroidViewModel(application) {
     constructor(application: Application) : this(application, EnvironmentVault(application))
     /** One renewer for the client and the probe, so DPoP renewals of a machine are serialized and land in the vault. */
     private val tokens = EnvironmentTokenRenewer(DeviceDpopKey::loadOrCreate, http = http, storeRenewed = { renewed, replaces -> saveRenewedToken(renewed, replaces) })
-    private val client = T3Client(viewModelScope, tokens = tokens, http = http, clientActivityId = clientActivityId(application))
+    /**
+     * Opened threads written to [threadDiskStore] off the main thread, debounced per thread, for saved machines only. Its
+     * scope outlives this model, so the flush in [onCleared] completes; the store's ticket order keeps a late flush from
+     * undoing a forget.
+     */
+    private val threadDiskCache = ThreadDiskCache(threadDiskStore, CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        persistable = { id -> _environments.value.any { it.id == id } })
+    private val client = T3Client(viewModelScope, tokens = tokens, http = http, clientActivityId = clientActivityId(application),
+        threadDiskCache = threadDiskCache)
     /** Shell re-reads (pull-to-refresh, resume catch-up) go through this; replaced only by tests. */
     internal var shellReads: TrefoilClient = client
     val usageController = UsageController(viewModelScope, { client }, onReport = {
@@ -497,14 +510,14 @@ class TrefoilViewModel internal constructor(
     init {
         viewModelScope.launch {
             initialized.await()
-            if (vaultRead) shellCacheWriter.retainOnly(_environments.value.mapTo(HashSet()) { it.id })
+            if (vaultRead) _environments.value.mapTo(HashSet()) { it.id }.let { saved -> shellCacheWriter.retainOnly(saved); threadDiskCache.retainOnly(saved) }
         }
         // Only synchronized shell state is cached: a checkpoint schedules a write, and a dropped connection writes the
         // last checkpoint at once (rows a catch-up applied before its marker never reach the disk).
         viewModelScope.launch { client.shellCheckpointed.collect(shellCacheWriter::changed) }
         viewModelScope.launch {
             client.state.map { it.environment?.id to it.connection }.distinctUntilChanged().collect { (id, connection) ->
-                if (id != null && (connection == ConnectionStatus.Disconnected || connection == ConnectionStatus.Error)) shellCacheWriter.flush(id)
+                if (id != null && (connection == ConnectionStatus.Disconnected || connection == ConnectionStatus.Error)) { shellCacheWriter.flush(id); threadDiskCache.flushAll() }
             }
         }
         viewModelScope.launch { client.routeHints.collect { hints -> learnRoutes(hints) } }
@@ -659,7 +672,7 @@ class TrefoilViewModel internal constructor(
         val removed = _environments.value.any { previous -> stored.none { it.id == previous.id } }
         _environments.value = stored
         // A forgotten machine, or a new pairing over a vault never readable here: its rows must not stay on the device.
-        if (removed || newPairing) shellCacheWriter.retainOnly(stored.mapTo(HashSet()) { it.id })
+        if (removed || newPairing) stored.mapTo(HashSet()) { it.id }.let { saved -> shellCacheWriter.retainOnly(saved); threadDiskCache.retainOnly(saved) }
     }
 
     private suspend fun readShellCache(environmentId: String): CachedShell? =
@@ -1400,6 +1413,7 @@ class TrefoilViewModel internal constructor(
             if (reconnectWhenOnline?.id == environment.id) reconnectWhenOnline = null
             client.forgetEnvironment(environment.id)
             shellCacheWriter.wipe(environment.id)
+            threadDiskCache.wipe(environment.id)
             fileDownloads.htmlRenders.evictEnvironment(environment.id)
             // Deleted before connection attempts run again: one queued behind this lock then finds no row and stops.
             initialized.await()
@@ -1416,6 +1430,7 @@ class TrefoilViewModel internal constructor(
     fun pause() {
         flushComposerDrafts()
         state.value.environment?.id?.let(shellCacheWriter::flush)
+        threadDiskCache.flushAll()
         if (!foreground) return
         screenSessions.pause()
         foreground = false
@@ -1833,6 +1848,7 @@ class TrefoilViewModel internal constructor(
         if (closing != null) Thread({ closing.close() }, "trefoil-ssh-cleanup").apply { isDaemon = true; start() }
         // Taken now, written on the cache's own scope; nothing is captured after it.
         shellCacheWriter.close(state.value.environment?.id)
+        threadDiskCache.close()
         client.close()
     }
 

@@ -1,0 +1,278 @@
+package com.tajchert.trefoil.core.session
+
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+
+/**
+ * How long selecting a thread waits for its on-disk window before showing the selection without it. A cached 400-turn
+ * window reads, decrypts, inflates and parses in tens of milliseconds; a stalled Keystore or disk never holds the open up.
+ */
+internal const val DISK_SEED_WAIT_MS = 400L
+
+/**
+ * One opened thread's last known window as the client derived it ([ThreadProjectionCache]'s projection), kept on disk so
+ * a revisit (also offline or after a cold start) paints at once. Never live: it is shown read-only until the thread's own
+ * stream answers, and the live snapshot always replaces it. Holds conversation content: implementations store it
+ * encrypted and never log it.
+ */
+class CachedThreadWindow(
+    val environmentId: String,
+    val threadId: String,
+    val projection: JsonObject,
+    val savedAtMillis: Long,
+) {
+    override fun toString() = "CachedThreadWindow(savedAtMillis=$savedAtMillis)"
+}
+
+/** When a [CachedThreadWindow] was captured: its environment's invalidation [epoch] and a process-wide [revision]. */
+data class ThreadDiskTicket(val epoch: Long, val revision: Long)
+
+/**
+ * Process-wide ordering of thread cache writes, like [ShellCacheSequencer] but per (environment, thread): a write commits
+ * only when no delete of its environment came after its capture and no later capture of the same thread was committed.
+ * Stores call [mayCommit] and [committed] under the lock that guards their files.
+ */
+class ThreadDiskSequencer {
+    private val lock = Any()
+    private var counter = 0L
+    private val epochs = mutableMapOf<String, Long>()
+    private val committedRevisions = mutableMapOf<Pair<String, String>, Long>()
+
+    fun ticket(environmentId: String): ThreadDiskTicket = synchronized(lock) { ThreadDiskTicket(epochs.getOrPut(environmentId) { 0L }, ++counter) }
+
+    fun valid(environmentId: String, ticket: ThreadDiskTicket): Boolean = synchronized(lock) { epochs[environmentId] == ticket.epoch }
+
+    fun mayCommit(environmentId: String, threadId: String, ticket: ThreadDiskTicket): Boolean = synchronized(lock) {
+        epochs[environmentId] == ticket.epoch && ticket.revision > (committedRevisions[environmentId to threadId] ?: 0L)
+    }
+
+    fun committed(environmentId: String, threadId: String, ticket: ThreadDiskTicket) = synchronized(lock) {
+        committedRevisions[environmentId to threadId] = ticket.revision
+    }
+
+    fun invalidate(environmentId: String) = synchronized(lock) {
+        epochs[environmentId] = ++counter; committedRevisions.keys.removeAll { it.first == environmentId }; Unit
+    }
+
+    fun invalidateAllExcept(keep: Set<String>) = synchronized(lock) {
+        epochs.keys.toList().filter { it !in keep }.forEach { invalidate(it) }
+    }
+}
+
+/**
+ * Local storage of [CachedThreadWindow]s, one entry per (environment, thread), bounded as a least recently used set by
+ * entry count and stored bytes (implemented encrypted in the app). One instance per process. Content never reaches logs,
+ * exception messages or file names.
+ */
+interface ThreadDiskStore {
+    fun ticket(environmentId: String): ThreadDiskTicket
+    fun valid(environmentId: String, ticket: ThreadDiskTicket): Boolean
+    /** The stored entry (now the most recently used), or null when there is none or it is unusable (deleted then). */
+    suspend fun read(environmentId: String, threadId: String): CachedThreadWindow?
+    /**
+     * Replaces the entry when [ticket] may still commit, then evicts least recently used entries over the budget; returns
+     * whether it was written. One the codec rejects as too large deletes the older entry, which would paint stale.
+     */
+    suspend fun write(window: CachedThreadWindow, ticket: ThreadDiskTicket): Boolean
+    /** Deletes every entry of [environmentId]; writes captured before it never commit. */
+    suspend fun deleteEnvironment(environmentId: String)
+    /** Deletes every entry of environments other than [environmentIds], like [deleteEnvironment]. */
+    suspend fun retainOnly(environmentIds: Set<String>)
+}
+
+/**
+ * The versioned file format of a [CachedThreadWindow]: gzip of JSON `{version, environmentId, threadId, savedAtMillis,
+ * projection}`. The projection is the client's own decoded shape (payload opt-ins already undone, see [ThreadWire]),
+ * which [threadPresentation] reads tolerantly; bump [VERSION] when that decoded shape changes incompatibly. A file of
+ * another version, for another key, larger than [MAX_JSON_BYTES] once inflated, or that does not parse decodes to null.
+ */
+object ThreadDiskCodec {
+    const val VERSION = 1
+    /** Larger windows are not cached (T3 mobile `THREAD_CACHE_MAX_JSON_LENGTH`, 4 MiB); also the inflate limit. */
+    const val MAX_JSON_BYTES = 4 * 1024 * 1024
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    /** The gzipped entry, or null when its JSON exceeds [maxJsonBytes]. */
+    fun encode(window: CachedThreadWindow, maxJsonBytes: Int = MAX_JSON_BYTES): ByteArray? {
+        val text = json.encodeToString(JsonObject.serializer(), buildJsonObject {
+            put("version", VERSION); put("environmentId", window.environmentId); put("threadId", window.threadId)
+            put("savedAtMillis", window.savedAtMillis); put("projection", window.projection)
+        }).encodeToByteArray()
+        if (text.size > maxJsonBytes) return null
+        val out = ByteArrayOutputStream(text.size / 4 + 64)
+        GZIPOutputStream(out).use { it.write(text) }
+        return out.toByteArray()
+    }
+
+    /** Never throws: anything unreadable is null, and no part of the content goes into an exception or log. */
+    fun decode(bytes: ByteArray, environmentId: String, threadId: String, maxJsonBytes: Int = MAX_JSON_BYTES): CachedThreadWindow? = try {
+        val text = inflateAtMost(bytes, maxJsonBytes)
+        val element = text?.let { json.parseToJsonElement(it.decodeToString()) as? JsonObject }
+        val version = (element?.get("version") as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+        val projection = element?.get("projection") as? JsonObject
+        val savedAt = (element?.get("savedAtMillis") as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull ?: 0L
+        if (element == null || version != VERSION || projection == null) null
+        else if ((element["environmentId"] as? JsonPrimitive)?.content != environmentId || (element["threadId"] as? JsonPrimitive)?.content != threadId) null
+        else CachedThreadWindow(environmentId, threadId, projection, savedAt)
+    } catch (_: Exception) { null }
+
+    /** The inflated bytes, or null past [limit] (a corrupt or hostile file never becomes one large allocation). */
+    private fun inflateAtMost(bytes: ByteArray, limit: Int): ByteArray? {
+        GZIPInputStream(ByteArrayInputStream(bytes)).use { input ->
+            val out = ByteArrayOutputStream(minOf(limit, bytes.size * 6 + 64))
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) return out.toByteArray()
+                if (out.size() + read > limit) return null
+                out.write(buffer, 0, read)
+            }
+        }
+    }
+}
+
+/**
+ * Writes opened threads to [store] off the caller's thread, debounced per thread: [changed] marks a thread's window
+ * changed, and its write runs once the thread has been quiet for [quietMillis] (a streaming turn changes it every frame
+ * and is written after it settles), or at the latest [maxWaitMillis] after the first unwritten change. [flush] writes at
+ * once (the thread was left), [flushAll] writes every pending thread (background, disconnect, close). The window is taken
+ * by the capture given to the latest [changed] when the write runs, so the newest state is written once. A window equal
+ * to what this cache last wrote or read is not written again. [persistable] says whether an environment may be stored at
+ * all (saved machines only). Failures are dropped: the cache is an optimization and never fails the app.
+ */
+class ThreadDiskCache(
+    private val store: ThreadDiskStore,
+    private val scope: CoroutineScope,
+    private val persistable: (String) -> Boolean = { true },
+    private val quietMillis: Long = 2_000,
+    private val maxWaitMillis: Long = 30_000,
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+) {
+    private class Pending(val firstAt: Long) {
+        var lastAt = firstAt
+        var capture: () -> CachedThreadWindow? = { null }
+        var job: Job? = null
+    }
+
+    private val lock = Any()
+    private val pending = mutableMapOf<Pair<String, String>, Pending>()
+    /** Projections last written or read per thread, compared by identity first and then by value on the I/O thread. */
+    private val written = mutableMapOf<Pair<String, String>, JsonObject>()
+    private var closed = false
+
+    /** [threadId]'s window changed; [capture] returns it (or null when it must not be stored) when the write runs. */
+    fun changed(environmentId: String, threadId: String, capture: () -> CachedThreadWindow?) = synchronized(lock) {
+        if (closed) return@synchronized
+        val key = environmentId to threadId
+        val now = clock()
+        val entry = pending.getOrPut(key) { Pending(now) }
+        entry.lastAt = now
+        entry.capture = capture
+        if (entry.job?.isActive != true) entry.job = scope.launch {
+            while (true) {
+                val wait = synchronized(lock) {
+                    val current = pending[key] ?: return@launch
+                    if (current !== entry) return@launch
+                    minOf(current.lastAt + quietMillis, current.firstAt + maxWaitMillis) - clock()
+                }
+                if (wait <= 0) break
+                delay(wait)
+            }
+            val take = synchronized(lock) { if (pending[key] === entry) pending.remove(key) else null } ?: return@launch
+            write(key, take.capture)
+        }
+    }
+
+    /** Writes [threadId]'s pending change now, if any; returns the write's job. */
+    fun flush(environmentId: String, threadId: String): Job {
+        val take = synchronized(lock) { pending.remove(environmentId to threadId)?.also { it.job?.cancel() } }
+            ?: return Job().apply { complete() }
+        return persistNow(environmentId to threadId, take.capture)
+    }
+
+    /** Writes every pending change now; returns a job that completes when they are written. */
+    fun flushAll(): Job {
+        val taken = synchronized(lock) { pending.toMap().also { pending.clear() } }
+        taken.values.forEach { it.job?.cancel() }
+        val jobs = taken.map { (key, entry) -> persistNow(key, entry.capture) }
+        return scope.launch { jobs.joinAll() }
+    }
+
+    /** Flushes everything pending, then takes no more changes: the owner is going away. */
+    fun close(): Job {
+        val job = flushAll()
+        synchronized(lock) { closed = true }
+        return job
+    }
+
+    /** Reads [threadId]'s stored window, remembering it as written so an unchanged revisit is not written back. */
+    suspend fun read(environmentId: String, threadId: String): CachedThreadWindow? {
+        if (!persistable(environmentId)) return null
+        val ticket = store.ticket(environmentId)
+        val window = try { store.read(environmentId, threadId) } catch (error: CancellationException) { throw error } catch (_: Exception) { null }
+            ?: return null
+        if (!store.valid(environmentId, ticket)) return null
+        synchronized(lock) { written[environmentId to threadId] = window.projection }
+        return window
+    }
+
+    /** Removes every stored thread of [environmentId]; pending and running writes for it are dropped. */
+    suspend fun wipe(environmentId: String) {
+        synchronized(lock) {
+            pending.keys.filter { it.first == environmentId }.forEach { pending.remove(it)?.job?.cancel() }
+            written.keys.removeAll { it.first == environmentId }
+        }
+        attempt { store.deleteEnvironment(environmentId) }
+    }
+
+    /** Removes every stored thread of environments other than [environmentIds]. */
+    suspend fun retainOnly(environmentIds: Set<String>) {
+        synchronized(lock) {
+            pending.keys.filter { it.first !in environmentIds }.forEach { pending.remove(it)?.job?.cancel() }
+            written.keys.removeAll { it.first !in environmentIds }
+        }
+        attempt { store.retainOnly(environmentIds) }
+    }
+
+    /** Captures now (the ticket first, so a delete between them invalidates it) and writes on [scope]. */
+    private fun persistNow(key: Pair<String, String>, capture: () -> CachedThreadWindow?): Job {
+        if (!persistable(key.first)) return Job().apply { complete() }
+        val ticket = store.ticket(key.first)
+        val window = try { capture() } catch (_: Exception) { null } ?: return Job().apply { complete() }
+        return scope.launch { persist(window, ticket) }
+    }
+
+    private suspend fun write(key: Pair<String, String>, capture: () -> CachedThreadWindow?) {
+        if (!persistable(key.first)) return
+        val ticket = store.ticket(key.first)
+        val window = try { capture() } catch (_: Exception) { null } ?: return
+        persist(window, ticket)
+    }
+
+    private suspend fun persist(window: CachedThreadWindow, ticket: ThreadDiskTicket) {
+        val key = window.environmentId to window.threadId
+        val last = synchronized(lock) { written[key] }
+        if (last != null && (last === window.projection || last == window.projection)) return
+        var stored = false
+        if (attempt { stored = store.write(window, ticket) } && stored) synchronized(lock) { written[key] = window.projection }
+    }
+
+    private suspend fun attempt(block: suspend () -> Unit): Boolean = try { block(); true }
+    catch (error: CancellationException) { throw error } catch (_: Exception) { false }
+}

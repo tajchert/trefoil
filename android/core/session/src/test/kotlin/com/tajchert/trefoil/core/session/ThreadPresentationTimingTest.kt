@@ -28,7 +28,7 @@ class ThreadPresentationTimingTest {
     }
 
     /** The projection wire shape the client derives from: `thread`, `messages`, `turnItems`, `runs` (plain `turnItems` path). */
-    private fun largeProjection(turns: Int): JsonObject = buildJsonObject {
+    internal fun largeProjection(turns: Int): JsonObject = buildJsonObject {
         put("thread", buildJsonObject { put("id", "perf-thread"); put("runtimeMode", "full-access"); put("status", "completed") })
         val messages = buildJsonArray {
             repeat(turns) { t ->
