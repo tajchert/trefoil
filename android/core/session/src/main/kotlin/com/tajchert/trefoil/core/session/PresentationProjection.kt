@@ -266,12 +266,12 @@ internal fun applyThreadSummaryPatch(existing: ThreadSummary, patch: JsonObject)
 
 private val THREAD_GROUP_ID = Regex("^[a-zA-Z0-9_-]+$")
 
-/** T3 `ThreadGroup` (`{id, name}`); null when absent, null, or outside the contract's bounds. */
+/** T3 `ThreadGroup` (`{id, name, icon?}`); null when absent, null, or outside the contract's bounds. */
 internal fun threadGroup(value: JsonElement?): ThreadGroup? {
     val group = value as? JsonObject ?: return null
     val id = group.trimmedString("id")?.takeIf { it.length <= 64 && THREAD_GROUP_ID.matches(it) } ?: return null
     val name = group.trimmedString("name")?.takeIf { it.length <= 80 && it.none(Char::isISOControl) } ?: return null
-    return ThreadGroup(id, name)
+    return ThreadGroup(id, name, group["icon"] as? JsonObject)
 }
 
 /** Only a JSON `true` literal; a quoted "true" or any other type reads as absent. */

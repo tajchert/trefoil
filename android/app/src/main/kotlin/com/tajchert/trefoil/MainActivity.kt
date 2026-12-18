@@ -286,6 +286,8 @@ class MainActivity : ComponentActivity() {
             val agentNotifications by model.agentNotifications.collectAsStateWithLifecycle()
             val agentNotificationsOnlyWhenNeeded by model.agentNotificationsOnlyWhenNeeded.collectAsStateWithLifecycle()
             val limitOrder by model.limitOrder.collectAsStateWithLifecycle()
+            val swipeActions by model.swipeActions.collectAsStateWithLifecycle()
+            val threadWriteReport by model.threadWriteReport.collectAsStateWithLifecycle()
             val openedThread by model.openedThread.collectAsStateWithLifecycle()
             val portBrowser by model.portForwards.browser.collectAsStateWithLifecycle()
             val stoppedForwards by model.portForwards.stoppedNotices.collectAsStateWithLifecycle()
@@ -437,6 +439,11 @@ class MainActivity : ComponentActivity() {
                 onAgentNotificationsOnlyWhenNeededChange = model::setAgentNotificationsOnlyWhenNeeded,
                 limitOrder = limitOrder,
                 onLimitOrderChange = model::setLimitOrder,
+                swipeActions = swipeActions,
+                onSwipeActionsChange = model::setSwipeActions,
+                onThreadWrites = model::writeThreads,
+                threadWriteReport = threadWriteReport,
+                onDismissThreadWriteReport = model::dismissThreadWriteReport,
                 changes = changesUi,
                 pullRequests = pullRequestUi,
             )

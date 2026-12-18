@@ -3,6 +3,7 @@
  */
 package com.tajchert.trefoil.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
@@ -24,9 +25,16 @@ import com.tajchert.trefoil.ui.adaptive.ThreadListChrome
 import com.tajchert.trefoil.core.model.*
 import com.tajchert.trefoil.core.session.ComposerDraft
 import com.tajchert.trefoil.core.session.ComposerDraftKey
+import com.tajchert.trefoil.core.session.ThreadWrite
 import com.tajchert.trefoil.core.session.hasContent
+import com.tajchert.trefoil.core.session.joinThreadGroupWrites
+import com.tajchert.trefoil.core.session.leaveThreadGroupWrites
+import com.tajchert.trefoil.core.session.renameThreadGroupWrites
+import com.tajchert.trefoil.core.session.threadGroupMembers
+import com.tajchert.trefoil.core.session.threadGroupNamed
 import java.time.Instant
 import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -470,6 +478,11 @@ internal fun ThreadList(
     onDiscardDraft: (ComposerDraft) -> Unit = {},
     chrome: ThreadListChrome = ThreadListChrome(),
     onLoadOlder: (String?) -> Unit = {},
+    swipes: SwipeActions = SwipeActions(),
+    /** Bulk and group changes from the selection bar and the group headings, one command per thread. */
+    onWrite: (List<ThreadWrite>) -> Unit = {},
+    /** Threads selected when first composed, so a screenshot can show the selection bar. */
+    initialSelection: List<String> = emptyList(),
 ) {
     LocalRecompositionProbe.current?.invoke("ThreadList")
     var query by rememberSaveable(state.environment?.id) { mutableStateOf("") }
@@ -518,12 +531,49 @@ internal fun ThreadList(
     val c = Tf.colors
     // A rail beside the list already has the New action, so the list shows neither a FAB nor a button.
     val railBeside = chrome.railPresent
+    fun sectionOpen(section: ThreadSection) = query.isNotBlank() || filter != ThreadFilter.All || section.title in expanded
+    // Multi-select: the thread ids picked on this machine. Only rows on screen stay selected, so nothing hidden is acted on.
+    var selection by rememberSaveable(state.environment?.id) { mutableStateOf(initialSelection) }
+    val selecting = selection.isNotEmpty()
+    val visible = if (selecting) sections.filter(::sectionOpen).flatMap { it.threads } else emptyList()
+    val chosen = if (selecting) visible.filter { it.id in selection } else emptyList()
+    LaunchedEffect(selecting, visible, modelCurrent) {
+        if (selecting && modelCurrent) {
+            val ids = visible.mapTo(HashSet()) { it.id }
+            selection = selection.filter { it in ids }
+        }
+    }
+    BackHandler(selecting) { selection = emptyList() }
+    val writable = threadsWritable(state)
+    val groupsWritable = writable && state.threadGroupsEnabled
+    var bulkSnoozing by rememberSaveable { mutableStateOf(false) }
+    var addingToGroup by rememberSaveable { mutableStateOf(false) }
+    var renamingGroup by rememberSaveable { mutableStateOf<String?>(null) }
+    var ungrouping by rememberSaveable { mutableStateOf<String?>(null) }
+    fun write(writes: List<ThreadWrite>) {
+        selection = emptyList()
+        if (writes.isNotEmpty()) onWrite(writes)
+    }
+    val bulk = bulkSelection(chosen)
     Column(Modifier.fillMaxSize().background(c.bg)) {
-        ThreadListHeader(state, shell, onSearch = { if (searching || query.isNotEmpty()) { searching = false; query = "" } else searching = true },
+        if (selecting) {
+            ThreadSelectionHeader(chosen.size, allSelected = chosen.size == visible.size, compactHeight = LocalCompactHeight.current,
+                onClose = { selection = emptyList() }, onToggleAll = { selection = if (chosen.size == visible.size) emptyList() else visible.map { it.id } }) {
+                SelectionMore(state, chosen, groupsWritable, onAction = { target, action, value -> selection = emptyList(); onAction(target, action, value) },
+                    onAddToGroup = { addingToGroup = true },
+                    onRemoveFromGroup = { write(leaveThreadGroupWrites(state.environment?.id.orEmpty(), chosen)) })
+            }
+        } else ThreadListHeader(state, shell, onSearch = { if (searching || query.isNotEmpty()) { searching = false; query = "" } else searching = true },
             chrome = chrome, compactHeight = LocalCompactHeight.current)
         banner()
         if (searching || query.isNotEmpty()) Box(Modifier.focusRequester(searchFocus).focusGroup()) { ThreadSearchField(query, { query = it }) { query = ""; searching = false } }
-        ThreadFilterChips(filter, counts, state.projects, projects[projectId], { filter = it }, { projectId = it },
+        if (selecting) ThreadSelectionActions(bulk, writable, writable && state.threadActionsConfigured,
+            onSettle = {
+                val environment = state.environment?.id.orEmpty()
+                write(if (bulk.unsettles) actionWrites(environment, bulk.unsettle, ThreadAction.Unsettle) else actionWrites(environment, bulk.settle, ThreadAction.Settle))
+            },
+            onSnooze = { if (bulk.wakes) write(actionWrites(state.environment?.id.orEmpty(), bulk.wake, ThreadAction.Wake)) else bulkSnoozing = true })
+        else ThreadFilterChips(filter, counts, state.projects, projects[projectId], { filter = it }, { projectId = it },
             tabletChrome = chrome != ThreadListChrome())
         val loading = threadListLoading(state)
         if ((state.busy || loading) && state.threads.isEmpty() || threadListUpdating(state)) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).height(2.dp), color = c.accent, trackColor = c.s2)
@@ -546,7 +596,7 @@ internal fun ThreadList(
                     }
                 }
                 sections.forEach { section ->
-                    val open = query.isNotBlank() || filter != ThreadFilter.All || section.title in expanded
+                    val open = sectionOpen(section)
                     val toggle = { expanded = if (section.title in expanded) expanded - section.title else expanded + section.title }
                     item(key = "shelf:${section.title}", contentType = "shelf") {
                         if (section.folded) FoldedShelfRow(section.title, section.threads.size + if (section.title == "Settled") olderUnloaded + olderHidden else 0, open, toggle)
@@ -555,9 +605,17 @@ internal fun ThreadList(
                     if (open) {
                         val outlines = threadGroupRows(section.threads)
                         items(section.threads, key = { "thread:${section.title}:${it.id}" }, contentType = { "thread" }) { thread ->
+                            val outline = outlines[thread]
+                            val heading = outline?.heading
                             ThreadRow(state, thread, projects[thread.projectId], now, selected = thread.id == selectedId, onAction = onAction,
                                 replyDraft = composerDrafts.drafts[ComposerDraftKey.Reply(state.environment?.id.orEmpty(), thread.id)]?.takeIf { it.hasContent() },
-                                tabletChrome = chrome != ThreadListChrome(), outline = outlines[thread]) { select(thread.id) }
+                                tabletChrome = chrome != ThreadListChrome(), outline = outline,
+                                checked = if (selecting) thread.id in selection else null,
+                                onCheck = if (state.environment == null) null else ({ selection = if (thread.id in selection) selection - thread.id else selection + thread.id }),
+                                swipes = swipes,
+                                groupMenu = if (heading == null || selecting || !state.threadGroupsEnabled) null else ({
+                                    ThreadGroupMenu(thread.group?.name.orEmpty(), groupsWritable, onRename = { renamingGroup = outline.groupId }, onUngroup = { ungrouping = outline.groupId })
+                                })) { select(thread.id) }
                         }
                         if (section.title == "Settled" && older != null && older.canLoadMore(projectId, state.threads)) {
                             item(key = "older:${projectId.orEmpty()}", contentType = "older") {
@@ -571,7 +629,31 @@ internal fun ThreadList(
             // The FAB sits at the end; the pill leaves room for it and for the system bars.
             HostPressureHost(state, now, select, Modifier.align(Alignment.BottomStart).navigationBarsPadding()
                 .padding(start = 16.dp, end = if (railBeside) 16.dp else 88.dp, bottom = 16.dp).avoidSnackbar())
-            if (!railBeside) NewThreadFab(canCreate, create, Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 16.dp, bottom = 16.dp).avoidSnackbar())
+            if (!railBeside && !selecting) NewThreadFab(canCreate, create, Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 16.dp, bottom = 16.dp).avoidSnackbar())
+        }
+    }
+    val environment = state.environment?.id ?: return
+    if (bulkSnoozing) SnoozeDialog("Snooze ${if (bulk.snooze.size == 1) "1 thread" else "${bulk.snooze.size} threads"}",
+        enabled = writable && state.threadActionsConfigured && bulk.snooze.isNotEmpty(), onDismiss = { bulkSnoozing = false }) { until ->
+        write(actionWrites(environment, bulk.snooze, ThreadAction.Snooze, until))
+    }
+    if (addingToGroup) {
+        val groups = listedThreadGroups(state.threads)
+        AddToGroupDialog(groups, enabled = groupsWritable && chosen.isNotEmpty(), onDismiss = { addingToGroup = false }) { name ->
+            addingToGroup = false
+            write(joinThreadGroupWrites(environment, chosen, threadGroupNamed(groups, name, UUID.randomUUID().toString())))
+        }
+    }
+    val renamed = renamingGroup?.let { groupId -> threadGroupMembers(state.threads, groupId).firstOrNull()?.group }
+    if (renamed != null) RenameGroupDialog(renamed.name, groupsWritable, onDismiss = { renamingGroup = null }) { name ->
+        renamingGroup = null
+        write(renameThreadGroupWrites(environment, state.threads, renamed.id, name))
+    }
+    val ungrouped = ungrouping?.let { groupId -> threadGroupMembers(state.threads, groupId) }.orEmpty()
+    ungrouped.firstOrNull()?.group?.let { group ->
+        UngroupDialog(group.name, ungrouped.size, groupsWritable, onDismiss = { ungrouping = null }) {
+            ungrouping = null
+            write(leaveThreadGroupWrites(environment, ungrouped))
         }
     }
 }

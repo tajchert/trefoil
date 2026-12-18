@@ -4,6 +4,7 @@
 package com.tajchert.trefoil.core.model
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 import java.util.IdentityHashMap
 
 /**
@@ -11,7 +12,26 @@ import java.util.IdentityHashMap
  * Joined by [id] across environments; [Serializable] for the encrypted shell cache.
  */
 @Serializable
-data class ThreadGroup(val id: String, val name: String)
+data class ThreadGroup(
+    val id: String,
+    val name: String,
+    /** T3 `ProjectIconOverride`, not drawn here; carried so that renaming or joining a group never drops it. */
+    val icon: JsonObject? = null,
+)
+
+/** T3 `threadGroupName`: control characters become spaces, trimmed, at most 80 characters; null when nothing is left. */
+fun threadGroupName(raw: String): String? =
+    raw.map { if (it.isISOControl()) ' ' else it }.joinToString("").trim().take(80).trim().ifEmpty { null }
+
+/**
+ * The groups a thread can join (T3 `listedThreadGroups`): those with an unarchived, unsettled member, one entry per id
+ * (preferring a member that has the icon), sorted by name.
+ */
+fun listedThreadGroups(threads: List<ThreadSummary>): List<ThreadGroup> =
+    threadGroups(threads.filter { !it.archived && it.archivedAt == null && it.deletedAt == null }) { it.group }.values
+        .filter { members -> members.any { it.settledOverride != "settled" } }
+        .map { members -> members.firstNotNullOfOrNull { member -> member.group?.takeIf { it.icon != null } } ?: members[0].group!! }
+        .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
 
 /** Outline metadata attached to grouped rows in a thread list section. */
 data class ThreadGroupRow(

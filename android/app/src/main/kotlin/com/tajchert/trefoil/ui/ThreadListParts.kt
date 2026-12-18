@@ -292,7 +292,15 @@ internal fun threadRowTime(thread: ThreadSummary, now: Long, connection: Connect
 @Composable
 internal fun ThreadRow(state: ClientState, thread: ThreadSummary, project: Project?, now: Long, selected: Boolean,
                        onAction: (ThreadTarget, ThreadAction, String?) -> Unit, replyDraft: ComposerDraft? = null, tabletChrome: Boolean = false,
-                       outline: ThreadGroupRow? = null, select: () -> Unit) {
+                       outline: ThreadGroupRow? = null,
+                       /** Non-null while selecting: a tap then toggles instead of opening. */
+                       checked: Boolean? = null,
+                       /** Long-press selects the thread; null keeps long-press on the actions menu. */
+                       onCheck: (() -> Unit)? = null,
+                       swipes: SwipeActions = SwipeActions(),
+                       /** Overflow beside the group heading; null when the group cannot be edited. */
+                       groupMenu: (@Composable () -> Unit)? = null,
+                       select: () -> Unit) {
     LocalRecompositionProbe.current?.invoke("ThreadRow")
     val c = Tf.colors
     val indicator = threadIndicator(thread, state.connection)
@@ -301,7 +309,7 @@ internal fun ThreadRow(state: ClientState, thread: ThreadSummary, project: Proje
     val compact = LocalCompactHeight.current
     var menu by remember { mutableStateOf(false) }
     var menuOffset by remember { mutableStateOf(RowMenuOffset) }
-    val hasMenu = state.environment != null
+    val hasMenu = state.environment != null && checked == null
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
     val density = LocalDensity.current
@@ -309,17 +317,20 @@ internal fun ThreadRow(state: ClientState, thread: ThreadSummary, project: Proje
     val startInset = if (outline != null) 28.dp else 8.dp
     Column(Modifier.fillMaxWidth()) {
         outline?.heading?.let { headingText ->
-            Text(
-                headingText,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 20.dp, top = if (compact) 8.dp else 10.dp, bottom = 6.dp)
-                    .semantics { heading() },
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                color = c.text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    headingText,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 20.dp, end = if (groupMenu == null) 20.dp else 4.dp, top = if (compact) 8.dp else 10.dp, bottom = 6.dp)
+                        .semantics { heading() },
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                    color = c.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (groupMenu != null) Box(Modifier.padding(end = 8.dp)) { groupMenu() }
+            }
         }
         Box(
             Modifier.fillMaxWidth().then(
@@ -333,20 +344,30 @@ internal fun ThreadRow(state: ClientState, thread: ThreadSummary, project: Proje
             ),
         ) {
             // Selected and hovered rows are a 12dp container inset 8dp from the list edges (28dp when grouped under a connector line).
+            ThreadSwipeRow(state, thread, if (checked == null) swipes else SwipeActions(), onAction) {
+            val checking = checked != null
+            val longPress: (() -> Unit)? = onCheck ?: if (hasMenu) ({ openMenu() }) else null
             Box(Modifier.fillMaxWidth()
                 .semantics {
-                    this.selected = selected
-                    if (hasMenu) customActions = listOf(CustomAccessibilityAction("Thread actions for ${thread.title}") { openMenu(); true })
+                    this.selected = checked ?: selected
+                    if (hasMenu) customActions = listOfNotNull(
+                        CustomAccessibilityAction("Thread actions for ${thread.title}") { openMenu(); true },
+                        onCheck?.let { check -> CustomAccessibilityAction("Select ${thread.title}") { check(); true } },
+                    )
                 }
                 .hoverable(hover)
                 .then(if (hasMenu) Modifier.pointerInput(density) { openMenuOnSecondaryPress(density) { offset -> openMenu(offset) } } else Modifier)
-                .focusRing().handPointer().combinedClickable(interactionSource = hover, indication = LocalIndication.current, onClickLabel = "Open thread", onLongClickLabel = if (hasMenu) "Thread actions" else null,
-                    onLongClick = if (hasMenu) ({ openMenu() }) else null, onClick = select)) {
+                .focusRing().handPointer().combinedClickable(interactionSource = hover, indication = LocalIndication.current,
+                    onClickLabel = when { !checking -> "Open thread"; checked == true -> "Deselect thread"; else -> "Select thread" },
+                    onLongClickLabel = when { longPress == null -> null; onCheck != null -> "Select thread"; else -> "Thread actions" },
+                    onLongClick = longPress, onClick = if (checking) onCheck ?: select else select)) {
+                val marked = checked ?: selected
                 Row(Modifier.fillMaxWidth().padding(start = startInset, end = 8.dp)
-                    .background(when { selected -> c.s2; hovered -> c.s2.copy(alpha = .55f); else -> Color.Transparent }, RoundedCornerShape(12.dp))
+                    .background(when { marked -> c.s2; hovered -> c.s2.copy(alpha = .55f); else -> Color.Transparent }, RoundedCornerShape(12.dp))
                     .padding(horizontal = 12.dp, vertical = if (compact) 8.dp else 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.Top) {
-                    ProjectTile(project?.title ?: "?", size = if (compact) 32.dp else 40.dp, key = project?.id ?: thread.projectId, capFontScale = tabletChrome)
+                    if (checked != null) SelectionMark(checked, if (compact) 32.dp else 40.dp)
+                    else ProjectTile(project?.title ?: "?", size = if (compact) 32.dp else 40.dp, key = project?.id ?: thread.projectId, capFontScale = tabletChrome)
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(title, Modifier.weight(1f), style = TrefoilType.rowTitle, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -393,11 +414,12 @@ internal fun ThreadRow(state: ClientState, thread: ThreadSummary, project: Proje
                     }
                 }
                 // Round-3a item 15: the bar sits beside the project tile (row padding 12dp + tile 40dp or 32dp), not at the row's vertical centre.
-                if (selected) {
+                if (selected && !checking) {
                     val bar = tileBarTop(compact)
                     Box(Modifier.align(Alignment.TopStart).padding(start = startInset, top = bar.top).size(width = 3.dp, height = bar.height)
                         .background(c.accent, RoundedCornerShape(topEnd = 2.dp, bottomEnd = 2.dp)))
                 }
+            }
             }
             if (hasMenu) ThreadActionsDropdown(state, thread, onAction, menu, { menu = it }, offset = menuOffset)
         }

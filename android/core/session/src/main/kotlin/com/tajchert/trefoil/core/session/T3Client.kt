@@ -3873,7 +3873,35 @@ class T3Client(
 
     private fun requireThreadWrite() { check(authorized && shellReady && state.value.connection == ConnectionStatus.Connected) { "Wait for a fresh connection before writing" } }
 
-    private suspend fun performThreadAction(target: ThreadTarget, action: ThreadAction, value: String?, expectedEpoch: Long, restoring: Boolean = false) {
+    /**
+     * Bulk thread changes on the connection captured now: one command per write, none replayed, nothing sent once that
+     * connection ends. Returns the writes that did not go through. Offers no settlement undo.
+     */
+    suspend fun writeThreads(writes: List<ThreadWrite>): List<ThreadWriteFailure> = mutating {
+        val requestedEpoch = synchronized(lifecycleLock) { requireThreadWrite(); generation }
+        threadActionMutex.withLock {
+            sendThreadWrites(writes, { synchronized(lifecycleLock) { generation == requestedEpoch && authorized && shellReady && state.value.connection == ConnectionStatus.Connected } }) { write ->
+                when (write) {
+                    is ThreadWrite.Action -> performThreadAction(write.target, write.action, write.value, requestedEpoch, offerUndo = false)
+                    is ThreadWrite.Group -> performGroupWrite(write, requestedEpoch)
+                }
+            }
+        }
+    }
+
+    private suspend fun performGroupWrite(write: ThreadWrite.Group, expectedEpoch: Long) {
+        val (epoch, payload) = synchronized(lifecycleLock) {
+            check(generation == expectedEpoch) { "Connection changed; action cancelled" }
+            requireThreadWrite()
+            check(state.value.environment?.id == write.target.environmentId) { "Machine changed; reopen the action" }
+            check(state.value.threadGroupsEnabled) { "Thread groups are off on this machine" }
+            check(state.value.threads.any { it.id == write.target.threadId && it.deletedAt == null && !it.archived && it.archivedAt == null }) { "Thread is unavailable" }
+            generation to threadGroupCommand(write, UUID.randomUUID().toString())
+        }
+        mutation(epoch, "thread group change") { rpc("orchestration.dispatchCommand", payload, epoch) }
+    }
+
+    private suspend fun performThreadAction(target: ThreadTarget, action: ThreadAction, value: String?, expectedEpoch: Long, restoring: Boolean = false, offerUndo: Boolean = true) {
         val (epoch, row, payload) = synchronized(lifecycleLock) {
             check(generation == expectedEpoch) { "Connection changed; action cancelled" }
             requireThreadWrite()
@@ -3889,7 +3917,7 @@ class T3Client(
         }
         mutation(epoch, "thread action") { rpc("orchestration.dispatchCommand", payload, epoch) }
         synchronized(lifecycleLock) {
-            if (epoch == generation && action == ThreadAction.Settle) {
+            if (epoch == generation && action == ThreadAction.Settle && offerUndo) {
                 val undo = SettlementUndo(UUID.randomUUID().toString(), target)
                 undoPlan = Triple(undo, epoch, settlementUndoSteps(row))
                 update { it.copy(settlementUndo = undo) }

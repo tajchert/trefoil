@@ -307,6 +307,8 @@ internal fun ShellDrawerSheet(model: ShellNavModel, drawerState: DrawerState, cl
                     onClick = { close(); voice.openSettings() })
             }
             val actions = model.actions
+            if (actions.onSwipeActions != null) DropdownMenuItem(text = { Text("Swipe actions…") }, leadingIcon = { Icon(TfIcons.Settings, null, Modifier.size(20.dp)) },
+                onClick = { close(); actions.onSwipeActions.invoke() })
             if (actions.onKeepConnectedChange != null || actions.onAgentNotificationsChange != null || actions.onDisconnect != null) HorizontalDivider(Modifier.padding(vertical = 4.dp), color = c.line)
             if (actions.onKeepConnectedChange != null) DropdownMenuItem(text = { Text("Keep connected in background") },
                 trailingIcon = { Checkbox(checked = actions.keepConnected, onCheckedChange = null) },

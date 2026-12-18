@@ -31,6 +31,26 @@ class ThreadGroupsTest {
         )
     }
 
+    @Test fun groupNamesAreCleanedTheWayTheServerRequires() {
+        assertEquals("Launch week", threadGroupName("  Launch\nweek  "))
+        assertEquals(80, threadGroupName("x".repeat(200))!!.length)
+        assertNull(threadGroupName(" \t "))
+    }
+
+    @Test fun listedGroupsNeedAnUnsettledMemberAndAreSortedByName() {
+        val launch = ThreadGroup("g1", "launch")
+        val cleanup = ThreadGroup("g2", "Cleanup")
+        val done = ThreadGroup("g3", "Done")
+        val gone = ThreadGroup("g4", "Gone")
+        val threads = listOf(
+            ThreadSummary("a", "p", "A", group = launch),
+            ThreadSummary("b", "p", "B", group = cleanup),
+            ThreadSummary("c", "p", "C", group = done, settledOverride = "settled"),
+            ThreadSummary("d", "p", "D", group = gone, archived = true),
+        )
+        assertEquals(listOf(cleanup, launch), listedThreadGroups(threads))
+    }
+
     @Test fun threadGroupRowsComputesHeadingAndLastFlagByIdentity() {
         val g1 = ThreadGroup("g1", "Cross-machine")
         val first = ThreadSummary("same-id", "p1", "Local", group = g1)

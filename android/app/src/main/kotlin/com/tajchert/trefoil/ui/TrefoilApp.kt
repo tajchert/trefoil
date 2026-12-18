@@ -66,6 +66,7 @@ import com.tajchert.trefoil.ui.shell.SidePanelTab
 import com.tajchert.trefoil.ui.shell.SidePanelHost
 import com.tajchert.trefoil.ui.shell.SidePanelToggle
 import com.tajchert.trefoil.ui.shell.headerBudget
+import com.tajchert.trefoil.core.session.ThreadWrite
 import com.tajchert.trefoil.ui.shell.issuesMenuLabel
 import com.tajchert.trefoil.issueLinkAction
 import com.tajchert.trefoil.WorkspaceMoveMode
@@ -179,6 +180,9 @@ fun TrefoilApp(
     agentNotifications: Boolean = false, onAgentNotificationsChange: (Boolean) -> Unit = {},
     agentNotificationsOnlyWhenNeeded: Boolean = false, onAgentNotificationsOnlyWhenNeededChange: (Boolean) -> Unit = {},
     limitOrder: List<String> = emptyList(), onLimitOrderChange: ((List<String>) -> Unit)? = null,
+    swipeActions: SwipeActions = SwipeActions(), onSwipeActionsChange: (SwipeActions) -> Unit = {},
+    onThreadWrites: (List<ThreadWrite>) -> Unit = {},
+    threadWriteReport: String? = null, onDismissThreadWriteReport: () -> Unit = {},
     openedThread: OpenThreadRequest? = null, onOpenedThreadShown: () -> Unit = {},
     onSshConnect: (SshConnectionInput) -> Unit = {},
     sshHostKey: SshHostKey? = null,
@@ -258,6 +262,7 @@ fun TrefoilApp(
         val shellContentState = rememberSaveableStateHolder()
         var adding by rememberSaveable { mutableStateOf(false) }
         var shortcutsOpen by rememberSaveable { mutableStateOf(false) }
+        var swipeSettings by rememberSaveable { mutableStateOf(false) }
         // The root key handler reads this at key time; the bindings are rebuilt after each composition (below) from the same actions the buttons call.
         val shortcutHost = remember { ShortcutHost() }
         // Key events only reach a window whose Compose tree holds focus, so the root takes focus once when nothing else has (a tap, Tab or a field keeps its own).
@@ -476,6 +481,7 @@ fun TrefoilApp(
             onAgentNotificationsOnlyWhenNeededChange = onAgentNotificationsOnlyWhenNeededChange,
             onDockBrowserBesideThread = if (portsAvailable) dockBrowserBesideThread else null,
             limitOrder = limitOrder,
+            onSwipeActions = { swipeSettings = true },
         )
         val needsYouThreads = remember(state.threads) { needsYouThreads(state.threads) }
         val needsYou = needsYouThreads.size
@@ -771,7 +777,7 @@ fun TrefoilApp(
                     shortcutHost.bindings = bindings
                     shortcutHost.visible = { id -> registeredShortcutVisible(id, listHidden, transient) }
                     shortcutHost.modalOpen = {
-                        creating || adding || sshConnecting || sshLogin != null || sshHostKey != null || pairing || shortcutsOpen || showAgents || showFiles || showPullRequestList || (showIssueLinks && issueLinks.isNotEmpty()) ||
+                        creating || adding || sshConnecting || sshLogin != null || sshHostKey != null || pairing || shortcutsOpen || swipeSettings || threadWriteReport != null || showAgents || showFiles || showPullRequestList || (showIssueLinks && issueLinks.isNotEmpty()) ||
                             (presentation.agentsSheet && roster != null) || (presentation.prSheet && hasPullRequests) || !drawerState.isClosed
                     }
                 }
@@ -791,7 +797,8 @@ fun TrefoilApp(
                                 isRefreshing = isRefreshing, onRefresh = onRefresh, onLoadOlder = onLoadOlderThreads,
                                 composerDrafts = composerDrafts, onOpenDraft = { creatingProject = it; creating = true }, onDiscardDraft = discardDraft,
                                 // Two panes show one banner above both panes (ShellPanes); the phone keeps it in the list.
-                                banner = { if (!twoPane) ConnectionBanner(shellState, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain) }, chrome = listChrome)
+                                banner = { if (!twoPane) ConnectionBanner(shellState, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain) }, chrome = listChrome,
+                                swipes = swipeActions, onWrite = onThreadWrites)
                         }
                     }
                 }
@@ -1036,6 +1043,8 @@ fun TrefoilApp(
             PairDialog(state.busy, { pairing = false; submittedPair = false; onCancelSsh() }, connectionAttempt.takeIf { it.kind == ConnectionKind.Pairing } ?: ConnectionAttempt(), pairLink?.second.orEmpty()) { url, name, insecure -> submittedPair = true; onPair(url, name, insecure) }
         }
         if (shortcutsOpen) KeyboardShortcutsDialog { shortcutsOpen = false }
+        if (swipeSettings) SwipeActionsDialog(swipeActions, onSwipeActionsChange) { swipeSettings = false }
+        threadWriteReport?.let { report -> ThreadWriteReportDialog(report, onDismissThreadWriteReport) }
         // Start thread from an issue: once the replace question is settled the sheet opens on the issue's project (the user may change it).
         val issueStart = issues.startRequest
         LaunchedEffect(issueStart) { if (issueStart != null && !issueStart.askReplace) { creatingProject = issueStart.projectId; creating = true } }

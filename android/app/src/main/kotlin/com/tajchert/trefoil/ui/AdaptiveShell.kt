@@ -55,6 +55,8 @@ internal data class ShellActions(
     val onDockBrowserBesideThread: (() -> Unit)? = null,
     /** The user's order of the header's limit rings (provider instance ids, outermost first). */
     val limitOrder: List<String> = emptyList(),
+    /** Opens the per-device settings for what swiping a thread row does; null hides the entry. */
+    val onSwipeActions: (() -> Unit)? = null,
 )
 
 /** Live states (Online … Failed) describe the active connection; the rest come from background probes. */
@@ -137,6 +139,8 @@ internal fun ColumnScope.ShellMenuItems(state: ClientState, actions: ShellAction
         DropdownMenuItem(text = { Text("Voice input…") }, leadingIcon = { Icon(TfIcons.Mic, null, Modifier.size(20.dp)) },
             onClick = { close(); voice.openSettings() })
     }
+    if (actions.onSwipeActions != null) DropdownMenuItem(text = { Text("Swipe actions…") }, leadingIcon = { Icon(TfIcons.Settings, null, Modifier.size(20.dp)) },
+        onClick = { close(); actions.onSwipeActions.invoke() })
     if (actions.onKeepConnectedChange != null || actions.onAgentNotificationsChange != null) HorizontalDivider(Modifier.padding(vertical = 4.dp))
     if (actions.onKeepConnectedChange != null) DropdownMenuItem(text = { Text("Keep connected in background") },
         trailingIcon = { Checkbox(checked = actions.keepConnected, onCheckedChange = null) },

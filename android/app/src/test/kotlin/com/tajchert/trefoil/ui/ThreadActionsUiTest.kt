@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+
 package com.tajchert.trefoil.ui
 
 import androidx.compose.material3.MaterialTheme
@@ -28,7 +30,7 @@ class ThreadActionsUiTest {
         val state = ClientState(environment = environment, connection = ConnectionStatus.Connected, canWriteThreads = true, threadActionsConfigured = true,
             selectedThreadId = "different", projects = listOf(Project("p", "P")), threads = listOf(row))
         compose.setContent { MaterialTheme { ThreadList(state, { selected = it }, {}, { target, operation, _ -> action = target to operation }) } }
-        compose.onNodeWithText("Row").performTouchInput { longClick() }
+        compose.onNodeWithText("Row").performMouseInput { rightClick() }
         compose.onNodeWithText("Settle").performClick()
         assertEquals(ThreadTarget("env", "row") to ThreadAction.Settle, action)
         assertNull(selected)
@@ -40,8 +42,8 @@ class ThreadActionsUiTest {
         compose.setContent { MaterialTheme { ThreadList(state, {}, {}, { _, operation, _ -> action = operation }) } }
         val row = compose.onNode(hasText("Row") and hasClickAction())
         val custom = row.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.CustomActions]
-        assertEquals(listOf("Thread actions for Row"), custom.map { it.label })
-        compose.runOnUiThread { custom.single().action() }
+        assertEquals(listOf("Thread actions for Row", "Select Row"), custom.map { it.label })
+        compose.runOnUiThread { custom.first().action() }
         compose.onNodeWithText("Pin").performClick()
         assertEquals(ThreadAction.Pin, action)
     }

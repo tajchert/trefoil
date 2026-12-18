@@ -33,6 +33,13 @@ internal fun selectedThreadActionsVisible(wide: Boolean, showThread: Boolean, dr
 /** Settling the open thread from its header returns a single-pane layout to the thread list; two panes already show it. */
 internal fun settleLeavesConversation(action: ThreadAction, twoPane: Boolean): Boolean = action == ThreadAction.Settle && !twoPane
 
+/** Threads can be written at all: a live, idle connection that may operate them. */
+internal fun threadsWritable(state: ClientState): Boolean =
+    state.canWriteThreads && state.connection == ConnectionStatus.Connected && !state.busy
+
+internal fun threadRowWritable(state: ClientState, thread: ThreadSummary): Boolean =
+    threadsWritable(state) && thread.deletedAt == null && !thread.archived && thread.archivedAt == null
+
 /** Overflow button for a thread (conversation header). List rows open [ThreadActionsDropdown] on long-press instead. */
 @Composable
 internal fun ThreadActionsMenu(
@@ -78,8 +85,7 @@ internal fun ThreadActionsDropdown(
         var title by rememberSaveable(thread.title) { mutableStateOf(thread.title) }
         var snooze by rememberSaveable { mutableStateOf(false) }
         val clipboard = LocalClipboardManager.current
-        val context = LocalContext.current
-        val writable = state.canWriteThreads && state.connection == ConnectionStatus.Connected && !state.busy && thread.deletedAt == null && !thread.archived && thread.archivedAt == null
+        val writable = threadRowWritable(state, thread)
         val configured = writable && state.threadActionsConfigured
         fun close() = onExpandedChange(false)
         fun act(action: ThreadAction, value: String? = null) { close(); onAction(target, action, value) }
@@ -113,27 +119,40 @@ internal fun ThreadActionsDropdown(
             DropdownMenuItem(text = { Text("Copy thread") }, onClick = { clipboard.setText(AnnotatedString(threadCopyReference(target))); close() })
             DropdownMenuItem(text = { Text("Copy thread ID") }, onClick = { clipboard.setText(AnnotatedString(target.threadId)); close() })
         }
-        if (rename) AlertDialog(onDismissRequest = { rename = false }, title = { Text("Rename thread") }, text = {
-            OutlinedTextField(title, { title = it }, label = { Text("Title") }, singleLine = true)
-        }, confirmButton = { TextButton(enabled = writable && title.isNotBlank(), onClick = { rename = false; act(ThreadAction.Rename, title) }) { Text("Save") } },
-            dismissButton = { TextButton(onClick = { rename = false }) { Text("Cancel") } })
-        if (snooze) AlertDialog(onDismissRequest = { snooze = false }, title = { Text("Snooze thread") }, text = {
-            Column {
-                listOf("For one hour" to ZonedDateTime.now().plusHours(1), "Tomorrow at 9 AM" to LocalDate.now().plusDays(1).atTime(9, 0).atZone(ZoneId.systemDefault()), "In one week" to ZonedDateTime.now().plusWeeks(1)).forEach { (label, time) ->
-                    TextButton(enabled = configured, onClick = { snooze = false; act(ThreadAction.Snooze, time.toInstant().toString()) }) { Text(label) }
-                }
-                TextButton(enabled = configured, onClick = { snooze = false; act(ThreadAction.Snooze, INDEFINITE_SNOOZE_UNTIL) }) { Text("Indefinitely") }
-                TextButton(enabled = configured, onClick = {
-                    snooze = false
-                    val now = LocalDateTime.now()
-                    DatePickerDialog(context, { _, year, month, day ->
-                        TimePickerDialog(context, { _, hour, minute ->
-                            val time = LocalDate.of(year, month + 1, day).atTime(hour, minute).atZone(ZoneId.systemDefault()).toInstant()
-                            act(ThreadAction.Snooze, time.toString())
-                        }, now.hour, now.minute, android.text.format.DateFormat.is24HourFormat(context)).show()
-                    }, now.year, now.monthValue - 1, now.dayOfMonth).apply { datePicker.minDate = System.currentTimeMillis() }.show()
-                }) { Text("Custom date and time…") }
-            }
-        }, confirmButton = {}, dismissButton = { TextButton(onClick = { snooze = false }) { Text("Cancel") } })
+        if (rename) RenameThreadDialog(title, { title = it }, enabled = writable, onDismiss = { rename = false }) { rename = false; act(ThreadAction.Rename, title) }
+        if (snooze) SnoozeDialog("Snooze thread", enabled = configured, onDismiss = { snooze = false }) { until -> act(ThreadAction.Snooze, until) }
     }
+}
+
+@Composable
+internal fun RenameThreadDialog(title: String, onTitleChange: (String) -> Unit, enabled: Boolean, onDismiss: () -> Unit, onSave: () -> Unit) {
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Rename thread") }, text = {
+        OutlinedTextField(title, onTitleChange, label = { Text("Title") }, singleLine = true)
+    }, confirmButton = { TextButton(enabled = enabled && title.isNotBlank(), onClick = onSave) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
+}
+
+/** Snooze presets, indefinitely or a picked date and time; [onSnooze] receives the instant after [onDismiss]. */
+@Composable
+internal fun SnoozeDialog(heading: String, enabled: Boolean, onDismiss: () -> Unit, onSnooze: (String) -> Unit) {
+    val context = LocalContext.current
+    fun choose(until: String) { onDismiss(); onSnooze(until) }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text(heading) }, text = {
+        Column {
+            listOf("For one hour" to ZonedDateTime.now().plusHours(1), "Tomorrow at 9 AM" to LocalDate.now().plusDays(1).atTime(9, 0).atZone(ZoneId.systemDefault()), "In one week" to ZonedDateTime.now().plusWeeks(1)).forEach { (label, time) ->
+                TextButton(enabled = enabled, onClick = { choose(time.toInstant().toString()) }) { Text(label) }
+            }
+            TextButton(enabled = enabled, onClick = { choose(INDEFINITE_SNOOZE_UNTIL) }) { Text("Indefinitely") }
+            TextButton(enabled = enabled, onClick = {
+                onDismiss()
+                val now = LocalDateTime.now()
+                DatePickerDialog(context, { _, year, month, day ->
+                    TimePickerDialog(context, { _, hour, minute ->
+                        val time = LocalDate.of(year, month + 1, day).atTime(hour, minute).atZone(ZoneId.systemDefault()).toInstant()
+                        onSnooze(time.toString())
+                    }, now.hour, now.minute, android.text.format.DateFormat.is24HourFormat(context)).show()
+                }, now.year, now.monthValue - 1, now.dayOfMonth).apply { datePicker.minDate = System.currentTimeMillis() }.show()
+            }) { Text("Custom date and time…") }
+        }
+    }, confirmButton = {}, dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }

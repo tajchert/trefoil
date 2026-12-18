@@ -130,10 +130,13 @@ class PointerAndFocusTest {
         compose.onNodeWithText("Copy thread ID").assertExists()
     }
 
-    @Test fun longPressOnTheThreadRowOpensTheSameMenu() {
+    @Test fun longPressOnTheThreadRowStartsSelectionInsteadOfTheMenu() {
         compose.setContent { TrefoilTheme { Box(Modifier.width(360.dp)) { ThreadList(connected, {}, {}, chrome = ThreadListChrome(railPresent = true)) } } }
         compose.onNodeWithText("Polish the Android thread list").performTouchInput { longClick() }
-        compose.onNodeWithText("Settle").assertExists()
+        compose.onNodeWithText("1 selected").assertExists()
+        compose.onNodeWithText("Copy thread ID").assertDoesNotExist()
+        // The full row menu moves to the selection's overflow while one thread is selected.
+        compose.onNodeWithContentDescription("More selection actions").performClick()
         compose.onNodeWithText("Copy thread ID").assertExists()
     }
 

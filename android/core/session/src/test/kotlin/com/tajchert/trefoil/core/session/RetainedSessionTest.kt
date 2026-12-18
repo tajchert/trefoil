@@ -30,6 +30,7 @@ class RetainedSessionTest {
         val otherCalls = Channel<String>(Channel.UNLIMITED)
         val commands = Channel<JsonObject>(Channel.UNLIMITED)
         @Volatile var holdCommands = false
+        @Volatile var rejectThread: String? = null
         init {
             server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse = when {
@@ -51,7 +52,9 @@ class RetainedSessionTest {
                                 "subscribeDiscoveredLocalServers" -> Unit
                                 "orchestration.dispatchCommand" -> {
                                     commands.trySend(frame.obj("payload"))
-                                    if (!holdCommands) webSocket.send("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Success","value":{"sequence":1}}}""")
+                                    val rejected = rejectThread != null && frame.obj("payload").string("threadId") == rejectThread
+                                    if (rejected) webSocket.send("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"OrchestrationCommandRejected"}}]}}""")
+                                    else if (!holdCommands) webSocket.send("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Success","value":{"sequence":1}}}""")
                                     Unit
                                 }
                                 else -> otherCalls.trySend(frame.string("tag"))
@@ -125,6 +128,40 @@ class RetainedSessionTest {
             f.client.disconnect()
             assertNull(f.client.state.value.settlementUndo)
             try { f.client.undoSettlement(undo); fail("Stale Undo") } catch (_: IllegalStateException) { }
+            assertTrue(f.commands.tryReceive().isFailure)
+        }
+    }
+
+    @Test fun bulkWritesSendOneCommandPerThreadAndReportRejectionsWithoutUndo() = runBlocking {
+        Fixture().use { f ->
+            val shell = f.connect(); f.shell(shell); f.rejectThread = "open-1"
+            val targets = (0..2).map { ThreadTarget("env", "open-$it") }
+            val failures = f.client.writeThreads(targets.map { ThreadWrite.Action(it, ThreadAction.Settle) })
+            assertEquals(listOf(ThreadWriteFailure(targets[1], ThreadWriteOutcome.Failed)), failures)
+            val sent = List(3) { withTimeout(5000) { f.commands.receive() } }
+            assertEquals(listOf("open-0", "open-1", "open-2"), sent.map { it.string("threadId") })
+            assertEquals(List(3) { "thread.settle" }, sent.map { it.string("type") })
+            assertEquals(3, sent.map { it.string("commandId") }.toSet().size)
+            assertNull(f.client.state.value.settlementUndo)
+            assertTrue(f.commands.tryReceive().isFailure)
+        }
+    }
+
+    @Test fun disconnectDuringABulkWriteSendsNothingMoreAndNeverReplays() = runBlocking {
+        Fixture().use { f ->
+            val shell = f.connect(); f.shell(shell); f.holdCommands = true
+            val targets = (0..2).map { ThreadTarget("env", "open-$it") }
+            val result = async { f.client.writeThreads(targets.map { ThreadWrite.Action(it, ThreadAction.Settle) }) }
+            withTimeout(5000) { f.commands.receive() }
+            f.client.disconnect()
+            assertEquals(
+                listOf(ThreadWriteOutcome.Unknown, ThreadWriteOutcome.NotSent, ThreadWriteOutcome.NotSent),
+                withTimeout(5000) { result.await() }.map { it.outcome },
+            )
+            val next = f.connect(); f.shell(next)
+            assertTrue(f.commands.tryReceive().isFailure)
+            f.client.disconnect()
+            try { f.client.writeThreads(listOf(ThreadWrite.Action(targets[0], ThreadAction.Settle))); fail("Disconnected") } catch (_: IllegalStateException) { }
             assertTrue(f.commands.tryReceive().isFailure)
         }
     }

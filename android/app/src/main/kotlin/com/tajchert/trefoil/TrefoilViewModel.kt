@@ -15,6 +15,11 @@ import com.tajchert.trefoil.ui.decodeLimitOrder
 import com.tajchert.trefoil.ui.encodeLimitOrder
 import com.tajchert.trefoil.ui.pr.PullRequestSender
 import com.tajchert.trefoil.ui.queueSignature
+import com.tajchert.trefoil.core.session.ThreadWrite
+import com.tajchert.trefoil.ui.SwipeActions
+import com.tajchert.trefoil.ui.loadSwipeActions
+import com.tajchert.trefoil.ui.saveSwipeActions
+import com.tajchert.trefoil.ui.threadWriteReport
 import com.tajchert.trefoil.ui.stopKey
 import com.tajchert.trefoil.core.session.EnvironmentProbe
 import com.tajchert.trefoil.core.session.EnvironmentTokenRenewer
@@ -348,6 +353,11 @@ class TrefoilViewModel internal constructor(
     private val _limitOrder = MutableStateFlow(decodeLimitOrder(prefs.getString(LIMIT_ARC_ORDER, null)))
     /** Device-local: provider instance ids in the order of the limit rings, outermost first; shared by all machines. */
     val limitOrder: StateFlow<List<String>> = _limitOrder.asStateFlow()
+    private val _swipeActions = MutableStateFlow(loadSwipeActions(prefs))
+    val swipeActions: StateFlow<SwipeActions> = _swipeActions.asStateFlow()
+    private val _threadWriteReport = MutableStateFlow<String?>(null)
+    /** Which threads of the last bulk or group change did not go through; null when nothing to report. */
+    val threadWriteReport: StateFlow<String?> = _threadWriteReport.asStateFlow()
     /** Posts those notifications; takes the foreground and shown-thread facts from the lifecycle hooks below. */
     private val agentAlerts = AgentAlertDriver(viewModelScope, client.state, AgentAlertNotifier(application), _agentNotifications, _agentNotificationsOnlyWhenNeeded)
     /** The notification tap still waiting for its machine and thread; lives here so cold start and rotation keep it. */
@@ -1079,6 +1089,18 @@ class TrefoilViewModel internal constructor(
     fun closeInspector() = client.closeInspector()
     fun stopSubagent(id: String) = mutation("Agent stop failed or its outcome is uncertain. Check the agent before trying again.") { client.stopSubagent(id) }
     fun threadAction(target: ThreadTarget, operation: ThreadAction, value: String?) = mutation("Could not update thread. Check its status before trying again.") { client.threadAction(target, operation, value) }
+
+    fun writeThreads(writes: List<ThreadWrite>) = mutation("Could not update the threads. Check their status before trying again.") {
+        val titles = client.state.value.threads.associate { it.id to it.title }
+        _threadWriteReport.value = threadWriteReport(client.writeThreads(writes), titles::get)
+    }
+
+    fun dismissThreadWriteReport() { _threadWriteReport.value = null }
+
+    fun setSwipeActions(actions: SwipeActions) {
+        saveSwipeActions(prefs, actions)
+        _swipeActions.value = actions
+    }
     fun deleteSideChat(target: ThreadTarget) = mutation("Could not delete the side chat. Check the thread list before trying again.") { client.deleteSideChat(target) }
     fun undoSettlement(undo: SettlementUndo) = mutation("Could not undo settlement. Check the thread status.") { client.undoSettlement(undo) }
     fun respond(id: String, decision: String, answers: Map<String,List<String>>) = mutation("Response outcome is uncertain. Check the request status before responding again.") { client.respond(id, decision, answers) }
