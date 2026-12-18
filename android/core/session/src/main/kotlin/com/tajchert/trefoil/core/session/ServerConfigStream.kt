@@ -99,6 +99,18 @@ internal fun applyProviderDeltas(previous: List<JsonObject>, deltas: List<JsonOb
     }
 }
 
+/**
+ * Client-side config event made by [ConfigStreamNormalizer] from `checkStampsUpdated`: `payload.providers` are full
+ * providers whose check times moved, replacing the held ones with the same `instanceId`. Never sent by a server.
+ */
+internal const val PROVIDER_CHECK_STAMPS_EVENT = "trefoil.providerCheckStamps"
+
+/** [previous] with each provider of [replacements] swapped in by `instanceId`; others (and the order) stay. */
+internal fun replaceProviders(previous: List<JsonObject>, replacements: List<JsonObject>): List<JsonObject> {
+    val byInstance = replacements.associateBy { it.string("instanceId") }
+    return previous.map { byInstance[it.string("instanceId")] ?: it }
+}
+
 /** The providers of a config stream event, or null when it carries none: a snapshot's, or a provider status event's. */
 internal fun streamProviders(event: JsonObject, previous: List<JsonObject>): List<JsonObject>? {
     fun list(value: JsonElement?) = (value as? JsonArray)?.mapNotNull { it as? JsonObject }
@@ -106,6 +118,7 @@ internal fun streamProviders(event: JsonObject, previous: List<JsonObject>): Lis
         "snapshot" -> list((event["config"] as? JsonObject)?.get("providers"))
         "providerStatuses" -> list((event["payload"] as? JsonObject)?.get("providers"))
         "providerStatusDeltas" -> list((event["payload"] as? JsonObject)?.get("providers"))?.let { applyProviderDeltas(previous, it) }
+        PROVIDER_CHECK_STAMPS_EVENT -> list((event["payload"] as? JsonObject)?.get("providers"))?.let { replaceProviders(previous, it) }
         else -> null
     }
 }

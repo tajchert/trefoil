@@ -187,6 +187,10 @@ class T3Client(
     private var shellSubscription: String? = null
     /** The shell stream that asked for `httpSnapshotFallback`, whose `snapshot-required` loads the HTTP snapshot. */
     private var shellHttpFallbackStream: String? = null
+    /** The HTTP shell snapshot read in flight ([loadShellOverHttp]); cancelled with its connection or by a user refresh. */
+    private var shellHttpLoad: Job? = null
+    /** The connection ([generation]) whose HTTP shell snapshot failed: its resumes stop asking for the fallback. */
+    private var shellHttpFallbackOffEpoch = -1L
     /** Completes when the current shell stream's snapshot is synchronized; shared by concurrent [refreshThreads] calls. */
     private var shellRefresh: CompletableDeferred<Unit>? = null
     /** The live shell subscription sent `afterSequence` and is still replaying deltas; a full refresh upgrades it. */
@@ -437,10 +441,10 @@ class T3Client(
      * even while the call is stuck where cancelling it does not reach (a DNS lookup); route preflights use it so a
      * losing route never holds up the winner.
      */
-    private suspend fun fetch(request: Request, timeoutMillis: Long? = null, enqueued: Boolean = false, onSuccess: ((Response) -> Unit)? = null): JsonObject {
+    private suspend fun fetch(request: Request, timeoutMillis: Long? = null, enqueued: Boolean = false, maxBodyBytes: Long? = null, onSuccess: ((Response) -> Unit)? = null): JsonObject {
         val call = http.newCall(request)
         timeoutMillis?.let { call.timeout().timeout(it, java.util.concurrent.TimeUnit.MILLISECONDS) }
-        if (!enqueued) return execute(call, onSuccess)
+        if (!enqueued) return execute(call, onSuccess, maxBodyBytes)
         val response = suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
@@ -453,12 +457,12 @@ class T3Client(
         return try {
             withContext(Dispatchers.IO) {
                 val cancellation = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { call.cancel() } }
-                try { response.use { parseFetched(it, onSuccess) } } finally { cancellation.cancel() }
+                try { response.use { parseFetched(it, onSuccess, maxBodyBytes) } } finally { cancellation.cancel() }
             }
         } finally { response.close() }
     }
     /** [onSuccess] sees a 2xx response's headers before its body is read (the `/bounded` ETag). */
-    private fun parseFetched(response: Response, onSuccess: ((Response) -> Unit)? = null): JsonObject {
+    private fun parseFetched(response: Response, onSuccess: ((Response) -> Unit)? = null, maxBodyBytes: Long? = null): JsonObject {
         if (!response.isSuccessful) {
             val body = if (response.code in ERROR_BODY_STATUSES || response.code == 401) errorBody(response) else null
             // A 401 may say why the credential failed (`credentialFailureReason`); only that word is kept, never the body.
@@ -466,13 +470,15 @@ class T3Client(
                 credentialFailureReason(body.takeIf { response.code == 401 }))
         }
         onSuccess?.invoke(response)
-        return EffectRpc.json.parseToJsonElement(response.body?.string() ?: error("Empty server response")).jsonObject
+        val body = response.body ?: error("Empty server response")
+        val text = if (maxBodyBytes == null) body.string() else readCappedBody(body, maxBodyBytes)
+        return EffectRpc.json.parseToJsonElement(text).jsonObject
     }
-    private suspend fun execute(call: Call, onSuccess: ((Response) -> Unit)? = null): JsonObject = withContext(Dispatchers.IO) {
+    private suspend fun execute(call: Call, onSuccess: ((Response) -> Unit)? = null, maxBodyBytes: Long? = null): JsonObject = withContext(Dispatchers.IO) {
         // A cancelled caller (superseded connect, abandoned preflight) cancels the blocking call instead of waiting it out.
         val cancellation = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { call.cancel() } }
         try {
-            call.execute().use { parseFetched(it, onSuccess) }
+            call.execute().use { parseFetched(it, onSuccess, maxBodyBytes) }
         } finally { cancellation.cancel() }
     }
     /**
@@ -481,19 +487,19 @@ class T3Client(
      * other DPoP 401 renews once and retries; anything else propagates (401/403: pair again). [headers] are added to
      * every attempt (e.g. [ORCHESTRATION_PROTOCOL_HEADER]).
      */
-    private suspend fun authorizedFetch(environment: SavedEnvironment, method: String, url: HttpUrl, timeoutMillis: Long? = null, body: JsonObject? = null, headers: Map<String, String> = emptyMap(), onSuccess: ((Response) -> Unit)? = null): JsonObject {
+    private suspend fun authorizedFetch(environment: SavedEnvironment, method: String, url: HttpUrl, timeoutMillis: Long? = null, body: JsonObject? = null, headers: Map<String, String> = emptyMap(), maxBodyBytes: Long? = null, onSuccess: ((Response) -> Unit)? = null): JsonObject {
         val base = url.newBuilder().encodedPath("/").query(null).fragment(null).build()
         var current = usableToken(environment, base)
         // Off the caller's thread: a DPoP proof is a keystore signature.
         suspend fun request() = withContext(Dispatchers.IO) {
             authorizer.authorize(Request.Builder().url(url).apply { headers.forEach { (name, value) -> header(name, value) } }, current, method, url).apply { if (method == "POST") post(body?.toString()?.toRequestBody(JSON_MEDIA_TYPE) ?: ByteArray(0).toRequestBody()) }.build()
         }
-        return try { fetch(request(), timeoutMillis, onSuccess = onSuccess) } catch (error: HttpFailure) {
+        return try { fetch(request(), timeoutMillis, onSuccess = onSuccess, maxBodyBytes = maxBodyBytes) } catch (error: HttpFailure) {
             when {
-                error.dpopRetry -> fetch(request(), timeoutMillis, onSuccess = onSuccess)
+                error.dpopRetry -> fetch(request(), timeoutMillis, onSuccess = onSuccess, maxBodyBytes = maxBodyBytes)
                 error.status == 401 && current.tokenType == AccessTokenType.DPoP -> {
                     current = tokens.fresh(current, base, rejectedToken = current.accessToken).also(::adoptToken)
-                    fetch(request(), timeoutMillis, onSuccess = onSuccess)
+                    fetch(request(), timeoutMillis, onSuccess = onSuccess, maxBodyBytes = maxBodyBytes)
                 }
                 else -> throw error
             }
@@ -1043,7 +1049,12 @@ class T3Client(
             check(epoch == generation) { "Connection was cancelled" }
             firstConfig = first; configPublished = false; earlyConfigEvents.clear()
             val normalizer = ConfigStreamNormalizer()
-            configSubscription = subscribe("subscribeServerConfig", SERVER_CONFIG_SUBSCRIPTION_INPUT) { event -> normalizer.normalize(event)?.let { serverConfigEvent(epoch, environmentId, it) } }
+            configSubscription = subscribe("subscribeServerConfig", SERVER_CONFIG_SUBSCRIPTION_INPUT) { event ->
+                val normalized = normalizer.normalize(event)
+                if (normalized != null) serverConfigEvent(epoch, environmentId, normalized)
+                // A compact first snapshot that cannot be expanded: read the first config with `server.getConfig` instead.
+                else if (event.string("type") == "compactSnapshot" && epoch == generation) firstConfig?.takeUnless { it.isCompleted }?.completeExceptionally(ConfigStreamUnavailable())
+            }
         }
         val snapshot = try { withTimeoutOrNull(requestTimeoutMillis) { first.await() } ?: throw RequestTimedOut() } catch (_: ConfigStreamUnavailable) { null }
         // getConfig resolves discovery fully; the stream's first snapshot may not have.
@@ -1090,6 +1101,7 @@ class T3Client(
             return
         }
         if (!configPublished) { earlyConfigEvents += event; return }
+        if (event.string("type") == PROVIDER_CHECK_STAMPS_EVENT) { applyProviderCheckStamps(event); return }
         streamProviders(event, configProviders)?.let(::applyConfigProviders)
         when (event.string("type")) {
             "settingsUpdated" -> ((event["payload"] as? JsonObject)?.get("settings") as? JsonObject)?.let { applyTunnelConfig(tunnelConfig.withSettings(it)); applyModelPreferences(it); applyPromptSuggestionsSetting(promptSuggestionsSetting(it)); applyThreadGroupsSetting(threadGroupsSetting(it)) }
@@ -1117,6 +1129,21 @@ class T3Client(
         if (models === current.models && instances === current.providers) return
         update { it.copy(models = models, providers = instances,
             selectedModel = it.selectedModel?.let { selected -> models.firstOrNull { m -> m.instanceId == selected.instanceId && m.model == selected.model } ?: selected }) }
+    }
+
+    /**
+     * A check-stamp refresh ([PROVIDER_CHECK_STAMPS_EVENT]) moves only check times: the restamped providers replace
+     * their held copies and their instances (usage limits show `checkedAt`); the model catalog stays as it is, with no
+     * rebuild or full-list compare. Caller holds [lifecycleLock].
+     */
+    private fun applyProviderCheckStamps(event: JsonObject) {
+        val stamped = ((event["payload"] as? JsonObject)?.get("providers") as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
+        if (stamped.isEmpty()) return
+        configProviders = replaceProviders(configProviders, stamped)
+        val byInstance = stamped.associateBy { it.string("instanceId") }
+        val current = state.value.providers
+        val instances = current.map { instance -> byInstance[instance.instanceId]?.let { providerInstances(listOf(it)).single() } ?: instance }
+        if (instances != current) update { it.copy(providers = instances) }
     }
 
     /**
@@ -1525,6 +1552,7 @@ class T3Client(
         fileDownloads.forEach { it.cancel() }; fileDownloads.clear()
         attachmentCalls.forEach { it.cancel() }; attachmentCalls.clear()
         generation++
+        shellHttpLoad?.cancel(); shellHttpLoad = null
         inspector.suspend()
         // A history read in flight belongs to the lost connection; it is dropped when it answers, never replayed.
         historyLoading = false; publishHistory()
@@ -1557,7 +1585,7 @@ class T3Client(
         cacheState()
         fileDownloads.forEach { it.cancel() }; fileDownloads.clear()
         attachmentCalls.forEach { it.cancel() }; attachmentCalls.clear()
-        generation++; threadGeneration++; refreshSignals?.close(); refreshJob?.cancel(); heartbeat?.cancel(); heartbeat = null; stopReplyWatch()
+        generation++; threadGeneration++; shellHttpLoad?.cancel(); shellHttpLoad = null; refreshSignals?.close(); refreshJob?.cancel(); heartbeat?.cancel(); heartbeat = null; stopReplyWatch()
         visits.reset(null); visitTimer?.cancel(); visitTimer = null
         inspector.suspend()
         // A history read in flight belongs to the lost connection; it is dropped when it answers, never replayed.
@@ -2315,7 +2343,7 @@ class T3Client(
     private fun subscribeResumedShell() {
         val environmentId = state.value.environment?.id ?: error("Connect before refreshing threads")
         val afterSequence = shellResume.begin(environmentId, liveShellOrigin, ShellRows(state.value.projects, rawShellThreads), environmentStates.keys.toSet())
-        shellSubscription = subscribeShellStream(afterSequence, httpSnapshotFallback = true)
+        shellSubscription = subscribeShellStream(afterSequence, httpSnapshotFallback = shellHttpFallbackOffEpoch != generation)
         shellReplaying = afterSequence != null
     }
     private fun endShellStream(message: String) {
@@ -2424,8 +2452,11 @@ class T3Client(
             check(state.value.connection == ConnectionStatus.Connected && socket != null) { "Connect before refreshing threads" }
             val pending = shellRefresh
             val done = pending ?: CompletableDeferred()
+            // A user pull does not wait for an HTTP shell snapshot (a proxy may hold `/api`): a socket snapshot supersedes it.
+            val httpPending = !resume && shellHttpLoad?.isActive == true
+            if (httpPending) { shellHttpLoad?.cancel(); shellHttpLoad = null }
             // The first shell snapshot of this connection is still on its way (or not yet asked for).
-            val unsynchronized = pending != null || !shellReady || shellSubscription == null
+            val unsynchronized = !httpPending && (pending != null || !shellReady || shellSubscription == null)
             if (unsynchronized && (resume || !shellReplaying)) {
                 if (!resume && shellSubscription == null) shellFullWanted = true
                 shellRefresh = done
@@ -2472,7 +2503,7 @@ class T3Client(
         // A pull made while the config was on its way wants the stale rows corrected, not caught up.
         val afterSequence = if (shellFullWanted) { shellResume.invalidate(); null } else resumable
         shellFullWanted = false
-        shellSubscription = subscribeShellStream(afterSequence, httpSnapshotFallback = true)
+        shellSubscription = subscribeShellStream(afterSequence, httpSnapshotFallback = shellHttpFallbackOffEpoch != generation)
         shellReplaying = afterSequence != null
     }
     /**
@@ -2537,26 +2568,36 @@ class T3Client(
         shellSubscription?.let { streams.remove(it); runCatching { send(EffectRpc.signal("Interrupt", it)) } }
         shellSubscription = null; shellHttpFallbackStream = null
         shellReady = false; shellReplaying = false; writable()
-        scope.launch {
-            val body = try { authorizedFetch(environment, "GET", url, requestTimeoutMillis, headers = ORCHESTRATION_HEADERS) }
-                catch (error: CancellationException) { throw error } catch (_: Exception) { null }
+        shellHttpLoad?.cancel()
+        shellHttpLoad = scope.launch {
+            val body = try {
+                authorizedFetch(environment, "GET", url, minOf(requestTimeoutMillis, SHELL_HTTP_SNAPSHOT_TIMEOUT_MS), headers = ORCHESTRATION_HEADERS, maxBodyBytes = SHELL_HTTP_SNAPSHOT_MAX_BYTES)
+            } catch (error: CancellationException) { throw error } catch (_: Exception) { null }
             synchronized(lifecycleLock) {
                 // A reconnect, switch or user refresh since then owns the shell now.
-                if (epoch != generation || shellSubscription != null || state.value.environment?.id != environment.id) return@launch
+                if (!isActive || epoch != generation || shellSubscription != null || state.value.environment?.id != environment.id) return@launch
+                shellHttpLoad = null
                 val loaded = body?.let(::parseShellHttpSnapshot)
-                if (loaded == null) { runCatching { triggerShellSnapshotReload() }; return@launch }
+                if (loaded == null) { shellHttpFallbackFailed(); return@launch }
                 try {
                     val id = subscribeShellStream(loaded.sequence, knownProjectIdentities = loaded.projectIdentities)
                     shellSubscription = id
+                    // The HTTP snapshot is the fresh state a pull made meanwhile asked for; the new cursor stays usable.
+                    shellFullWanted = false
                     // Applied before any frame of the new stream: those wait for this lock.
                     applyShellChunk(id, listOf(loaded.item))
                 } catch (_: Exception) {
-                    // A malformed body (bad `ids`) or a socket gone mid-load: fall back to a socket snapshot.
-                    runCatching { triggerShellSnapshotReload() }
+                    // A malformed body (bad `ids`) or a socket gone mid-load.
+                    shellHttpFallbackFailed()
                 }
             }
         }
         return true
+    }
+    /** The HTTP shell snapshot failed: load the socket snapshot, and resume without the fallback on this connection. */
+    private fun shellHttpFallbackFailed() {
+        shellHttpFallbackOffEpoch = generation
+        runCatching { triggerShellSnapshotReload() }
     }
     private fun applyShellChunk(streamId: String, rawValues: List<JsonObject>) {
         if (streamId != shellSubscription || streams[streamId] == null) return
@@ -4476,6 +4517,17 @@ private val KNOWN_CREDENTIAL_FAILURES = setOf("session_expired", "session_revoke
 /** T3 `ORCHESTRATION_PROTOCOL_HEADER`; a required literal on `/api/orchestration` routes (missing: 400). */
 internal const val ORCHESTRATION_PROTOCOL_HEADER = "x-t3-orchestration-protocol"
 private val ORCHESTRATION_HEADERS = mapOf(ORCHESTRATION_PROTOCOL_HEADER to "2")
+/** [body] as text, refused with an [java.io.IOException] past [maxBytes] before it is buffered whole. */
+internal fun readCappedBody(body: ResponseBody, maxBytes: Long): String {
+    if (body.contentLength() > maxBytes) throw java.io.IOException("Server response too large")
+    val source = body.source()
+    if (source.request(maxBytes + 1)) throw java.io.IOException("Server response too large")
+    return source.buffer.readUtf8()
+}
+/** The HTTP shell snapshot gives up sooner than a normal request: the socket snapshot is the fallback. */
+internal const val SHELL_HTTP_SNAPSHOT_TIMEOUT_MS = 15_000L
+/** A larger HTTP shell body is refused before it is buffered; the socket snapshot loads the shell instead. */
+internal const val SHELL_HTTP_SNAPSHOT_MAX_BYTES = 16L * 1024 * 1024
 /** One older-history page read, like T3's own (6 s) with room for a slow tunnel. */
 internal const val HISTORY_PAGE_TIMEOUT_MS = 15_000L
 /** Pages one [T3Client.loadEarlierHistory] reads at most while looking for a turn start. */

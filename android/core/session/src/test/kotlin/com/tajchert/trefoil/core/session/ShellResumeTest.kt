@@ -158,6 +158,10 @@ class ShellResumeTest {
         val log = java.util.concurrent.CopyOnWriteArrayList<String>()
         /** The `GET /api/orchestration/shell` body; null answers 404, like a server without the route. */
         @Volatile var shellHttpBody: String? = null
+        /** When set, the HTTP shell read waits for it: a proxy that passes `/ws` but holds `/api`. */
+        @Volatile var shellHttpHold: java.util.concurrent.CountDownLatch? = null
+        /** The config stream's first event is a `compactSnapshot` that cannot be expanded (no settings in either form). */
+        @Volatile var malformedCompactConfig = false
         val shellHttpRequests = Channel<RecordedRequest>(Channel.UNLIMITED)
         init {
             server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
@@ -187,6 +191,7 @@ class ShellResumeTest {
                     })
                     request.path.orEmpty().startsWith("/api/orchestration/shell?") && shellHttpBody != null -> {
                         shellHttpRequests.trySend(request)
+                        shellHttpHold?.await(30, java.util.concurrent.TimeUnit.SECONDS)
                         json(shellHttpBody!!)
                     }
                     else -> MockResponse().setResponseCode(404)
@@ -197,7 +202,8 @@ class ShellResumeTest {
         fun answerConfig(request: Pair<WebSocket, String>) {
             val environment = serverVersion?.let { """"environment":{"environmentId":"$environmentId","serverVersion":"$it","databaseMigration":40,"capabilities":{}},""" }.orEmpty()
             val config = """{$environment"providers":[]}"""
-            if (request.second in configStreams) request.first.send("""{"_tag":"Chunk","requestId":"${request.second}","values":[{"version":1,"type":"snapshot","config":$config}]}""")
+            if (request.second in configStreams && malformedCompactConfig) request.first.send("""{"_tag":"Chunk","requestId":"${request.second}","values":[{"version":1,"type":"compactSnapshot","config":{"providers":[]}}]}""")
+            else if (request.second in configStreams) request.first.send("""{"_tag":"Chunk","requestId":"${request.second}","values":[{"version":1,"type":"snapshot","config":$config}]}""")
             else request.first.send("""{"_tag":"Exit","requestId":"${request.second}","exit":{"_tag":"Success","value":$config}}""")
         }
         fun environment() = SavedEnvironment(environmentId, "Fixture", server.url("/").toString(), "fixture-token")
@@ -652,6 +658,55 @@ class ShellResumeTest {
             f.chunk(fresh, """${Fixture.shell(40, Fixture.project, Fixture.thread("c"))}, {"kind":"synchronized"}""")
             assertEquals(listOf("c"), f.client.state.value.threads.map { it.id })
             assertTrue(f.client.state.value.canWrite)
+            // The rest of this connection resumes without asking for the fallback that just failed.
+            val resync = async { f.client.resyncThreads() }
+            val resumedAgain = f.nextShell()
+            assertEquals(40L, resumedAgain.afterSequence)
+            assertFalse("httpSnapshotFallback" in resumedAgain.third)
+            f.chunk(resumedAgain, """{"kind":"synchronized"}""")
+            resync.await()
+            // A new connection tries it again.
+            f.client.disconnect()
+            assertEquals(JsonPrimitive(true), f.connect().third["httpSnapshotFallback"])
+        }
+    }
+
+    @Test fun pullToRefreshSupersedesAHungHttpShellLoad() = runBlocking {
+        Fixture().use { f ->
+            val hold = java.util.concurrent.CountDownLatch(1)
+            try {
+                f.chunk(f.connect(), """${Fixture.shell(10, Fixture.project, Fixture.thread("a"))}, {"kind":"synchronized"}""")
+                f.client.disconnect()
+                f.shellHttpBody = """{"schemaVersion":2,"snapshotSequence":30,"projects":[],"threads":[]}"""
+                f.shellHttpHold = hold
+                val resumed = f.connect()
+                resumed.first.send("""{"_tag":"Chunk","requestId":"${resumed.second}","values":[{"kind":"snapshot-required"}]}""")
+                withTimeout(30_000) { f.shellHttpRequests.receive() }
+                // The pull does not wait on the held `/api` read: it asks the socket for a snapshot at once.
+                val pull = async { f.client.refreshThreads() }
+                val fresh = f.nextShell()
+                assertNull(fresh.afterSequence)
+                f.chunk(fresh, """${Fixture.shell(40, Fixture.project, Fixture.thread("c"))}, {"kind":"synchronized"}""")
+                withTimeout(30_000) { pull.await() }
+                assertEquals(listOf("c"), f.client.state.value.threads.map { it.id })
+                // The superseded HTTP answer arrives late and changes nothing.
+                hold.countDown()
+                f.chunk(fresh, """{"kind":"thread.updated","sequence":41,"location":"active","thread":${Fixture.thread("d")}}""")
+                assertEquals(listOf("c", "d"), f.client.state.value.threads.map { it.id }.sorted())
+                assertTrue(f.shells.isEmpty)
+                assertTrue(f.client.state.value.canWrite)
+            } finally { hold.countDown() }
+        }
+    }
+
+    @Test fun unreadableCompactConfigFallsBackToGetConfig() = runBlocking {
+        Fixture().use { f ->
+            f.malformedCompactConfig = true
+            val started = System.nanoTime()
+            f.connect()
+            assertEquals(ConnectionStatus.Connected, f.client.state.value.connection)
+            assertTrue("server.getConfig" in f.log)
+            assertTrue("No wait for the first-config timeout", System.nanoTime() - started < 10_000_000_000L)
         }
     }
 

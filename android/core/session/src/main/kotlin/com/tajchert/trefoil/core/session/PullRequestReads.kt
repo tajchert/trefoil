@@ -112,6 +112,11 @@ class PullRequestReads(
     private val entries = LinkedHashMap<PullRequestKey, Entry>(16, 0.75f, true)
     private var stream: Job? = null
     private var generation = 0L
+    /**
+     * The last refresh signal seen, kept across stream restarts (unwatched and watched again, a reconnect), so the
+     * server's replay of its current signal on resubscribe does not refetch every watched PR. Guarded by [lock].
+     */
+    private var lastSignal: PullRequestRefreshSignal? = null
 
     /**
      * The panel for [key]: [snapshot] (when given) over any cached detail, then a fresh `detail` read when live.
@@ -193,7 +198,7 @@ class PullRequestReads(
     fun forget() {
         synchronized(lock) {
             generation++
-            stream?.cancel(); stream = null
+            stream?.cancel(); stream = null; lastSignal = null
             entries.values.forEach { entry ->
                 entry.read?.cancel(); entry.watcher?.cancel()
                 entry.flow.value = PrPanelState()
@@ -345,12 +350,13 @@ class PullRequestReads(
                 if (stream?.isActive == true) return
                 val epoch = generation
                 stream = scope.launch {
-                    var previous: PullRequestRefreshSignal? = null
                     try {
                         transport.refreshes().collect { signal ->
-                            val last = previous
-                            previous = signal
-                            if (epoch == generation && !signal.replays(last)) tick(signal.takeUnless { it.missedSince(last) })
+                            val last = synchronized(lock) {
+                                if (epoch != generation) return@collect
+                                lastSignal.also { lastSignal = signal }
+                            }
+                            if (!signal.replays(last)) tick(signal.takeUnless { it.missedSince(last) })
                         }
                     } catch (error: CancellationException) {
                         throw error

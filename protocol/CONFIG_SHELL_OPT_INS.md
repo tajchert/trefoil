@@ -37,12 +37,15 @@ would have sent, before the existing config handling sees it, and tracks the str
 - `settingsPatched {set, reset?}` becomes `settingsUpdated {settings}`: the held full settings are stripped to sparse, the
   `reset` keys removed, `set` keys replaced whole, then hydrated again.
 - `checkStampsUpdated {providers[{instanceId, checkedAt?, usageLimitsCheckedAt?, versionAdvisoryCheckedAt?}]}` becomes
-  `providerStatuses` with the held providers restamped (nested stamps only where the provider has that object). No event
-  when nothing moved. `usageLimitSources` stamps are ignored (Trefoil does not read usage-limit sources from this stream).
+  the client-only event `trefoil.providerCheckStamps` carrying just the restamped providers (nested stamps only where the
+  provider has that object). The client swaps them in by `instanceId` and re-reads only their usage limits; the model
+  catalog is not rebuilt or compared, since stamps never change it. No event when nothing moved. `usageLimitSources` stamps are ignored (Trefoil does not read usage-limit sources from this stream).
 - `discoveryUpdated {availableEditors?, shellRevealInFileManager?, shellRevealInFileManagerKind?, remoteOpenTargets?,
   directEndpoints?}` becomes a `snapshot` of the held config with those fields replaced. A payload with `availableEditors`
   also replaces both reveal fields (absent ones are removed).
 - A delta before any snapshot is dropped. Other events pass through.
+- A first `compactSnapshot` that cannot be expanded (no settings in either form) ends the wait for the stream's first
+  config at once, and the first config is read with `server.getConfig`, as for a server without the stream.
 
 ### Sparse settings
 
@@ -73,10 +76,13 @@ fails until the three agree.
 A refresh value is `Union(NonNegativeInt, {revision, streamId?, scope?, reason?})`. The scope is
 `{projectId?, projectIds?, repositories?[{host, repository}], reference?}`, where `reference` is a `PullRequestRef`.
 Anything else is ignored. A watched PR refetches when the signal matches it (`pullRequestRefreshMatchesRef` with no
-resolved serving project; repositories compare case-insensitively, a missing host matches any host). It also refetches
+resolved serving project; repositories compare case-insensitively, a missing host matches any host, and SSH alias hosts
+compare as their web host like upstream `canonicalRepositoryKey`: `altssh.gitlab.com` as `gitlab.com`,
+`ssh.bitbucket.org` and `altssh.bitbucket.org` as `bitbucket.org`). It also refetches
 when the stream may have skipped signals: the first signal past revision 1, a new `streamId`, a revision that does not
 follow the last one, or a reset. Then every watched PR refetches. A signal equal to the last one (a reconnect replay) is
-ignored. Bare integers have no scope, so on older servers every watched PR refetches, as before.
+ignored. The last signal is kept across stream restarts (unwatched then watched again, a reconnect) and cleared when the
+environment is forgotten, so a resubscribe's replay refetches nothing. Bare integers have no scope, so on older servers every watched PR refetches, as before.
 
 ## Shell resume over HTTP
 
@@ -91,9 +97,16 @@ socket's `snapshot` item and decoded by `ShellWire`. A new stream subscribes fro
 `knownProjectIdentities` and no fallback, so a second `snapshot-required` loads a socket snapshot instead of looping.
 The snapshot applies before any frame of the new stream.
 
-Any failure loads the socket snapshot with `afterSequence = null`: a refused URL, a failed read, `{resumable: true}`, a
-body without `snapshotSequence`, or a malformed `ids` table. A reconnect, environment switch or user refresh during the read
-supersedes it. Nothing is replayed: the route is a read. Fixture: `protocol/fixtures/shell-http-snapshot.json`.
+The read has its own timeout, 15 s or the request timeout if shorter, and a 16 MiB body cap. A larger body is refused
+before it is buffered.
+
+Any failure loads the socket snapshot with `afterSequence = null`: a refused URL, a failed or timed-out read, an oversized
+body, `{resumable: true}`, a body without `snapshotSequence`, or a malformed `ids` table. After one failure the rest of
+that connection resumes without `httpSnapshotFallback` (a proxy that passes `/ws` but holds `/api` costs one timeout per
+connection, not one per resume). A new connection asks again.
+
+A reconnect or environment switch cancels the read. A pull-to-refresh during the read does not wait for it: it cancels the
+read and asks the socket for a full snapshot at once. A silent resync joins the pending read. A late answer is dropped. Nothing is replayed: the route is a read. Fixture: `protocol/fixtures/shell-http-snapshot.json`.
 
 ## Bytes
 

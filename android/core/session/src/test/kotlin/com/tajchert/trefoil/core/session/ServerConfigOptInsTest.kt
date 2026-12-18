@@ -105,13 +105,17 @@ class ServerConfigOptInsTest {
         val event = normalizer.normalize(json("""{"version":1,"type":"checkStampsUpdated","payload":{"providers":[
             {"instanceId":"codex-1","checkedAt":"2026-12-01T11:00:00.000Z","usageLimitsCheckedAt":"2026-12-01T11:00:01.000Z","versionAdvisoryCheckedAt":null},
             {"instanceId":"unknown","checkedAt":"2026-12-01T11:00:00.000Z"}]}}"""))!!
-        assertEquals("providerStatuses", event["type"]?.jsonPrimitive?.content)
+        assertEquals("Only the restamped provider, swapped in without a list rebuild", PROVIDER_CHECK_STAMPS_EVENT, event["type"]?.jsonPrimitive?.content)
         val provider = event.obj("payload").objects("providers").single()
+        assertEquals("codex-1", provider["instanceId"]?.jsonPrimitive?.content)
         assertEquals(JsonPrimitive("2026-12-01T11:00:00.000Z"), provider["checkedAt"])
         assertEquals(JsonPrimitive("2026-12-01T11:00:01.000Z"), provider.obj("usageLimits")["checkedAt"])
         assertFalse("versionAdvisory" in provider)
         // Expanded capabilities survive the restamp.
         assertTrue("optionDescriptors" in provider.objects("models")[0].obj("capabilities"))
+        // The client side swaps it in by instance id and keeps every other provider and the order.
+        val held = listOf(JsonObject(mapOf("instanceId" to JsonPrimitive("other"))), JsonObject(mapOf("instanceId" to JsonPrimitive("codex-1"))))
+        assertEquals(listOf(held[0], provider), streamProviders(event, held))
         // The same stamps again change nothing, so no event.
         assertNull(normalizer.normalize(json("""{"version":1,"type":"checkStampsUpdated","payload":{"providers":[{"instanceId":"codex-1","checkedAt":"2026-12-01T11:00:00.000Z"}]}}""")))
     }

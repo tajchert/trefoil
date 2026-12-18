@@ -48,7 +48,8 @@ class ConfigOptInPayloadTest {
         val stampsDelta = event("checkStampsUpdated") {
             put("payload", buildJsonObject { put("providers", JsonArray(providers.map { buildJsonObject { put("instanceId", it.getValue("instanceId")); put("checkedAt", "2026-12-01T11:00:00.000Z") } })) })
         }
-        assertEquals(legacyStamps, normalizer.normalize(stampsDelta))
+        // The client-side stamp event rebuilds the providers the legacy event carries.
+        assertEquals(stamped, streamProviders(normalizer.normalize(stampsDelta)!!, providers))
 
         // Network discovery finishing: one more direct endpoint.
         val endpoints = buildJsonArray { add(buildJsonObject { put("url", "https://laptop.tail.ts.net:3773"); put("kind", "tailnet") }); add(buildJsonObject { put("url", "http://192.168.1.20:3773"); put("kind", "lan") }) }

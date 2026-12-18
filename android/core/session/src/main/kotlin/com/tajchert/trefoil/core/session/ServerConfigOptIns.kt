@@ -23,8 +23,8 @@ import kotlinx.serialization.json.put
  *   full settings;
  * - `providerStatuses` / `providerStatusDeltas` with `modelCapabilityProfiles` → the same event, profiles expanded;
  * - `settingsPatched` (`sparseSettings`) → `settingsUpdated` with the patched full settings;
- * - `checkStampsUpdated` (`checkStampDeltas`) → `providerStatuses` of the held providers with the new check times
- *   (dropped when nothing moved);
+ * - `checkStampsUpdated` (`checkStampDeltas`) → [PROVIDER_CHECK_STAMPS_EVENT] with just the restamped providers
+ *   (dropped when nothing moved), which only replace their held copies: no catalog rebuild;
  * - `discoveryUpdated` (`discoveryDeltas`) → `snapshot` of the held config with the discovered fields, which is what
  *   an older server sends for late discovery.
  *
@@ -57,11 +57,13 @@ internal class ConfigStreamNormalizer {
             "checkStampsUpdated" -> {
                 val stamps = ((event["payload"] as? JsonObject)?.get("providers") as? JsonArray)?.mapNotNull { it as? JsonObject }
                 if (stamps.isNullOrEmpty() || config == null) return null
-                val stamped = applyServerProviderCheckStamps(providers, stamps)
-                if (stamped === providers) return null
+                val next = applyServerProviderCheckStamps(providers, stamps)
+                if (next === providers) return null
+                // Only the providers whose check times moved: the client swaps them in without rebuilding the list.
+                val stamped = next.filterIndexed { index, provider -> provider !== providers[index] }
                 buildJsonObject {
                     put("version", event["version"] ?: JsonPrimitive(1))
-                    put("type", "providerStatuses")
+                    put("type", PROVIDER_CHECK_STAMPS_EVENT)
                     put("payload", buildJsonObject { put("providers", JsonArray(stamped)) })
                 }
             }
@@ -94,7 +96,7 @@ internal class ConfigStreamNormalizer {
             "hostPressureUpdated" -> (event["payload"] as? JsonObject)?.let { pressure ->
                 config = config?.let { JsonObject(it + ("hostPressure" to pressure)) }
             }
-            "providerStatuses", "providerStatusDeltas" -> streamProviders(event, providers)?.let { next ->
+            "providerStatuses", "providerStatusDeltas", PROVIDER_CHECK_STAMPS_EVENT -> streamProviders(event, providers)?.let { next ->
                 providers = next
                 config = config?.let { JsonObject(it + ("providers" to JsonArray(next))) }
             }

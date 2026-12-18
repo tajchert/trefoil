@@ -42,6 +42,15 @@ class PullRequestRefreshSignalTest {
         assertFalse(decode("""{"revision":1,"scope":{"reference":{"host":"github.com","repository":"acme/widgets","number":8}}}""")!!.matches(key))
     }
 
+    @Test fun sshAliasHostsMatchTheirWebHostLikeUpstreamCanonicalRepositoryKey() {
+        val gitlab = PullRequestKey("project-1", "altssh.gitlab.com", "group/app", 3)
+        assertTrue(decode("""{"revision":1,"scope":{"reference":{"host":"gitlab.com","repository":"group/app","number":3}}}""")!!.matches(gitlab))
+        val bitbucket = PullRequestKey("project-1", "bitbucket.org", "team/repo", 5)
+        assertTrue(decode("""{"revision":1,"scope":{"projectId":"project-2","repositories":[{"host":"ssh.bitbucket.org","repository":"team/repo"}]}}""")!!.matches(bitbucket))
+        assertTrue(decode("""{"revision":1,"scope":{"reference":{"host":"altssh.bitbucket.org","repository":"team/repo","number":5}}}""")!!.matches(bitbucket))
+        assertFalse(decode("""{"revision":1,"scope":{"reference":{"host":"github.com","repository":"team/repo","number":5}}}""")!!.matches(bitbucket))
+    }
+
     @Test fun gapsAndNewStreamsMeanMissedSignals() {
         val first = PullRequestRefreshSignal(1, "s1")
         assertFalse(first.missedSince(null))

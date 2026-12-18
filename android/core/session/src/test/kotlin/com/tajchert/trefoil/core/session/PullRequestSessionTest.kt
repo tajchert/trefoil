@@ -204,6 +204,29 @@ class PullRequestSessionTest {
         assertEquals(2, transport.count("pullRequests.detail"))
     }
 
+    @Test fun resubscribeReplayOfTheLastSignalRefetchesNothing() = runTest {
+        val transport = FakeTransport().apply { answerDetail() }
+        val reads = reads(transport)
+        val flow = reads.panel(key, snapshot)
+        val collector = backgroundScope.launch { flow.collect {} }
+        runCurrent(); advanceUntilIdle()
+        transport.ticks.emit(PullRequestRefreshSignal(4, "s1")); advanceUntilIdle()
+        collector.cancel(); runCurrent()
+        assertFalse(reads.streamOpen)
+
+        backgroundScope.launch { flow.collect {} }
+        runCurrent(); advanceUntilIdle()
+        assertTrue(reads.streamOpen)
+        transport.calls.clear()
+        // The new stream replays the server's current signal: the same one as before the restart.
+        transport.ticks.emit(PullRequestRefreshSignal(4, "s1")); advanceUntilIdle()
+        assertEquals(0, transport.count("pullRequests.detail"))
+        // The next one continues the sequence, so its scope still applies.
+        val elsewhere = PullRequestRefreshScope(projectIds = listOf("project-2"), repositories = listOf(PullRequestRefreshRepository("gitlab.com", "other/repo")))
+        transport.ticks.emit(PullRequestRefreshSignal(5, "s1", elsewhere)); advanceUntilIdle()
+        assertEquals(0, transport.count("pullRequests.detail"))
+    }
+
     @Test fun atMostOneReadInFlightPerKey() = runTest {
         val transport = FakeTransport()
         val gate = CompletableDeferred<Unit>()

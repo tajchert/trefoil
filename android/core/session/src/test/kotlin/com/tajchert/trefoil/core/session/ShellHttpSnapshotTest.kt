@@ -27,6 +27,18 @@ class ShellHttpSnapshotTest {
         assertEquals(JsonPrimitive(42), afterHttp["afterSequence"])
     }
 
+    @Test fun cappedBodyReadRefusesALargerBody() {
+        fun body(text: String, declared: Boolean) = okio.Buffer().writeUtf8(text).let { buffer ->
+            okhttp3.ResponseBody.Companion.run { buffer.asResponseBody(null, if (declared) text.length.toLong() else -1L) }
+        }
+        assertEquals("{}", readCappedBody(body("{}", declared = true), 2))
+        assertEquals("{}", readCappedBody(body("{}", declared = false), 2))
+        assertThrows(java.io.IOException::class.java) { readCappedBody(body("{ }", declared = true), 2) }
+        assertThrows(java.io.IOException::class.java) { readCappedBody(body("{ }", declared = false), 2) }
+        assertEquals(16L * 1024 * 1024, SHELL_HTTP_SNAPSHOT_MAX_BYTES)
+        assertTrue(SHELL_HTTP_SNAPSHOT_TIMEOUT_MS < 30_000L)
+    }
+
     @Test fun snapshotUrlKeepsTheCompactQueryAndDropsTheBaseQuery() {
         val url = shellHttpSnapshotUrl("https://t3.example/some/path?token=x", allowInsecureHttp = false, slim = false)
         assertEquals("https://t3.example/api/orchestration/shell?compactShell=1&compactIds=1", url.toString())

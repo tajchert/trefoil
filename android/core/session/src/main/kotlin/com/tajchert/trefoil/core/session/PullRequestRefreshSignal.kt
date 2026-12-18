@@ -57,9 +57,9 @@ data class PullRequestRefreshSignal(
             val projectMatches = scope.projectIds?.contains(key.projectId) ?: (scope.projectId == key.projectId)
             if (projectMatches) return true
             // Trefoil never knows the serving project, so cross-project reads match any same-host refresh.
-            val host = key.host?.lowercase() ?: return false
+            val host = key.host?.let(::canonicalHost) ?: return false
             val repositories = scope.repositories
-            return repositories.isNullOrEmpty() || repositories.any { it.host.lowercase() == host }
+            return repositories.isNullOrEmpty() || repositories.any { canonicalHost(it.host) == host }
         }
         return true
     }
@@ -79,7 +79,18 @@ data class PullRequestRefreshSignal(
     companion object {
         private fun sameRepository(leftHost: String?, leftRepository: String, rightHost: String?, rightRepository: String): Boolean {
             if (!leftRepository.equals(rightRepository, ignoreCase = true)) return false
-            return leftHost == null || rightHost == null || leftHost.equals(rightHost, ignoreCase = true)
+            return leftHost == null || rightHost == null || canonicalHost(leftHost) == canonicalHost(rightHost)
+        }
+
+        /**
+         * Upstream `canonicalRepositoryKey` of the GitLab and Bitbucket source controls: an SSH alias host names the same
+         * repositories as the web host (`altssh.gitlab.com` → `gitlab.com`; `ssh.` / `altssh.bitbucket.org` →
+         * `bitbucket.org`), so a refresh scoped to one matches a PR known by the other.
+         */
+        internal fun canonicalHost(host: String): String = when (val lower = host.lowercase()) {
+            "altssh.gitlab.com" -> "gitlab.com"
+            "ssh.bitbucket.org", "altssh.bitbucket.org" -> "bitbucket.org"
+            else -> lower
         }
 
         /** Decodes `Union(NonNegativeInt, PullRequestRefreshEvent)`; null for anything else (ignored, never logged). */
