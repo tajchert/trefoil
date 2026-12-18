@@ -1,0 +1,64 @@
+{
+ "snapshotSequence": 42,
+ "projection": {
+  "thread": {
+   "id": 0,
+   "projectId": 1,
+   "title": "Fixture thread"
+  },
+  "messages": [],
+  "runs": [],
+  "attempts": [],
+  "runtimeRequests": [],
+  "subagents": [],
+  "turnItems": [],
+  "visibleTurnItems": [
+   {
+    "position": 0,
+    "visibility": "local",
+    "sourceThreadId": 0,
+    "sourceItemId": 2,
+    "item": {
+     "id": 2,
+     "type": "assistant_message",
+     "threadId": 0,
+     "runId": null,
+     "nodeId": null,
+     "messageId": 3,
+     "text": "Fixture answer three",
+     "ordinal": 4,
+     "status": "completed"
+    }
+   },
+   {
+    "position": 1,
+    "visibility": "local",
+    "sourceThreadId": 0,
+    "sourceItemId": 4,
+    "item": {
+     "id": 4,
+     "type": "assistant_message",
+     "threadId": 0,
+     "runId": null,
+     "nodeId": null,
+     "messageId": 5,
+     "text": "Fixture answer four",
+     "ordinal": 5,
+     "status": "completed"
+    }
+   }
+  ]
+ },
+ "historyCursor": "fixture-cursor-before-3",
+ "hasMoreHistory": true,
+ "latestLocalTurnOrdinal": 4,
+ "turnItemsOmitLocalVisible": true,
+ "ids": [
+  "thread-fixture",
+  "project-fixture",
+  "item-3",
+  "message-3",
+  "item-4",
+  "message-4"
+ ]
+}

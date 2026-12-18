@@ -91,3 +91,24 @@ Open the `.perfetto-trace` files for slices (`Recomposer`, `Choreographer#doFram
 
 Limits: on droidsim these do not run (no instrumentation WebView, `InputManager.getInstance` missing); use an emulator or the
 Pixel 4 (wrap the run in `lockf -t 900 ~/.android/pixel4.lock`).
+
+### Thread payload opt-ins (`ThreadPayloadTimingTest`, `:core:session`)
+
+The selected thread's snapshot and history reads opt into T3's compact ids, compact turn items and deduped bodies
+([protocol/THREAD_PAYLOAD.md](../../protocol/THREAD_PAYLOAD.md)). The test builds a 400-turn bounded window (every item
+visible, with message, checkpoint and subagent records), encodes it the way the server does, and times parsing the full body
+against parsing plus `ThreadWire.decodeSnapshot` of the compact one.
+
+```sh
+./gradlew :core:session:test --tests '*ThreadPayloadTimingTest' -Ptrefoil.perf=true
+```
+
+| Case (Mac, JDK 21) | Full (before) | Compact (after) |
+| --- | --- | --- |
+| Response bytes, 400 turns | 3,160,525 B | 1,518,920 B (48%) |
+| Parse (+ decode), 400 turns | 6.9 ms median, 14.1 ms p90 | 6.9 ms median, 13.0 ms p90 |
+| Unchanged window refetch (`If-None-Match` hit) | the whole body again | 304, empty body, cached window reused |
+
+Decoding costs about what the smaller parse saves, so the gain is in bytes over the network (and in the WebSocket frame for
+the subscription snapshot). Real windows hold fewer duplicated bodies than this fixture, so expect a smaller ratio. The 304
+path is checked by `unchangedBoundedWindowIsReusedOnNotModified` (`ThreadHistorySessionTest`).

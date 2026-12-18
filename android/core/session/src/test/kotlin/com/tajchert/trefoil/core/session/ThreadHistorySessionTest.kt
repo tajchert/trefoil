@@ -26,6 +26,11 @@ class ThreadHistorySessionTest {
         @Volatile var subscribePayload: JsonObject? = null
         @Volatile var threadSocket: Pair<WebSocket, String>? = null
         @Volatile var boundedRoute = true
+        /** Serves `bounded-snapshot-compact.json` (the payload opt-ins' wire form) on `/bounded` and the stream. */
+        @Volatile var compact = false
+        /** When set, `/bounded` answers with this `ETag`, and a 304 when `If-None-Match` carries it. */
+        @Volatile var etag: String? = null
+        val boundedLog = CopyOnWriteArrayList<RecordedRequest>()
         /** The projection RPC answers with more than the client's frame limit. */
         @Volatile var bigRpc = false
         @Volatile var history: (String) -> MockResponse = { json(IssueWireTest.fixture("history-page.json").toString()) }
@@ -41,9 +46,15 @@ class ThreadHistorySessionTest {
                         path == "/.well-known/t3/environment" -> json("""{"environmentId":"env","orchestrationProtocolVersion":2}""")
                         path == "/api/auth/session" -> json("""{"authenticated":true,"permissions":["orchestration:read","orchestration:operate"]}""")
                         path == "/api/auth/websocket-ticket/rpc" -> json("""{"ticket":"rpc"}""")
-                        path == "/api/orchestration/threads/$THREAD/bounded" -> {
+                        path.startsWith("/api/orchestration/threads/$THREAD/bounded") -> {
                             boundedRequests.incrementAndGet()
-                            if (boundedRoute) json(bounded(snapshotCursor).toString()) else MockResponse().setResponseCode(404)
+                            boundedLog += request
+                            val tag = etag
+                            when {
+                                !boundedRoute -> MockResponse().setResponseCode(404)
+                                tag != null && request.getHeader("If-None-Match") == tag -> MockResponse().setResponseCode(304).setHeader("ETag", tag)
+                                else -> json(window().toString()).apply { tag?.let { setHeader("ETag", it) } }
+                            }
                         }
                         path.startsWith("/api/orchestration/threads/$THREAD/history") -> {
                             historyRequests += request
@@ -72,7 +83,7 @@ class ThreadHistorySessionTest {
                     "orchestration.subscribeThread" -> {
                         subscribePayload = frame.obj("payload")
                         threadSocket = webSocket to id
-                        chunk(webSocket, id, "${snapshot(bounded(snapshotCursor))},{\"kind\":\"synchronized\"}")
+                        chunk(webSocket, id, "${snapshot(window())},{\"kind\":\"synchronized\"}")
                     }
                     "orchestration.getThreadProjection" -> {
                         projectionRpcs.incrementAndGet()
@@ -97,6 +108,7 @@ class ThreadHistorySessionTest {
         fun pushEvent() { val (ws, id) = threadSocket!!; chunk(ws, id, """{"kind":"event","sequence":${eventSequence.incrementAndGet()},"event":{"type":"thread.updated"}}""") }
 
         override fun close() { gate?.countDown(); client.close(); scope.cancel(); server.shutdown() }
+        fun window(): JsonObject = if (compact) JsonObject(IssueWireTest.fixture("bounded-snapshot-compact.json") + ("historyCursor" to JsonPrimitive(snapshotCursor))) else bounded(snapshotCursor)
 
         companion object {
             const val THREAD = "thread-fixture"
@@ -115,6 +127,7 @@ class ThreadHistorySessionTest {
             fun snapshot(body: JsonObject) = buildJsonObject {
                 put("kind", "snapshot"); put("projection", body.obj("projection"))
                 put("historyCursor", body["historyCursor"]!!); put("hasMoreHistory", body["hasMoreHistory"]!!)
+                body["ids"]?.let { put("ids", it) }; body["turnItemsOmitLocalVisible"]?.let { put("turnItemsOmitLocalVisible", it) }
             }.toString()
             fun row(index: Int, type: String = "assistant_message", intent: String? = null) = buildJsonObject {
                 put("position", index); put("visibility", "local"); put("sourceThreadId", THREAD); put("sourceItemId", "item-$index")
@@ -250,7 +263,7 @@ class ThreadHistorySessionTest {
             val request = f.historyRequests.single()
             assertEquals("2", request.getHeader("x-t3-orchestration-protocol"))
             assertEquals("Bearer bearer-secret", request.getHeader("Authorization"))
-            assertEquals(setOf("cursor"), request.requestUrl!!.queryParameterNames)
+            assertEquals(setOf("cursor", "dedupeBodies", "compactIds"), request.requestUrl!!.queryParameterNames)
             assertEquals("c/1 +=&x?", request.requestUrl!!.queryParameter("cursor"))
             assertFalse(request.path!!.contains("c/1 +"))
             val state = f.client.state.value
@@ -279,13 +292,99 @@ class ThreadHistorySessionTest {
         }
     }
 
-    @Test fun stopsAtFivePagesWithoutATurnStart() = runBlocking<Unit> {
+    @Test fun stopsAtThePageBudgetWithoutATurnStart() = runBlocking<Unit> {
         Fixture().use { f ->
             val served = AtomicInteger()
             f.history = { val n = served.incrementAndGet(); Fixture.page(listOf(Fixture.row(100 - n)), "c-${n + 1}", true) }
             f.open()
             assertTrue(f.client.loadEarlierHistory().isSuccess)
             assertEquals(MAX_HISTORY_PAGES, f.historyRequests.size)
+            assertTrue(f.client.state.value.threadHistory.hasMore)
+        }
+    }
+
+    @Test fun subscribeAndReadsSendThePayloadOptIns() = runBlocking<Unit> {
+        Fixture().use { f ->
+            f.open()
+            for (flag in listOf("acceptCompactIds", "acceptCompactTurnItems", "acceptDedupedBodies", "acceptPrunedOffWindowMessages")) {
+                assertEquals(flag, JsonPrimitive(true), f.subscribePayload!![flag])
+            }
+            // Not requested: they need detail reads and timeline rows this client does not have.
+            for (flag in listOf("acceptCompactItemBodies", "acceptDeferredWork", "acceptDeferredTurns", "acceptHistoryGap")) assertNull(f.subscribePayload!![flag])
+            assertTrue(f.client.loadEarlierHistory().isSuccess)
+            val history = f.historyRequests.single().requestUrl!!
+            assertEquals("1", history.queryParameter("dedupeBodies"))
+            assertEquals("1", history.queryParameter("compactIds"))
+            assertNull(history.queryParameter("compactItemBodies"))
+            f.pushEvent()
+            withTimeout(5000) { while (f.boundedRequests.get() == 0) delay(20) }
+            val bounded = f.boundedLog.single().requestUrl!!
+            for (flag in listOf("compactTurnItems", "dedupeBodies", "compactIds", "pruneOffWindowMessages")) assertEquals(flag, "1", bounded.queryParameter(flag))
+            for (flag in listOf("compactItemBodies", "deferWork", "deferTurns", "historyGap")) assertNull(bounded.queryParameter(flag))
+        }
+    }
+
+    @Test fun compactSnapshotsShowTheSameRowsAsFullOnes() = runBlocking<Unit> {
+        Fixture().apply { compact = true }.use { f ->
+            f.open()
+            assertEquals(listOf("message-3", "message-4"), ids(f.client.state.value))
+            val texts = f.client.state.value.messages.map { it.text }
+            f.pushEvent()
+            withTimeout(5000) { while (f.boundedRequests.get() == 0) delay(20) }
+            withTimeout(5000) { f.client.state.first { it.canWrite } }
+            assertEquals(listOf("message-3", "message-4"), ids(f.client.state.value))
+            assertEquals(texts, f.client.state.value.messages.map { it.text })
+            Fixture().use { full ->
+                full.open()
+                assertEquals(full.client.state.value.messages, f.client.state.value.messages)
+            }
+        }
+    }
+
+    @Test fun unchangedBoundedWindowIsReusedOnNotModified() = runBlocking<Unit> {
+        Fixture().apply { etag = "W/\"tbs-0123456789abcdef0123456789abcdef\"" }.use { f ->
+            f.open()
+            f.pushEvent()
+            withTimeout(5000) { while (f.boundedRequests.get() == 0) delay(20) }
+            withTimeout(5000) { f.client.state.first { it.canWrite } }
+            assertNull(f.boundedLog[0].getHeader("If-None-Match"))
+            f.pushEvent()
+            withTimeout(5000) { while (f.boundedRequests.get() < 2) delay(20) }
+            withTimeout(5000) { f.client.state.first { it.canWrite } }
+            assertEquals(f.etag, f.boundedLog[1].getHeader("If-None-Match"))
+            assertEquals(listOf("message-3", "message-4"), ids(f.client.state.value))
+            assertTrue(f.client.state.value.threadHistory.hasMore)
+        }
+    }
+
+    @Test fun serverWithoutEtagsIsReadWholeEveryTime() = runBlocking<Unit> {
+        Fixture().use { f ->
+            f.open()
+            repeat(2) { round ->
+                f.pushEvent()
+                withTimeout(5000) { while (f.boundedRequests.get() <= round) delay(20) }
+                withTimeout(5000) { f.client.state.first { it.canWrite } }
+            }
+            assertTrue(f.boundedLog.all { it.getHeader("If-None-Match") == null })
+        }
+    }
+
+    @Test fun earlierUserMessageKeepsPagingPastATurnStart() = runBlocking<Unit> {
+        Fixture().use { f ->
+            f.history = { cursor ->
+                when (cursor) {
+                    // A steer starts no turn, and the server says a user prompt comes earlier.
+                    "c-1" -> Fixture.json(buildJsonObject {
+                        put("snapshotSequence", 42); put("items", JsonArray(listOf(Fixture.row(2, "user_message", "steer")))); put("nextCursor", "c-2")
+                        put("hasMoreHistory", true); put("hasEarlierUserMessage", true)
+                    }.toString())
+                    else -> Fixture.page(listOf(Fixture.row(1, "user_message")), "c-3", true)
+                }
+            }
+            f.open()
+            assertTrue(f.client.loadEarlierHistory().isSuccess)
+            // The second page holds a user prompt and no `hasEarlierUserMessage`: paging stops there.
+            assertEquals(listOf("c-1", "c-2"), f.historyRequests.map { it.requestUrl!!.queryParameter("cursor") })
             assertTrue(f.client.state.value.threadHistory.hasMore)
         }
     }

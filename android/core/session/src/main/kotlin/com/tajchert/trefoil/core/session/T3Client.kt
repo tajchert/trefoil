@@ -356,6 +356,8 @@ class T3Client(
     private var threadGroupsEnabled = false
     // Recently viewed threads with their derived rows, so a revisit paints at once (memory only, bounded; see the class).
     private val threadProjections = ThreadProjectionCache()
+    /** `/bounded` windows by ETag (see [boundedRead]). */
+    private val boundedEtags = BoundedEtagCache<BoundedWindow>()
     /** The read-only side-thread stream beside the selected thread; see [InspectorStream]. Guarded by [lifecycleLock]. */
     private val inspector = InspectorStream(scope, lifecycleLock, object : InspectorStream.Host {
         override val epoch: Long get() = generation
@@ -430,10 +432,10 @@ class T3Client(
      * even while the call is stuck where cancelling it does not reach (a DNS lookup); route preflights use it so a
      * losing route never holds up the winner.
      */
-    private suspend fun fetch(request: Request, timeoutMillis: Long? = null, enqueued: Boolean = false): JsonObject {
+    private suspend fun fetch(request: Request, timeoutMillis: Long? = null, enqueued: Boolean = false, onSuccess: ((Response) -> Unit)? = null): JsonObject {
         val call = http.newCall(request)
         timeoutMillis?.let { call.timeout().timeout(it, java.util.concurrent.TimeUnit.MILLISECONDS) }
-        if (!enqueued) return execute(call)
+        if (!enqueued) return execute(call, onSuccess)
         val response = suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
@@ -446,24 +448,26 @@ class T3Client(
         return try {
             withContext(Dispatchers.IO) {
                 val cancellation = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { call.cancel() } }
-                try { response.use(::parseFetched) } finally { cancellation.cancel() }
+                try { response.use { parseFetched(it, onSuccess) } } finally { cancellation.cancel() }
             }
         } finally { response.close() }
     }
-    private fun parseFetched(response: Response): JsonObject {
+    /** [onSuccess] sees a 2xx response's headers before its body is read (the `/bounded` ETag). */
+    private fun parseFetched(response: Response, onSuccess: ((Response) -> Unit)? = null): JsonObject {
         if (!response.isSuccessful) {
             val body = if (response.code in ERROR_BODY_STATUSES || response.code == 401) errorBody(response) else null
             // A 401 may say why the credential failed (`credentialFailureReason`); only that word is kept, never the body.
             throw HttpFailure(response.code, authorizer.shouldRetry(response), body.takeIf { response.code in ERROR_BODY_STATUSES },
                 credentialFailureReason(body.takeIf { response.code == 401 }))
         }
+        onSuccess?.invoke(response)
         return EffectRpc.json.parseToJsonElement(response.body?.string() ?: error("Empty server response")).jsonObject
     }
-    private suspend fun execute(call: Call): JsonObject = withContext(Dispatchers.IO) {
+    private suspend fun execute(call: Call, onSuccess: ((Response) -> Unit)? = null): JsonObject = withContext(Dispatchers.IO) {
         // A cancelled caller (superseded connect, abandoned preflight) cancels the blocking call instead of waiting it out.
         val cancellation = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { call.cancel() } }
         try {
-            call.execute().use(::parseFetched)
+            call.execute().use { parseFetched(it, onSuccess) }
         } finally { cancellation.cancel() }
     }
     /**
@@ -472,19 +476,19 @@ class T3Client(
      * other DPoP 401 renews once and retries; anything else propagates (401/403: pair again). [headers] are added to
      * every attempt (e.g. [ORCHESTRATION_PROTOCOL_HEADER]).
      */
-    private suspend fun authorizedFetch(environment: SavedEnvironment, method: String, url: HttpUrl, timeoutMillis: Long? = null, body: JsonObject? = null, headers: Map<String, String> = emptyMap()): JsonObject {
+    private suspend fun authorizedFetch(environment: SavedEnvironment, method: String, url: HttpUrl, timeoutMillis: Long? = null, body: JsonObject? = null, headers: Map<String, String> = emptyMap(), onSuccess: ((Response) -> Unit)? = null): JsonObject {
         val base = url.newBuilder().encodedPath("/").query(null).fragment(null).build()
         var current = usableToken(environment, base)
         // Off the caller's thread: a DPoP proof is a keystore signature.
         suspend fun request() = withContext(Dispatchers.IO) {
             authorizer.authorize(Request.Builder().url(url).apply { headers.forEach { (name, value) -> header(name, value) } }, current, method, url).apply { if (method == "POST") post(body?.toString()?.toRequestBody(JSON_MEDIA_TYPE) ?: ByteArray(0).toRequestBody()) }.build()
         }
-        return try { fetch(request(), timeoutMillis) } catch (error: HttpFailure) {
+        return try { fetch(request(), timeoutMillis, onSuccess = onSuccess) } catch (error: HttpFailure) {
             when {
-                error.dpopRetry -> fetch(request(), timeoutMillis)
+                error.dpopRetry -> fetch(request(), timeoutMillis, onSuccess = onSuccess)
                 error.status == 401 && current.tokenType == AccessTokenType.DPoP -> {
                     current = tokens.fresh(current, base, rejectedToken = current.accessToken).also(::adoptToken)
-                    fetch(request(), timeoutMillis)
+                    fetch(request(), timeoutMillis, onSuccess = onSuccess)
                 }
                 else -> throw error
             }
@@ -1913,10 +1917,15 @@ class T3Client(
         // The bounded snapshot opt-in sends the latest window with its history cursor instead of the whole transcript.
         // `acceptTextDeltas` (T3 #48441) streams text growth as `text-delta` items; servers that do not know it ignore it.
         // A thread whose deltas keep failing to apply gets full events instead ([fullEventThreads]).
+        // The payload opt-ins (protocol/THREAD_PAYLOAD.md) shrink the snapshot and dedupe bodies the client already holds;
+        // [ThreadWire] undoes them, and servers that do not know a flag ignore it and send the full shape.
         val textDeltas = threadId !in fullEventThreads
         threadSubscription = subscribe("orchestration.subscribeThread", buildJsonObject {
             put("threadId", threadId); put("requestCompletionMarker", true); put("acceptBoundedSnapshot", true); put("acceptTextDeltas", textDeltas)
-        }) { item ->
+            THREAD_PAYLOAD_OPT_INS.forEach { put(it, true) }
+        }) { raw ->
+            // A malformed id table fails the stream item like any undecodable frame: the refetch repairs the thread.
+            val item = if (raw.string("kind") == "snapshot") runCatching { ThreadWire.decodeSnapshot(raw) }.getOrElse { JsonObject(mapOf("kind" to JsonPrimitive("undecodable"))) } else raw
             if (generation == epoch && selection == threadGeneration && state.value.selectedThreadId == threadId) {
                 when (item.string("kind")) {
                     "snapshot" -> { live.snapshot(item); applyWindow(item.obj("projection"), item.cursor("historyCursor"), item.flagTrue("hasMoreHistory")); appliedRevision = revision }
@@ -1991,12 +2000,15 @@ class T3Client(
         }
         if (route != null) {
             val (environment, base) = route
-            val url = base.resolve("/api/orchestration/threads/")!!.newBuilder().addPathSegment(threadId).addPathSegment("bounded").build()
+            val url = base.resolve("/api/orchestration/threads/")!!.newBuilder().addPathSegment(threadId).addPathSegment("bounded")
+                .apply { BOUNDED_PAYLOAD_QUERY.forEach { addQueryParameter(it, "1") } }.build()
+            val key = environment.id to threadId
             try {
-                val body = authorizedFetch(environment, "GET", url, requestTimeoutMillis, headers = ORCHESTRATION_HEADERS)
-                val projection = body["projection"] as? JsonObject ?: error("Thread refresh returned no projection")
-                synchronized(lifecycleLock) { routeAnswered(epoch) }
-                return BoundedWindow(projection, body.cursor("historyCursor"), body.flagTrue("hasMoreHistory"), body.longField("snapshotSequence"), body.longField("latestLocalTurnOrdinal"))
+                return boundedRead(environment, url, key, boundedEtags.get(key)).also { synchronized(lifecycleLock) { routeAnswered(epoch) } }
+            } catch (_: BoundedEtagCache.Stale) {
+                // A 304 for a window this client no longer holds: read it whole.
+                boundedEtags.remove(key)
+                return boundedRead(environment, url, key, null).also { synchronized(lifecycleLock) { routeAnswered(epoch) } }
             } catch (error: HttpFailure) {
                 if (error.status != 404 || error.body?.get("_tag") != null) throw error
                 synchronized(lifecycleLock) { routeMissing(epoch) }
@@ -2009,6 +2021,27 @@ class T3Client(
             synchronized(lifecycleLock) { if (epoch == generation) { historyRouteMisses = 0; if (historyUnsupportedEpoch == epoch) { historyUnsupportedEpoch = -1L; publishHistory() } } }
             throw error
         }
+    }
+    /**
+     * One `/bounded` read with the payload opt-ins. With [cached], it sends `If-None-Match`; a 304 reuses the cached
+     * window (the ETag hashes the whole response, so an equal tag means an equal window). Throws
+     * [BoundedEtagCache.Stale] for a 304 the cache cannot answer.
+     */
+    private suspend fun boundedRead(environment: SavedEnvironment, url: HttpUrl, key: Pair<String, String>, cached: BoundedEtagCache.Entry<BoundedWindow>?): BoundedWindow {
+        var etag: String? = null
+        val headers = if (cached == null) ORCHESTRATION_HEADERS else ORCHESTRATION_HEADERS + ("If-None-Match" to cached.etag)
+        val body = try {
+            authorizedFetch(environment, "GET", url, requestTimeoutMillis, headers = headers) { etag = it.header("ETag") }
+        } catch (error: HttpFailure) {
+            if (error.status != 304) throw error
+            boundedEtags.notModified()
+            return cached?.value ?: throw BoundedEtagCache.Stale()
+        }
+        val decoded = ThreadWire.decodeSnapshot(body)
+        val projection = decoded["projection"] as? JsonObject ?: error("Thread refresh returned no projection")
+        val window = BoundedWindow(projection, decoded.cursor("historyCursor"), decoded.flagTrue("hasMoreHistory"), decoded.longField("snapshotSequence"), decoded.longField("latestLocalTurnOrdinal"))
+        etag?.let { boundedEtags.put(key, it, window) } ?: boundedEtags.remove(key)
+        return window
     }
     /** A thread route answered: earlier untyped 404s were transient. Caller holds [lifecycleLock]. */
     private fun routeAnswered(epoch: Long) {
@@ -2087,7 +2120,8 @@ class T3Client(
         read.epoch == generation && read.selection == threadGeneration && state.value.selectedThreadId == read.threadId && heldHistory.cursor == cursor
     /**
      * Pages older history of the selected thread from the server (`GET …/history?cursor=`) and merges it in (T3
-     * `loadEarlier`): page after page, at most [MAX_HISTORY_PAGES], until the rows hold a turn start. A read, so it runs
+     * `loadEarlier`): page after page within the [HistoryContinuation] budget, until the server reports no earlier user
+     * prompt (`hasEarlierUserMessage`) or, from older servers, the rows hold a turn start. A read, so it runs
      * while connected even when the thread is stale; disconnected it fails at once, and it is never queued or replayed.
      * A page is applied only while the held cursor is still the one it was read for; otherwise it is dropped.
      */
@@ -2111,15 +2145,14 @@ class T3Client(
             requestCursor = cursor
         }
         try {
-            var pages = 0
+            var budget = HistoryContinuation.Budget()
             while (true) {
-                pages++
                 val page = try { historyPage(read, requestCursor) } catch (error: CancellationException) { throw error }
                 catch (error: Exception) { return historyFailed(read, requestCursor, error) }
                 synchronized(lifecycleLock) { routeAnswered(read.epoch) }
-                val keepPaging = page.hasMore && !ThreadHistoryMerge.startsTurn(page.items)
-                if (keepPaging && (page.nextCursor == null || page.nextCursor == requestCursor)) return historyFinished(read, requestCursor, HISTORY_NOT_ADVANCED)
-                val more = keepPaging && pages < MAX_HISTORY_PAGES
+                val nextBudget = HistoryContinuation.next(page, budget)
+                if (nextBudget != null && (page.nextCursor == null || page.nextCursor == requestCursor)) return historyFinished(read, requestCursor, HISTORY_NOT_ADVANCED)
+                val more = nextBudget != null
                 synchronized(lifecycleLock) {
                     if (!historyCurrent(read, requestCursor)) {
                         return if (read.epoch != generation) Result.failure(IllegalStateException(HISTORY_RECONNECT)) else Result.success(Unit)
@@ -2132,6 +2165,7 @@ class T3Client(
                     publishHistory()
                 }
                 if (!more) return Result.success(Unit)
+                budget = nextBudget!!
                 requestCursor = page.nextCursor ?: return Result.success(Unit)
             }
         } finally {
@@ -2142,8 +2176,8 @@ class T3Client(
     /** One history page. The cursor goes only into the query; it is never logged. */
     private suspend fun historyPage(read: HistoryRead, cursor: String): HistoryPage {
         val url = read.base.resolve("/api/orchestration/threads/")!!.newBuilder().addPathSegment(read.threadId).addPathSegment("history")
-            .addQueryParameter("cursor", cursor).build()
-        return HistoryPage.parse(authorizedFetch(read.environment, "GET", url, HISTORY_PAGE_TIMEOUT_MS, headers = ORCHESTRATION_HEADERS))
+            .addQueryParameter("cursor", cursor).apply { HISTORY_PAYLOAD_QUERY.forEach { addQueryParameter(it, "1") } }.build()
+        return HistoryPage.parse(ThreadWire.decodeHistoryPage(authorizedFetch(read.environment, "GET", url, HISTORY_PAGE_TIMEOUT_MS, headers = ORCHESTRATION_HEADERS)))
     }
     /** Maps a failed page read to a user-facing [ClientState.threadHistory] error; server detail is never shown. */
     private fun historyFailed(read: HistoryRead, cursor: String, error: Exception): Result<Unit> {
@@ -4247,7 +4281,10 @@ private val ORCHESTRATION_HEADERS = mapOf(ORCHESTRATION_PROTOCOL_HEADER to "2")
 /** One older-history page read, like T3's own (6 s) with room for a slow tunnel. */
 internal const val HISTORY_PAGE_TIMEOUT_MS = 15_000L
 /** Pages one [T3Client.loadEarlierHistory] reads at most while looking for a turn start. */
-internal const val MAX_HISTORY_PAGES = 5
+/** T3 `MAX_AUTO_CONTINUE_HISTORY_PAGES`/`_ITEMS`/`_BYTES`: one Load earlier pages at most this far. */
+internal const val MAX_HISTORY_PAGES = 16
+internal const val MAX_HISTORY_ITEMS = 4_000
+internal const val MAX_HISTORY_BYTES = 8L * 1_048_576
 internal const val HISTORY_RECONNECT = "Reconnect to load earlier messages"
 internal const val HISTORY_FAILED = "Couldn't load earlier messages"
 internal const val HISTORY_NOT_ADVANCED = "History did not advance."

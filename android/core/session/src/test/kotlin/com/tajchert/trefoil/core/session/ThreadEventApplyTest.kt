@@ -137,6 +137,28 @@ class ThreadEventApplyTest {
         assertTrue(detached.objects("providerSessions").isEmpty())
     }
 
+    @Test fun dedupedTurnItemBodiesComeBackFromTheirRecords() {
+        val p = projection()
+        // The server blanked the text the client already holds in message m-b (`acceptDedupedBodies`).
+        val deduped = item("b", 2, "", streaming = true, status = "running", extra = ""","textOmitted":true""")
+        val next = ThreadEventApply.applyEvent(p, event("turn-item.updated", deduped))!!
+        assertEquals("Hel", itemText(next, "b"))
+        assertFalse(next.objects("turnItems").single { it.string("id") == "b" }.containsKey("textOmitted"))
+        // No record to restore from (pruned or never sent): refetch rather than show a blank reply.
+        val orphan = item("c", 3, "", extra = ""","textOmitted":true""")
+        assertNull(ThreadEventApply.applyEvent(p, event("turn-item.updated", orphan)))
+    }
+
+    @Test fun dedupedSubagentBodiesComeBackFromTheKnownRecord() {
+        val p = ThreadEventApply.applyEvent(projection(), event("subagent.updated", """{"id":"s1","prompt":"Task","result":null,"status":"running"}"""))!!
+        val next = ThreadEventApply.applyEvent(p, event("subagent.updated", """{"id":"s1","prompt":"","promptOmitted":true,"result":"Done","status":"completed"}"""))!!
+        val record = next.objects("subagents").single()
+        assertEquals("Task", record.string("prompt"))
+        assertEquals("Done", record.string("result"))
+        assertFalse(record.containsKey("promptOmitted"))
+        assertNull(ThreadEventApply.applyEvent(projection(), event("subagent.updated", """{"id":"s2","prompt":"","promptOmitted":true,"result":null}""")))
+    }
+
     @Test fun eventsItCannotApplyFallBack() {
         val p = projection()
         assertNull(ThreadEventApply.applyEvent(p, event("thread.deleted", """{"id":"t"}""")))

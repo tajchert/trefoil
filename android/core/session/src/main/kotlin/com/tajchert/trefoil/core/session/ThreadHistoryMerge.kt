@@ -22,6 +22,10 @@ import kotlinx.serialization.json.longOrNull
 internal data class HistoryPage(
     val items: List<JsonObject>, val nextCursor: String?, val hasMore: Boolean,
     val subagents: List<JsonObject>, val snapshotSequence: Long,
+    /** The server saw a user prompt before this page (T3 `hasEarlierUserMessage`); false from older servers. */
+    val hasEarlierUserMessage: Boolean = false,
+    /** A page not attached to the held timeline (T3 `detached`, history-gap reads only). */
+    val detached: Boolean = false,
 ) {
     /** Never prints the cursor. */
     override fun toString() = "HistoryPage(items=${items.size}, hasMore=$hasMore, subagents=${subagents.size})"
@@ -33,6 +37,8 @@ internal data class HistoryPage(
             hasMore = (body["hasMoreHistory"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true,
             subagents = body.objects("subagents"),
             snapshotSequence = (body["snapshotSequence"] as? JsonPrimitive)?.longOrNull ?: 0L,
+            hasEarlierUserMessage = (body["hasEarlierUserMessage"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true,
+            detached = (body["detached"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true,
         )
     }
 }
