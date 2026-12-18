@@ -424,7 +424,18 @@ data class ClientState(
     val threadGroupsSupported: Boolean = false,
     /** Server `settings.threadGroupsEnabled` (JSON `true` only); off until config loads and on disconnect. */
     val threadGroupsEnabled: Boolean = false,
-)
+    /** What the live connection offers for adding a project; null until the config loads and when not connected. */
+    val addProjectConfig: AddProjectConfig? = null,
+    /** `subscribeProjectClones` of the live connection, by project id. Cleared on disconnect and environment switch. */
+    val projectClones: Map<String, ProjectCloneProgress> = emptyMap(),
+    /** Session grants `filesystem:read` (folder browsing for add project). */
+    val canReadFiles: Boolean = false,
+) {
+    /** Projects can be added: connected, fresh, `orchestration:operate` (same as [canWriteThreads]). */
+    val canCreateProjects: Boolean get() = canWriteThreads
+    /** Repositories can be cloned into new projects: [canCreateProjects], `source-control:write` and `projectCloneTracking`. */
+    val canCloneProjects: Boolean get() = canCreateProjects && canWriteSourceControl && addProjectConfig?.cloneSupported == true
+}
 
 /** State of the selected thread's server history paging (`GET /api/orchestration/threads/{id}/history`). */
 enum class HistoryLoadState { Idle, Loading, Error }
@@ -693,6 +704,32 @@ interface TrefoilClient {
      * throws when the check cannot run, which callers must never treat as "missing" (a failing check never blocks sending).
      */
     suspend fun checkWorkspacePath(environmentId: String, path: String): Boolean { error("Checking the folder is unavailable") }
+    /* Add project (T3 `projects.mutate`, `projects.createNew`, `projectClone.*`, `filesystem.browse`, source control).
+     * Writes are sent once on the connected [environmentId] and never replayed: a definite refusal throws
+     * [ProjectCreationRefused]; a write that was not sent (offline, stale, wrong machine) throws [IllegalStateException];
+     * an unknown outcome throws [UncertainOutcomeException] and reconciles by project id ([awaitProject]). */
+    /** `server.discoverSourceControl` providers with readiness. Read-only; empty or a throw when the server lacks it. */
+    suspend fun discoverSourceControl(environmentId: String): List<SourceControlProvider> = emptyList()
+    /** `sourceControl.lookupRepository`. Read-only; a provider failure throws [ProjectCreationRefused] with its detail. */
+    suspend fun lookupRepository(environmentId: String, provider: String, repository: String): RepositoryInfo =
+        throw ProjectCreationRefused("Repository lookup is unavailable")
+    /** `filesystem.browse` directories for [partialPath] (`~` expands on the host). Read-only. */
+    suspend fun browseDirectories(environmentId: String, partialPath: String): BrowseResult = error("Browsing folders is unavailable")
+    /** `projects.mutate` `project.create` for an existing (or to-be-created) folder at [path]. */
+    suspend fun addLocalProject(environmentId: String, path: String): CreatedProject = throw ProjectCreationRefused("Adding projects is unavailable")
+    /** `projects.createNew`: a new Git repository named [name] under `newProjectsRoot`. */
+    suspend fun createNewProject(environmentId: String, name: String): CreatedProject = throw ProjectCreationRefused("Creating projects is unavailable")
+    /** `projectClone.start`: creates the project and clones [remoteUrl] into [destinationPath] in the background. */
+    suspend fun startProjectClone(environmentId: String, remoteUrl: String, destinationPath: String, title: String, repository: RepositoryInfo?): CreatedProject =
+        throw ProjectCreationRefused("Cloning repositories is unavailable")
+    /** `projectClone.cancel`; true when the server applied it. */
+    suspend fun cancelProjectClone(environmentId: String, projectId: String): Boolean = throw ProjectCreationRefused("Cloning repositories is unavailable")
+    /** `projectClone.retry`; true when the server applied it. */
+    suspend fun retryProjectClone(environmentId: String, projectId: String): Boolean = throw ProjectCreationRefused("Cloning repositories is unavailable")
+    /** `projects.mutate` `project.delete` (removes the project row, used after a failed clone). */
+    suspend fun removeProject(environmentId: String, projectId: String) { throw ProjectCreationRefused("Removing projects is unavailable") }
+    /** Waits until [projectId] is in the live shell of [environmentId]; false after [timeoutMillis]. Never sends anything. */
+    suspend fun awaitProject(environmentId: String, projectId: String, timeoutMillis: Long = 15_000): Boolean = false
     /**
      * Workspace files browser reads on the connected [environmentId] (`projects.listEntries`, `projects.searchEntries`,
      * `projects.readFile`), never shell or SSH. [cwd] is the thread's worktree or project root; [directoryPath] is
