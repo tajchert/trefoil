@@ -32,8 +32,13 @@ internal fun widgetRefreshEligible(environment: SavedEnvironment, keys: List<Ssh
         }
 }
 
-internal fun skipWidgetNetwork(snapshot: UsageWidgetSnapshot, liveEnvironmentId: String?, periodic: Boolean, now: Long): Boolean =
-    liveEnvironmentId == snapshot.environmentId || (periodic && now - snapshot.updatedAtMillis in 0 until WIDGET_FETCH_INTERVAL_MS)
+/** Whether the app's own open connection is the one this widget shows, so the worker reads through it instead of a second socket. */
+internal fun readsThroughLiveConnection(snapshot: UsageWidgetSnapshot, liveEnvironmentId: String?): Boolean =
+    liveEnvironmentId == snapshot.environmentId
+
+/** A periodic run right after a fresh read has nothing to do; a user's refresh never skips. */
+internal fun skipWidgetNetwork(snapshot: UsageWidgetSnapshot, periodic: Boolean, now: Long): Boolean =
+    periodic && now - snapshot.updatedAtMillis in 0 until WIDGET_FETCH_INTERVAL_MS
 
 class UsageWidgetWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
@@ -42,8 +47,14 @@ class UsageWidgetWorker(context: Context, parameters: WorkerParameters) : Corout
         try {
             val snapshot = store.read() ?: return Result.success()
             targetId = snapshot.environmentId
-            if (skipWidgetNetwork(snapshot, UsageWidgetLiveConnection.environmentId(), inputData.getBoolean("periodic", false),
-                    System.currentTimeMillis())) return Result.success()
+            val periodic = inputData.getBoolean("periodic", false)
+            if (readsThroughLiveConnection(snapshot, UsageWidgetLiveConnection.environmentId())) {
+                // The app keeps a connection while backgrounded (keep-alive) and its own foreground loop is off then, so this job
+                // is what keeps the widget moving: read through that connection, throttled like the loop (a user refresh forces it).
+                UsageWidgetLiveConnection.refresh?.let { refreshLive -> withTimeout(WIDGET_LIVE_FETCH_TIMEOUT_MS) { refreshLive(!periodic) } }
+                return Result.success()
+            }
+            if (skipWidgetNetwork(snapshot, periodic, System.currentTimeMillis())) return Result.success()
             val vault = EnvironmentVault(applicationContext)
             val (environment, keys) = withContext(Dispatchers.IO) {
                 vault.read().firstOrNull { it.id == snapshot.environmentId } to vault.readHostKeys()

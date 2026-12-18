@@ -79,6 +79,7 @@ dependencies {
     implementation(libs.activity.compose)
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.lifecycle.runtime.compose)
+    implementation(libs.lifecycle.process)
     implementation(libs.coroutines.android)
     implementation(libs.glance.appwidget)
     implementation(libs.glance.material3)

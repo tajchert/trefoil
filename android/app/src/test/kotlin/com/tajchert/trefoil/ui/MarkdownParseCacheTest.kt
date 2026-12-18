@@ -84,6 +84,20 @@ class MarkdownParseCacheTest {
         assertEquals(2, MarkdownParseCache.hits - hits)
     }
 
+    @Test fun severalMessagesKeepTheirOpenLastBlockCached() {
+        val messages = (0 until 8).map { "Intro $it.\n\nLast block of message $it" }
+        messages.forEach { parseMarkdown(it) }
+        val misses = MarkdownParseCache.misses
+        messages.forEach { parseMarkdown(it) }
+        assertEquals("every message's last block stays cached", misses, MarkdownParseCache.misses)
+    }
+
+    @Test fun theOpenBlockCacheIsBounded() {
+        for (i in 0 until 500) parseMarkdown("Stable.\n\nOpen block number $i")
+        // Only the main entries count here: the open blocks live in their own small LRU and never reach it unless a block follows.
+        assertEquals(1, MarkdownParseCache.size)
+    }
+
     @Test fun streamingFramesDoNotEvictFinishedBlocks() {
         parseMarkdown("Kept one.\n\nKept two.\n\nTail 0")
         for (frame in 1..2_000) parseMarkdown("Kept one.\n\nKept two.\n\nTail $frame")

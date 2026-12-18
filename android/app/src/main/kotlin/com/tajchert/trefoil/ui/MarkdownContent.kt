@@ -255,35 +255,49 @@ internal fun parseMarkdown(text: String): List<MdNode> {
 /**
  * Process-wide LRU of parsed markdown blocks keyed by the block itself (text, fence flag, language), shared by every message,
  * reasoning card and issue body. Bounded by entries and by total characters so a long transcript cannot grow it without limit.
- * The last block of a message may still be growing, so it goes to a one-slot tail instead of the LRU and joins it only once
- * a later block follows it: streaming frames never evict the finished blocks. Safe from any thread; the parse runs outside the lock.
+ * The last block of a message may still be growing, so it goes to a small separate tail LRU (a few messages stay visible at
+ * once, each with its own open last block) instead of the main one and joins that only once a later block follows it:
+ * streaming frames never evict the finished blocks. Safe from any thread; the parse runs outside the lock.
  */
 internal object MarkdownParseCache {
     private const val MAX_ENTRIES = 512
     private const val MAX_CHARS = 2_000_000
+    private const val MAX_TAILS = 32
+    private const val MAX_TAIL_CHARS = MAX_CHARS / 4
     private val entries = LinkedHashMap<MarkdownBlock, List<MdNode>>(64, .75f, true)
+    private val tails = LinkedHashMap<MarkdownBlock, List<MdNode>>(16, .75f, true)
     private var chars = 0
-    private var tailKey: MarkdownBlock? = null
-    private var tailNodes: List<MdNode> = emptyList()
+    private var tailChars = 0
     private var hitCount = 0
     private var missCount = 0
 
     fun nodes(block: MarkdownBlock, last: Boolean): List<MdNode> {
         synchronized(this) {
             entries[block]?.let { hitCount++; return it }
-            if (tailKey == block) {
+            val tail = if (last) tails[block] else tails.remove(block)?.also { tailChars -= block.text.length }
+            if (tail != null) {
                 hitCount++
-                val cached = tailNodes
-                if (!last) { tailKey = null; tailNodes = emptyList(); put(block, cached) }
-                return cached
+                if (!last) put(block, tail)
+                return tail
             }
             missCount++
         }
         val parsed = parseMarkdownBlock(block)
         synchronized(this) {
-            if (last) { tailKey = block; tailNodes = parsed } else put(block, parsed)
+            if (last) putTail(block, parsed) else put(block, parsed)
         }
         return parsed
+    }
+
+    private fun putTail(block: MarkdownBlock, nodes: List<MdNode>) {
+        if (block.text.length > MAX_TAIL_CHARS) return
+        if (tails.put(block, nodes) == null) tailChars += block.text.length
+        val iterator = tails.entries.iterator()
+        while ((tails.size > MAX_TAILS || tailChars > MAX_TAIL_CHARS) && iterator.hasNext()) {
+            val eldest = iterator.next()
+            tailChars -= eldest.key.text.length
+            iterator.remove()
+        }
     }
 
     private fun put(block: MarkdownBlock, nodes: List<MdNode>) {
@@ -304,7 +318,7 @@ internal object MarkdownParseCache {
     @get:Synchronized val size: Int get() = entries.size
 
     @Synchronized fun reset() {
-        entries.clear(); chars = 0; tailKey = null; tailNodes = emptyList(); hitCount = 0; missCount = 0
+        entries.clear(); tails.clear(); chars = 0; tailChars = 0; hitCount = 0; missCount = 0
     }
 }
 

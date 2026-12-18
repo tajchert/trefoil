@@ -100,13 +100,15 @@ class UsageWidgetPipelineTest {
         assertTrue(throttle.acquire("a", WIDGET_FETCH_INTERVAL_MS))
     }
 
-    @Test fun workerSkipsLiveConnectionsAndOnlyPeriodicFreshSnapshots() {
+    @Test fun workerReadsThroughALiveConnectionAndOnlySkipsPeriodicFreshSnapshots() {
         val snapshot = UsageWidgetSamples.snapshot().copy(updatedAtMillis = 100)
-        assertTrue(skipWidgetNetwork(snapshot, "sample", false, 9999999))
-        assertFalse(skipWidgetNetwork(snapshot, "other", false, 101))
-        assertTrue(skipWidgetNetwork(snapshot, null, true, 101))
-        assertFalse(skipWidgetNetwork(snapshot, null, true, 100 + WIDGET_FETCH_INTERVAL_MS))
-        assertFalse(skipWidgetNetwork(snapshot, null, true, 99))
+        assertTrue(readsThroughLiveConnection(snapshot, "sample"))
+        assertFalse(readsThroughLiveConnection(snapshot, "other"))
+        assertFalse(readsThroughLiveConnection(snapshot, null))
+        assertTrue(skipWidgetNetwork(snapshot, true, 101))
+        assertFalse(skipWidgetNetwork(snapshot, false, 101))
+        assertFalse(skipWidgetNetwork(snapshot, true, 100 + WIDGET_FETCH_INTERVAL_MS))
+        assertFalse(skipWidgetNetwork(snapshot, true, 99))
     }
 
     @Test fun backgroundSshRequiresSavedCredentialsAndPinnedKey() {
@@ -189,5 +191,28 @@ class UsageWidgetPipelineTest {
         assertEquals(WIDGET_FETCH_INTERVAL_MS - 60_000, throttle.waitMillis("env", 61_000))
         assertEquals(0L, throttle.waitMillis("env", 1_000 + WIDGET_FETCH_INTERVAL_MS))
         assertEquals(0L, throttle.waitMillis("other", 61_000))
+    }
+
+    @Test fun aForcedAcquireIgnoresTheIntervalAndAReleaseFreesIt() {
+        val throttle = WidgetFetchThrottle()
+        assertTrue(throttle.acquire("env", 0))
+        assertFalse(throttle.acquire("env", 1))
+        assertTrue(throttle.acquire("env", 2, force = true))
+        assertEquals(WIDGET_FETCH_INTERVAL_MS - 1, throttle.waitMillis("env", 3))
+        throttle.release("env")
+        assertTrue(throttle.acquire("env", 4))
+    }
+
+    @Test fun aMovedCheckTimeAdvancesTheLimitsStampOnlyAfterTheBumpInterval() {
+        fun providers(checkedAt: String) = widgetProviders(listOf(ProviderInstance("a", "codex", usageLimits = ProviderUsageLimits(checkedAt))))
+        val first = mergeWidgetSnapshot(null, environment, providers("t0"), 1_000, true, checkMoved = true)
+        assertEquals(1_000L, first.limitsUpdatedAtMillis)
+        val soon = mergeWidgetSnapshot(first, environment, providers("t1"), 1_000 + WIDGET_CHECK_BUMP_MS - 1, true, checkMoved = true)
+        assertEquals(first, soon)
+        val later = mergeWidgetSnapshot(first, environment, providers("t2"), 1_000 + WIDGET_CHECK_BUMP_MS, true, checkMoved = true)
+        assertEquals(1_000 + WIDGET_CHECK_BUMP_MS, later.limitsUpdatedAtMillis)
+        assertEquals(1_000 + WIDGET_CHECK_BUMP_MS, later.updatedAtMillis)
+        // Without a moved check time nothing advances.
+        assertEquals(first, mergeWidgetSnapshot(first, environment, providers("t3"), 1_000 + 2 * WIDGET_CHECK_BUMP_MS, true))
     }
 }

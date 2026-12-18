@@ -99,4 +99,10 @@ class ThreadAgentsSheetTest {
         assertEquals(live.canStop, on.canStop)
         assertFalse(agentRows(roster, emptyList(), emptyList(), 0L, canWrite = false).single().canStop)
     }
+
+    @Test fun agentRowsKeepOneRowPerIdSoTheLazyListKeysStayUnique() {
+        fun agent(title: String) = Subagent(id = "same", threadId = "parent", runId = "r1", origin = "app_owned", driver = "codex", childThreadId = "child", title = title, status = "running")
+        val roster = subagentRoster(listOf(ConversationRun("r1", "running", startedAt = "2026-01-01T00:00:00Z")), listOf(agent("First"), agent("Second")))!!
+        assertEquals(listOf("First"), agentRows(roster, emptyList(), emptyList(), 0L, canWrite = true).map { it.title })
+    }
 }

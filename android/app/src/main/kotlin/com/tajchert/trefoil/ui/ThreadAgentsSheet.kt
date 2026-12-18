@@ -40,7 +40,8 @@ internal data class AgentRowUi(
 
 /** Maps the roster onto row models. [canWrite] gates Stop on top of the subagent's own rule. */
 internal fun agentRows(roster: SubagentRoster, providers: List<ProviderInstance>, models: List<ModelOption>, now: Long, canWrite: Boolean): List<AgentRowUi> =
-    roster.subagents.map { s ->
+    // Rows are lazy-list keys by id, and a duplicate key crashes the list, so a repeated id keeps its first row.
+    roster.subagents.distinctBy { it.id }.map { s ->
         AgentRowUi(
             id = s.id, title = subagentRowTitle(s), statusLabel = subagentStatusLabel(s.status), tone = subagentTone(s.status),
             elapsed = subagentElapsedMs(s, now)?.let(::formatSubagentDuration),
