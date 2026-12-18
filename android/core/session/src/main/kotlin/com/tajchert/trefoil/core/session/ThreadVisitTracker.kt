@@ -26,6 +26,10 @@ internal class ThreadVisitTracker(private val throttleMillis: Long = VISIT_THROT
     private var lastSentAt = 0L
     private var lastWatermark: String? = null
     private var markedUnread = false
+    /** [markUnread] read its watermark from a repaint (memory or disk), not the thread's own stream: see [evaluate]. */
+    private var rearmPending = false
+    /** Counts [markUnread] calls, so an undo only reverts its own. */
+    private var marks = 0L
 
     /** A new subscription for [threadId] (new selection or new connection): the next ready state is an open. */
     fun reset(threadId: String?) {
@@ -35,26 +39,32 @@ internal class ThreadVisitTracker(private val throttleMillis: Long = VISIT_THROT
         lastSentAt = 0L
         lastWatermark = null
         markedUnread = false
+        rearmPending = false
     }
 
     /**
      * The user marked [threadId] unread. As T3 `threadVisits`, nothing already seen is visited again, so the open
      * thread stays unread until new activity moves its watermark or the user comes back to it ([returned]).
+     * [live] says [watermark] came from the thread's own stream; otherwise the first live projection re-arms it.
      * Returns the undo for a command the server definitely did not apply; it does nothing once a visit or reset followed.
      */
-    fun markUnread(threadId: String, watermark: String?): (() -> Unit)? {
+    fun markUnread(threadId: String, watermark: String?, live: Boolean = true): (() -> Unit)? {
         if (threadId != this.threadId) return null
         val pendingBefore = openPending
         val watermarkBefore = lastWatermark
         val markedBefore = markedUnread
+        val rearmBefore = rearmPending
+        val mark = ++marks
         openPending = false
         lastWatermark = watermark
         markedUnread = true
+        rearmPending = !live
         return {
-            if (threadId == this.threadId && markedUnread && lastWatermark == watermark) {
+            if (threadId == this.threadId && markedUnread && marks == mark) {
                 openPending = pendingBefore
                 lastWatermark = watermarkBefore
                 markedUnread = markedBefore
+                rearmPending = rearmBefore
             }
         }
     }
@@ -63,6 +73,7 @@ internal class ThreadVisitTracker(private val throttleMillis: Long = VISIT_THROT
     fun returned() {
         if (!markedUnread) return
         markedUnread = false
+        rearmPending = false
         openPending = true
     }
 
@@ -71,9 +82,16 @@ internal class ThreadVisitTracker(private val throttleMillis: Long = VISIT_THROT
      * [revision] changes whenever the thread's projection does, and [watermark] is its `updatedAt`.
      * [unseenCompletion] is when the latest run finished, if the last recorded visit is older: as T3 `threadVisits`,
      * a completion no sent visit covers yet goes at once, so the open thread does not read as unread meanwhile.
+     * [live] says the projection came from the thread's own stream: the first live one after a [markUnread] on a repaint
+     * becomes the mark's watermark, so the stale repaint's older `updatedAt` does not read as new activity and undo the mark.
      */
-    fun evaluate(threadId: String?, eligible: Boolean, revision: Long, nowMillis: Long, watermark: String? = null, unseenCompletion: String? = null): Action {
-        if (threadId == null || threadId != this.threadId || !eligible) return Action.None
+    fun evaluate(threadId: String?, eligible: Boolean, revision: Long, nowMillis: Long, watermark: String? = null, unseenCompletion: String? = null, live: Boolean = true): Action {
+        if (threadId == null || threadId != this.threadId) return Action.None
+        if (rearmPending && live) {
+            rearmPending = false
+            if (markedUnread) { lastWatermark = watermark; lastRevision = revision; return Action.None }
+        }
+        if (!eligible) return Action.None
         if (openPending) return send(true, revision, nowMillis, watermark)
         if (revision == lastRevision) return Action.None
         // A change that moved no watermark (another device's visit or mark-unread) has nothing new to record.
@@ -93,6 +111,7 @@ internal class ThreadVisitTracker(private val throttleMillis: Long = VISIT_THROT
     private fun send(opened: Boolean, revision: Long, nowMillis: Long, watermark: String?): Action {
         openPending = false
         markedUnread = false
+        rearmPending = false
         lastRevision = revision
         lastSentAt = nowMillis
         lastWatermark = watermark

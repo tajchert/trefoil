@@ -64,10 +64,23 @@ import com.tajchert.trefoil.ui.adaptive.TfIconButton
  * pull request's panel (the same panel a thread's link opens). Reads only; opening a pull request or pasting its link
  * never writes anything.
  */
+/**
+ * The few [ClientState] fields a pull request panel opened from the list reads (machine, connection, write and pull
+ * request capabilities), so the list host recomposes when they change, not on every streamed frame of the open thread.
+ */
+internal fun pullRequestPaneClient(state: ClientState) = ClientState(
+    environment = state.environment, connection = state.connection, canWrite = state.canWrite,
+    pullRequestsSupported = state.pullRequestsSupported, pullRequestChecksSupported = state.pullRequestChecksSupported,
+    canWriteSourceControl = state.canWriteSourceControl,
+)
+
 @Composable
 internal fun PullRequestListHost(
     controller: PullRequestListController,
-    state: ClientState,
+    projects: List<Project>,
+    connected: Boolean,
+    /** What the opened pull request's panel reads, from [pullRequestPaneClient]. */
+    paneClient: ClientState,
     ui: PullRequestUi,
     onClose: () -> Unit,
 ) {
@@ -80,14 +93,14 @@ internal fun PullRequestListHost(
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                 if (opened == null) {
                     PullRequestListScreen(
-                        list = list, projects = state.projects, connected = state.connection == com.tajchert.trefoil.core.model.ConnectionStatus.Connected,
+                        list = list, projects = projects, connected = connected,
                         onClose = onClose, onRefresh = controller::refresh, onSearch = controller::setSearch, onState = controller::setState,
                         onInvolvement = controller::setInvolvement, onProject = controller::setProject, onOpen = controller::open,
                         onOpenLink = controller::openPastedLink, onLoadMore = controller::loadMore, onRetryMore = controller::retryMore,
                     )
                 } else {
                     PullRequestPanel(
-                        state, ui, onClose = controller::closeOpened, Modifier.weight(1f),
+                        paneClient, ui, onClose = controller::closeOpened, Modifier.weight(1f),
                         links = listOf(opened), saveKey = opened.key,
                     )
                 }

@@ -37,8 +37,15 @@ internal class MemoryThreadDiskStore : ThreadDiskStore {
     override suspend fun delete(environmentId: String, threadId: String) = synchronized(this) {
         sequencer.invalidate(environmentId, threadId); entries.remove(environmentId to threadId); Unit
     }
-    override suspend fun retainThreads(environmentId: String, threadIds: Set<String>) = synchronized(this) {
-        sequencer.invalidateThreadsExcept(environmentId, threadIds); entries.keys.removeAll { it.first == environmentId && it.second !in threadIds }; Unit
+    /** Per kept-set latency of [retainThreads], and the kept sets in the order they ran. */
+    @Volatile var retainDelays: Map<Set<String>, Long> = emptyMap()
+    val retained: MutableList<Set<String>> = java.util.Collections.synchronizedList(mutableListOf())
+    override suspend fun retainThreads(environmentId: String, threadIds: Set<String>) {
+        retainDelays[threadIds]?.let { kotlinx.coroutines.delay(it) }
+        synchronized(this) {
+            retained += threadIds
+            sequencer.invalidateThreadsExcept(environmentId, threadIds); entries.keys.removeAll { it.first == environmentId && it.second !in threadIds }
+        }
     }
     /** An eviction or another process removed the entry behind the cache's back. */
     fun evict(environmentId: String, threadId: String) = synchronized(this) { entries.remove(environmentId to threadId); Unit }
@@ -217,6 +224,33 @@ class ThreadDiskCacheTest {
         assertTrue(("env" to "t") in store.entries)
         cache.retainThreads("env", setOf("u"))
         assertEquals(setOf("env" to "u"), store.entries.keys)
+    }
+
+    @Test fun aRetainRejectsEarlierCapturesOfDroppedThreadsThisProcessNeverWrote() = test {
+        val store = MemoryThreadDiskStore()
+        val cache = ThreadDiskCache(store, scope)
+        // Captured before the authoritative list left "gone" out, and still in flight when the retain ran.
+        val early = store.ticket("env")
+        cache.retainThreads("env", setOf("kept"))
+        assertFalse(store.write(window("late", thread = "gone"), early))
+        assertTrue(store.write(window("kept", thread = "kept"), early))
+        assertTrue(store.entries.keys == setOf("env" to "kept"))
+        // A capture taken after the retain is a thread created since: it commits.
+        assertTrue(store.write(window("new", thread = "gone"), store.ticket("env")))
+    }
+
+    @Test fun retainsRunInTheOrderTheyWereQueued() = test {
+        val store = MemoryThreadDiskStore()
+        store.retainDelays = mapOf(setOf("a") to 300L)
+        val cache = ThreadDiskCache(store, scope)
+        val older = cache.queueRetainThreads("env", setOf("a"))
+        val newer = cache.queueRetainThreads("env", setOf("a", "b"))
+        newer.join()
+        assertTrue(older.isCompleted)
+        assertEquals(listOf(setOf("a"), setOf("a", "b")), store.retained.toList())
+        // Written after the newer list: no older list lands after it and deletes it.
+        cache.changed("env", "b") { window("b", thread = "b") }; cache.flush("env", "b").join()
+        assertTrue(("env" to "b") in store.entries)
     }
 
     @Test fun fetchedToolBodiesAreNotPersisted() {

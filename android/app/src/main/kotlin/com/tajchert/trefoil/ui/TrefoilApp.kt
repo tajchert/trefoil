@@ -414,7 +414,8 @@ fun TrefoilApp(
         // Keyed by thread: another thread starts with the issue sheet closed.
         var showIssueLinks by rememberSaveable(state.selectedThreadId) { mutableStateOf(false) }
         var showFiles by rememberSaveable(state.selectedThreadId) { mutableStateOf(false) }
-        var showPullRequestList by rememberSaveable { mutableStateOf(false) }
+        // Keyed by machine: a switch closes the list instead of reopening it against the new machine.
+        var showPullRequestList by rememberSaveable(state.environment?.id) { mutableStateOf(false) }
         val selectedThread = state.threads.firstOrNull { it.id == state.selectedThreadId }
         val issueLinks = if (draft == null) selectedThread?.issues.orEmpty() else emptyList()
         val uriHandler = LocalUriHandler.current
@@ -1017,9 +1018,16 @@ fun TrefoilApp(
                     )
                 }
                 val listEnvironment = state.environment?.id
-                if (showPullRequestList && pullRequestList != null && listEnvironment != null) {
+                if (showPullRequestList && pullRequestList != null && listEnvironment != null && state.pullRequestsSupported) {
                     val listController = remember(pullRequestList, listEnvironment) { pullRequestList.open(listEnvironment) }
-                    com.tajchert.trefoil.ui.pr.PullRequestListHost(controller = listController, state = state, ui = pullRequests, onClose = { pullRequestList.close(); showPullRequestList = false })
+                    // Narrow inputs: the whole state changes with every streamed frame, these only when the list needs them.
+                    val paneClient = remember(state.environment, state.connection, state.canWrite, state.pullRequestsSupported, state.pullRequestChecksSupported, state.canWriteSourceControl) {
+                        com.tajchert.trefoil.ui.pr.pullRequestPaneClient(state)
+                    }
+                    com.tajchert.trefoil.ui.pr.PullRequestListHost(
+                        controller = listController, projects = state.projects, connected = state.connection == ConnectionStatus.Connected, paneClient = paneClient,
+                        ui = pullRequests, onClose = { pullRequestList.close(); showPullRequestList = false },
+                    )
                 }
                 if (showIssueLinks && issueLinks.isNotEmpty()) ThreadIssueLinksSheet(issueLinks, onOpen = { showIssueLinks = false; openIssueDetail(it, canDock) }, onDismiss = { showIssueLinks = false },
                     onUnlink = if (state.connection == ConnectionStatus.Connected && state.canWriteThreads && state.issuesSupported) ({ link -> issues.onUnlinkIssue(link.key) }) else null,

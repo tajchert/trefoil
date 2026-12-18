@@ -6,8 +6,10 @@ import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -53,18 +55,29 @@ class ThreadDiskSequencer {
     private var counter = 0L
     private val epochs = mutableMapOf<String, Long>()
     private val committedRevisions = mutableMapOf<Pair<String, String>, Long>()
+    /**
+     * Per environment, the revision of its latest [invalidateThreadsExcept] and the threads it kept: a capture of any other
+     * thread taken before it never commits, also one of a thread this process never wrote (no committed revision to raise).
+     */
+    private val retains = mutableMapOf<String, Pair<Long, Set<String>>>()
+
+    /** No retain of [environmentId] since [ticket] dropped [threadId]. Caller holds [lock]. */
+    private fun retained(environmentId: String, threadId: String, ticket: ThreadDiskTicket) =
+        retains[environmentId]?.let { (revision, keep) -> threadId in keep || ticket.revision > revision } ?: true
 
     fun ticket(environmentId: String): ThreadDiskTicket = synchronized(lock) { ThreadDiskTicket(epochs.getOrPut(environmentId) { 0L }, ++counter) }
 
     fun valid(environmentId: String, ticket: ThreadDiskTicket): Boolean = synchronized(lock) { epochs[environmentId] == ticket.epoch }
 
     fun mayCommit(environmentId: String, threadId: String, ticket: ThreadDiskTicket): Boolean = synchronized(lock) {
-        epochs[environmentId] == ticket.epoch && ticket.revision > (committedRevisions[environmentId to threadId] ?: 0L)
+        epochs[environmentId] == ticket.epoch && ticket.revision > (committedRevisions[environmentId to threadId] ?: 0L) &&
+            retained(environmentId, threadId, ticket)
     }
 
     /** Neither [environmentId] nor this thread was deleted, and no later capture of it committed, since [ticket]. */
     fun valid(environmentId: String, threadId: String, ticket: ThreadDiskTicket): Boolean = synchronized(lock) {
-        epochs[environmentId] == ticket.epoch && ticket.revision >= (committedRevisions[environmentId to threadId] ?: 0L)
+        epochs[environmentId] == ticket.epoch && ticket.revision >= (committedRevisions[environmentId to threadId] ?: 0L) &&
+            retained(environmentId, threadId, ticket)
     }
 
     fun committed(environmentId: String, threadId: String, ticket: ThreadDiskTicket) = synchronized(lock) {
@@ -76,13 +89,14 @@ class ThreadDiskSequencer {
         committedRevisions[environmentId to threadId] = ++counter; Unit
     }
 
-    /** Threads of [environmentId] outside [keep] that this process wrote were deleted: their earlier captures never commit. */
+    /** Threads of [environmentId] outside [keep] were deleted: their earlier captures never commit. */
     fun invalidateThreadsExcept(environmentId: String, keep: Set<String>) = synchronized(lock) {
         committedRevisions.keys.filter { it.first == environmentId && it.second !in keep }.forEach { committedRevisions[it] = ++counter }
+        retains[environmentId] = ++counter to keep.toSet()
     }
 
     fun invalidate(environmentId: String) = synchronized(lock) {
-        epochs[environmentId] = ++counter; committedRevisions.keys.removeAll { it.first == environmentId }; Unit
+        epochs[environmentId] = ++counter; committedRevisions.keys.removeAll { it.first == environmentId }; retains.remove(environmentId); Unit
     }
 
     fun invalidateAllExcept(keep: Set<String>) = synchronized(lock) {
@@ -275,9 +289,30 @@ class ThreadDiskCache(
     /** Removes [threadId]'s stored window: the thread was deleted. */
     suspend fun delete(environmentId: String, threadId: String) = forget({ it == environmentId to threadId }) { store.delete(environmentId, threadId) }
 
-    /** Removes [environmentId]'s stored threads missing from [threadIds], an authoritative (complete) list of its threads. */
-    suspend fun retainThreads(environmentId: String, threadIds: Set<String>) =
-        forget({ it.first == environmentId && it.second !in threadIds }) { store.retainThreads(environmentId, threadIds) }
+    private class Retain(val environmentId: String, val threadIds: Set<String>, val done: CompletableJob)
+    /** Retains run one at a time in the order they were asked for: an older list never lands after a newer one. */
+    private val retains = Channel<Retain>(Channel.UNLIMITED)
+    private val retainWorker by lazy {
+        scope.launch {
+            for (retain in retains) try {
+                forget({ it.first == retain.environmentId && it.second !in retain.threadIds }) { store.retainThreads(retain.environmentId, retain.threadIds) }
+            } finally { retain.done.complete() }
+        }
+    }
+
+    /**
+     * Queues the removal of [environmentId]'s stored threads missing from [threadIds], an authoritative (complete) list of
+     * its threads, behind every retain queued before it; returns a job that completes once it ran.
+     */
+    fun queueRetainThreads(environmentId: String, threadIds: Set<String>): Job {
+        val done = Job()
+        retainWorker.start()
+        if (retains.trySend(Retain(environmentId, threadIds.toSet(), done)).isFailure) done.complete()
+        return done
+    }
+
+    /** [queueRetainThreads], waiting until it ran. */
+    suspend fun retainThreads(environmentId: String, threadIds: Set<String>) = queueRetainThreads(environmentId, threadIds).join()
 
     /**
      * Drops pending writes and remembered hashes of the keys [matches] selects, runs [delete], then drops the hashes again:

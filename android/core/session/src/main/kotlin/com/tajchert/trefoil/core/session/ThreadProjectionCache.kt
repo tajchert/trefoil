@@ -94,6 +94,8 @@ internal class ThreadProjectionCache(private val maxThreads: Int = 12, private v
         }
     }
 
+    fun forget(key: Pair<String, String>) { entries.remove(key) }
+
     fun forgetEnvironment(environmentId: String?) { entries.keys.removeAll { it.first == environmentId } }
 
     fun clear() = entries.clear()

@@ -154,6 +154,29 @@ class ThreadDiskSessionTest {
         }
     }
 
+    @Test fun aShellRemovalThatLeavesNoRowDropsThePersistedWindowButAnArchiveMoveKeepsIt() = runBlocking {
+        val store = persistedThread("Removed reply")
+        Fixture(store).use { f ->
+            val shell = f.connect()
+            f.shell(shell)
+            // Opened in this process too, so memory holds it beside the disk.
+            f.client.selectThread("t")
+            f.threadSnapshot(withTimeout(30_000) { f.threads.receive() }, "Live reply")
+            f.client.selectThread("u")
+            // An archive move: the archived row arrives beside the active location's removal; the thread still exists.
+            f.chunk(shell, """{"kind":"thread.updated","location":"archive","thread":{"id":"t","projectId":"p","title":"T","status":"idle","archivedAt":"2026-12-18T10:00:00Z"}},
+                {"kind":"thread.removed","location":"active","threadId":"t"}""")
+            delay(300)
+            assertTrue(("env" to "t") in store.entries)
+            // Removed from the archive too, with no row left anywhere: a delete, also on a slim shell that never retains.
+            f.chunk(shell, """{"kind":"thread.removed","location":"archive","threadId":"t"}""")
+            withTimeout(10_000) { while (("env" to "t") in store.entries) delay(10) }
+            // The memory copy went too: reopening it repaints nothing.
+            f.client.selectThread("t")
+            assertTrue(f.client.state.value.messages.isEmpty())
+        }
+    }
+
     @Test fun forgettingTheMachineDropsItsPersistedThreads() = runBlocking {
         val store = persistedThread("Forgotten reply")
         Fixture(store).use { f ->

@@ -73,6 +73,18 @@ class ThreadVisitTrackerTest {
     assertEquals("an undo after a reset does nothing", a.None, t.evaluate("t1", true, 1, 50_000, "u1"))
     assertNull(t.markUnread("t2", "u1"))
   }
+  @Test fun markUnreadOnARepaintTakesTheFirstLiveWatermark() {
+    val t = ThreadVisitTracker(10_000); t.reset("t1")
+    // Marked while a cached repaint (older `updatedAt`) shows: not eligible, not live.
+    t.markUnread("t1", "u-cached", live = false)
+    assertEquals(a.None, t.evaluate("t1", false, 1, 0, "u-cached", live = false))
+    assertEquals("the live snapshot re-arms the mark, it is not new activity", a.None, t.evaluate("t1", true, 2, 1_000, "u-live", live = true))
+    assertEquals(a.None, t.evaluate("t1", true, 3, 60_000, "u-live"))
+    assertEquals("activity after it is", a.Send(false), t.evaluate("t1", true, 4, 70_000, "u-next"))
+    // A mark on the live projection is taken as is.
+    t.markUnread("t1", "u-next")
+    assertEquals(a.Send(false), t.evaluate("t1", true, 5, 90_000, "u-later"))
+  }
   @Test fun markUnreadBeforeTheOpenCancelsIt() {
     val t = ThreadVisitTracker(10_000); t.reset("t1")
     t.markUnread("t1", "u1")

@@ -2332,7 +2332,7 @@ class T3Client(
         val current = state.value; val threadId = current.selectedThreadId
         val eligible = threadViewing && current.connection == ConnectionStatus.Connected && current.canWrite
         val unseen = current.threads.firstOrNull { it.id == threadId && !it.archived }?.takeIf { it.hasUnseenCompletion() }?.latestRunCompletedAt
-        when (val action = visits.evaluate(threadId, eligible, projectionRevision, System.nanoTime() / 1_000_000, ThreadVisitTracker.watermark(projection), unseen)) {
+        when (val action = visits.evaluate(threadId, eligible, projectionRevision, System.nanoTime() / 1_000_000, ThreadVisitTracker.watermark(projection), unseen, live = projectionLive)) {
             ThreadVisitTracker.Action.None -> Unit
             is ThreadVisitTracker.Action.Wait -> if (visitTimer?.isActive != true) {
                 val epoch = generation
@@ -2646,7 +2646,8 @@ class T3Client(
                         // A slim one leaves threads out on purpose and deletes nothing.
                         if (!slimShell) state.value.environment?.id?.let { environmentId ->
                             val ids = parsedThreads.mapTo(HashSet()) { it.id }
-                            threadDiskCache?.let { cache -> scope.launch { cache.retainThreads(environmentId, ids) } }
+                            // Queued in snapshot order, so an older list never deletes after a newer one.
+                            threadDiskCache?.queueRetainThreads(environmentId, ids)
                         }
                     }
                     shellResume.applied(item, ShellRows(state.value.projects, rawShellThreads))
@@ -2686,6 +2687,7 @@ class T3Client(
         val projectEdits = ShellRowEdits(state.value.projects) { it.id }
         val threadEdits = ShellRowEdits(rawShellThreads) { it.id }
         val applied = mutableListOf<JsonObject>()
+        val removedThreads = mutableSetOf<String>()
         var olderCountsStale = false
         // A held row that unsettles, settles below the cut or changes project moves the counts too (T3 `olderSettledCountKey`).
         val olderCut = state.value.olderSettled?.beforeMillis
@@ -2730,6 +2732,7 @@ class T3Client(
                     val threadId = delta.string("threadId")
                     threadEdits.removeIf { it.id == threadId && (archived == null || (it.archived || it.archivedAt != null) == archived) }
                     if (archived != true) shellExtras.removed(threadId, deltaSeq)
+                    removedThreads += threadId
                     olderCountsStale = true
                 }
             }
@@ -2745,10 +2748,24 @@ class T3Client(
             noteThreadVisit()
         }
         if (olderCountsStale) rereadOlderSettledCounts()
+        forgetDeletedThreads(envId, removedThreads)
         val rows = ShellRows(state.value.projects, rawShellThreads)
         applied.forEach { shellResume.applied(it, rows) }
         if (shellSynced && applied.isNotEmpty()) { checkpointShell(marker = false); inspector.shellChanged(state.value.threads) }
         return true
+    }
+    /**
+     * [removed] threads left in neither location (an archive move sends `thread.removed` beside the other location's
+     * `thread.updated`) were deleted: their remembered and persisted windows go too. A slim shell skips the snapshot-wide
+     * retain, so this is what clears a deleted thread there. Caller holds [lifecycleLock].
+     */
+    private fun forgetDeletedThreads(environmentId: String?, removed: Set<String>) {
+        if (environmentId == null || removed.isEmpty()) return
+        val rows = shellExtras.merge(rawShellThreads)
+        val deleted = removed.filter { id -> rows.none { it.id == id } }
+        if (deleted.isEmpty()) return
+        deleted.forEach { threadProjections.forget(environmentId to it) }
+        threadDiskCache?.let { cache -> scope.launch { deleted.forEach { cache.delete(environmentId, it) } } }
     }
     /** `ServerConfig.scratchWorkspaceRoot` of the live connection; projects at it are scratch (T3 `isScratchProject`). */
     @Volatile private var scratchRoot: String? = null
@@ -4153,7 +4170,8 @@ class T3Client(
             if (action == ThreadAction.MarkUnread) {
                 check(row.canMarkUnread()) { "This thread has no finished run to mark unread" }
                 // Before sending, so the open thread's own update cannot record a visit that reads it again.
-                restoreVisit = visits.markUnread(target.threadId, ThreadVisitTracker.watermark(projection))
+                // A repaint (memory or disk) shows an older `updatedAt`: the first live projection then becomes the mark's watermark.
+                restoreVisit = visits.markUnread(target.threadId, ThreadVisitTracker.watermark(projection), live = projectionLive)
             }
             val command = threadActionCommand(target, action, actionValue, UUID.randomUUID().toString())
             if (!bulk || undoPlan?.rows?.any { it.first == target } == true) {
