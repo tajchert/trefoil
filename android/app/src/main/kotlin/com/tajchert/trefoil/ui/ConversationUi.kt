@@ -509,8 +509,9 @@ internal fun Conversation(
         // isScrollInProgress observer above sees nothing and only real user scrolls change it.
         list.requestScrollToItem(prependedAnchorIndex(anchor.index, window, next), -anchor.offset)
     }
-    // One stable callback, so the row does not recompose on every streaming delta.
-    val latestLoadEarlier by rememberUpdatedState(::loadEarlier)
+    // One stable callback, so the row does not recompose on every streaming delta. A lambda, not `::loadEarlier`: the compiler
+    // memoizes a local function reference, which would keep the first composition's entries and window.
+    val latestLoadEarlier by rememberUpdatedState<() -> Unit>({ loadEarlier() })
     val onLoadEarlier = remember { { latestLoadEarlier() } }
     // The composer's own narrow state and stable callbacks: a streaming delta changes the transcript, not the composer's view
     // (see composerView), so with these the composer skips it. The callbacks always call the latest closures.

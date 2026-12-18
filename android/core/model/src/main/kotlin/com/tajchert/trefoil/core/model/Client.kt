@@ -270,6 +270,10 @@ data class ThreadDraft(
     val envMode: ThreadEnvMode = ThreadEnvMode.Local,
 )
 enum class ConnectionStatus { Disconnected, Connecting, Connected, Reconnecting, Error }
+/**
+ * The app's whole client state. A new field must also be classified in the app's narrow views (app `ui/StateViews.kt`:
+ * `composerView`, `threadListView`); `StateViewsTest` fails until it is.
+ */
 data class ClientState(
     val environment: SavedEnvironment? = null,
     val connection: ConnectionStatus = ConnectionStatus.Disconnected,

@@ -29,7 +29,10 @@ import java.time.Instant
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -318,54 +321,100 @@ internal data class ThreadListInputs(
     val query: String, val filter: ThreadFilter, val now: Long, val older: OlderSettledThreads?,
 )
 
-/** The derived thread list: what [ThreadList] shows for its [ThreadListInputs]. */
+/** [ThreadListInputs] without the clock and the filter: the key of the clock-free half ([searchedThreadRows]). */
+internal val ThreadListInputs.rowKey: ThreadListInputs get() = copy(now = 0L, filter = ThreadFilter.All)
+
+/** The clock-free half of the model: rows for the machine and project, searched, plus the slim shell's older counts. */
+internal data class SearchedThreadRows(val filtered: List<ThreadSummary>, val olderUnloaded: Int, val olderHidden: Int, val liveTiming: Boolean)
+
+/** The derived thread list: what [ThreadList] shows, and the [inputs] it was derived for (older than the current ones while a large shell recomputes). */
 internal data class ThreadListModel(
+    val inputs: ThreadListInputs,
     val sections: List<ThreadSection>, val olderUnloaded: Int, val olderHidden: Int, val counts: Map<ThreadFilter, Int>, val liveTiming: Boolean,
 )
 
-/**
- * The thread list in one pure pass: rows for the machine, the project filter, the search (every field against the trimmed query),
- * shelves at [ThreadListInputs.now], sections for the filter with the slim shell's Settled fitting, and the chip counts.
- */
-internal fun threadListModel(inputs: ThreadListInputs): ThreadListModel = with(inputs) {
+/** Rows for the machine, the project filter and the search (every field against the trimmed query); independent of the clock. */
+internal fun searchedThreadRows(inputs: ThreadListInputs): SearchedThreadRows = with(inputs) {
     val listed = threadListRows(threads, environmentId)
     val inProject = if (projectId == null) listed else listed.filter { it.projectId == projectId }
     val needle = query.trim()
     val filtered = if (query.isBlank()) inProject else inProject.filter { thread ->
         listOf(thread.title, thread.latestMessage, projects[thread.projectId]?.title.orEmpty(), thread.branch.orEmpty()).any { it.contains(needle, ignoreCase = true) }
     }
-    val shelves = threadShelves(filtered, now)
-    val sections = olderSettledSections(threadSections(shelves, filter), older, projectId, threads, filter, query)
     val olderUnloaded = older?.unloaded(projectId, threads) ?: 0
     // Held rows below the frontier are not listed yet but belong to the shelf's count (a search lists them).
     val olderHidden = if (query.isBlank()) older?.hidden(projectId, threads) ?: 0 else 0
-    // "All" also counts older settled threads still on the server (slim shells); the shelves hold only loaded rows.
-    val counts = threadFilterCounts(shelves).let { if (olderUnloaded > 0 && query.isBlank()) it + (ThreadFilter.All to it.getValue(ThreadFilter.All) + olderUnloaded) else it }
     val liveTiming = filtered.any { thread ->
         (threadIndicator(thread).kind == "working" && threadWorkStartedAt(thread) != null) ||
             (threadIndicator(thread).kind == "waiting" && validThreadInstant(thread.latestRunCompletedAt) != null)
     }
-    ThreadListModel(sections, olderUnloaded, olderHidden, counts, liveTiming)
+    SearchedThreadRows(filtered, olderUnloaded, olderHidden, liveTiming)
+}
+
+/**
+ * The thread list in one pure pass: [searchedThreadRows] (pass [rows] when they are already known for [inputs]'s [rowKey]),
+ * shelves at [ThreadListInputs.now], sections for the filter with the slim shell's Settled fitting, and the chip counts.
+ */
+internal fun threadListModel(inputs: ThreadListInputs, rows: SearchedThreadRows = searchedThreadRows(inputs)): ThreadListModel = with(inputs) {
+    val shelves = threadShelves(rows.filtered, now)
+    val sections = olderSettledSections(threadSections(shelves, filter), older, projectId, threads, filter, query)
+    // "All" also counts older settled threads still on the server (slim shells); the shelves hold only loaded rows.
+    val counts = threadFilterCounts(shelves).let { if (rows.olderUnloaded > 0 && query.isBlank()) it + (ThreadFilter.All to it.getValue(ThreadFilter.All) + rows.olderUnloaded) else it }
+    ThreadListModel(inputs, sections, rows.olderUnloaded, rows.olderHidden, counts, rows.liveTiming)
 }
 
 /** Shells at least this large derive the list off the main thread; smaller ones (and every first frame) derive it in place. */
 internal const val THREAD_LIST_OFF_MAIN_THRESHOLD = 200
 
 /**
- * [threadListModel] for [inputs], memoized. Below [THREAD_LIST_OFF_MAIN_THRESHOLD] threads it is computed in composition (cheap,
- * and deterministic for tests and screenshots). A larger shell computes its first model in place and every later one on
- * [Dispatchers.Default], showing the previous model until the new one is ready (the latest inputs win).
+ * Derives a model for each of [inputs] on [context] and hands it to [emit], one run at a time: a run always completes, and the
+ * next takes the newest inputs (conflated), so churn faster than a run still lands a result after every run. Inputs equal to
+ * the last model's are skipped, and the searched rows are reused while only the clock or the filter changed.
+ */
+internal suspend fun produceThreadListModels(
+    inputs: Flow<ThreadListInputs>, initial: ThreadListModel, initialRows: SearchedThreadRows,
+    context: CoroutineContext = Dispatchers.Default, search: (ThreadListInputs) -> SearchedThreadRows = ::searchedThreadRows,
+    emit: (ThreadListModel) -> Unit,
+) {
+    var last = initial
+    var cached = initial.inputs.rowKey to initialRows
+    inputs.conflate().collect { next ->
+        if (next == last.inputs) return@collect
+        val reuse = cached.takeIf { it.first == next.rowKey }?.second
+        val (rows, model) = withContext(context) {
+            val rows = reuse ?: search(next)
+            rows to threadListModel(next, rows)
+        }
+        cached = next.rowKey to rows
+        last = model
+        emit(model)
+    }
+}
+
+/**
+ * [threadListModel] for [inputs], memoized, with the search keyed apart from the clock so a tick only re-shelves. Below
+ * [THREAD_LIST_OFF_MAIN_THRESHOLD] threads it is computed in composition (cheap, and deterministic for tests and screenshots).
+ * A larger shell computes its first model in place and every later one on [Dispatchers.Default] through one long-lived
+ * [produceThreadListModels], showing the previous model (whose [ThreadListModel.inputs] then differ) until the next lands.
  */
 @Composable
 internal fun rememberThreadListModel(inputs: ThreadListInputs): ThreadListModel {
-    if (inputs.threads.size < THREAD_LIST_OFF_MAIN_THRESHOLD) return remember(inputs) { threadListModel(inputs) }
-    val initial = remember { threadListModel(inputs) }
-    val model by produceState(initial, inputs) {
-        val next = withContext(Dispatchers.Default) { threadListModel(inputs) }
-        value = next
+    if (inputs.threads.size < THREAD_LIST_OFF_MAIN_THRESHOLD) {
+        val rows = remember(inputs.rowKey) { searchedThreadRows(inputs) }
+        return remember(rows, inputs) { threadListModel(inputs, rows) }
+    }
+    val latest by rememberUpdatedState(inputs)
+    val initialRows = remember { searchedThreadRows(inputs) }
+    val initial = remember { threadListModel(inputs, initialRows) }
+    val model by produceState(initial) {
+        produceThreadListModels(snapshotFlow { latest }, initial, initialRows) { value = it }
     }
     return model
 }
+
+/** Whether [model] still shows the list for [current] (the clock aside): a large shell's model lags its inputs briefly. */
+internal fun threadListModelCurrent(model: ThreadListModel, current: ThreadListInputs): Boolean =
+    model.inputs.copy(now = 0L) == current.copy(now = 0L)
 
 private val defaultExpanded = listOf("Drafts", "Needs you", "Pinned", "Working", "Recent")
 
@@ -439,7 +488,10 @@ internal fun ThreadList(
     var now by remember { mutableLongStateOf(fixedClock ?: System.currentTimeMillis()) }
     val older = state.olderSettled
     // Rows, shelves, sections and counts in one pure pass; a large shell computes it off the main thread (see rememberThreadListModel).
-    val model = rememberThreadListModel(ThreadListInputs(state.threads, state.environment?.id, projects, projectId, query, filter, now, older))
+    val listInputs = ThreadListInputs(state.threads, state.environment?.id, projects, projectId, query, filter, now, older)
+    val model = rememberThreadListModel(listInputs)
+    // While a large shell recomputes, its sections are for older inputs: no "nothing here" flash when they run empty.
+    val modelCurrent = threadListModelCurrent(model, listInputs)
     val sections = model.sections
     val olderUnloaded = model.olderUnloaded
     val olderHidden = model.olderHidden
@@ -480,7 +532,7 @@ internal fun ThreadList(
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomInset + if (railBeside) 24.dp else 96.dp)) {
                 if (sections.isEmpty() && draftRows.isEmpty()) {
                     if (loading) item(key = "loading") { ThreadListLoading() }
-                    else if (threadListShowsEmpty(state)) item(key = "empty") {
+                    else if (modelCurrent && threadListShowsEmpty(state)) item(key = "empty") {
                         ThreadListEmpty(searching = query.isNotBlank() || filter != ThreadFilter.All || projectId != null)
                     }
                 }

@@ -2,9 +2,18 @@ package com.tajchert.trefoil.ui
 
 import com.tajchert.trefoil.core.model.*
 import com.tajchert.trefoil.withUiOverlays
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** The narrow state views equal across transcript-only changes, and answer every question their screens ask as the full state does. */
@@ -49,6 +58,30 @@ class StateViewsTest {
         }
     }
 
+    /**
+     * Every ClientState field is classified for both views: passed through, or blanked/narrowed. A new field fails here until
+     * it is added to [ALL_FIELDS], and to a view's blanked set if that screen does not read it (see StateViews.kt).
+     */
+    @Test fun everyClientStateFieldIsClassifiedForBothViews() {
+        val fields = ClientState::class.java.declaredFields.filterNot { java.lang.reflect.Modifier.isStatic(it.modifiers) }
+            .onEach { it.isAccessible = true }
+        assertEquals("Classify new ClientState fields in StateViews.kt and this test", ALL_FIELDS, fields.map { it.name }.toSet())
+        val full = streaming("a").copy(
+            queuedMessages = listOf(QueuedMessage("run", "q", "next")), queueHeld = true,
+            busy = true, error = "e", hostPressure = null)
+        val defaults = ClientState()
+        listOf(full.composerView() to COMPOSER_BLANKED, full.threadListView() to LIST_BLANKED).forEach { (view, blanked) ->
+            assertEquals(blanked - ALL_FIELDS, emptySet<String>())
+            fields.forEach { field ->
+                when (field.name) {
+                    in blanked -> if (field.name !in COMPOSER_NARROWED || blanked !== COMPOSER_BLANKED)
+                        assertEquals("${field.name} is blanked", field.get(defaults), field.get(view))
+                    else -> assertEquals("${field.name} passes through", field.get(full), field.get(view))
+                }
+            }
+        }
+    }
+
     @Test fun overlaysKeepTheSameInstanceWhenNothingApplies() {
         val state = streaming("a")
         assertSame(state, withUiOverlays(state, null, false))
@@ -79,5 +112,73 @@ class StateViewsTest {
                 }
             }
         }
+    }
+
+    private val bigShell = (0 until 250).map { ThreadSummary("t$it", "p", "Thread $it") }
+    private fun bigInputs(query: String, now: Long = 0L) = ThreadListInputs(bigShell, "env", emptyMap(), null, query, ThreadFilter.All, now, null)
+
+    @Test fun churnFasterThanAComputeStillLandsResultsAndEndsOnTheLatestInputs() = runBlocking {
+        val first = bigInputs("")
+        val firstRows = searchedThreadRows(first)
+        val searches = AtomicInteger()
+        val landed = mutableListOf<ThreadListModel>()
+        val source = MutableStateFlow(first)
+        val job = launch {
+            produceThreadListModels(source, threadListModel(first, firstRows), firstRows, Dispatchers.Default,
+                search = { searches.incrementAndGet(); Thread.sleep(40); searchedThreadRows(it) }) { landed += it }
+        }
+        // A new query every 5 ms against a 40 ms search: each run completes and the next takes the newest query.
+        repeat(30) { i -> source.value = bigInputs("Thread $i"); delay(5) }
+        val landedDuringChurn = landed.size
+        withTimeout(5_000) { while (landed.lastOrNull()?.inputs != bigInputs("Thread 29")) delay(10) }
+        job.cancel()
+        assertTrue("results land while inputs keep changing", landedDuringChurn > 0)
+        assertTrue("stale inputs are dropped, not each computed (${searches.get()})", searches.get() < 30)
+        assertEquals(threadListModel(bigInputs("Thread 29")), landed.last())
+    }
+
+    @Test fun theClockAloneReshelvesWithoutSearchingAgainAndEqualInputsAreSkipped() = runBlocking {
+        val first = bigInputs("Thread 1")
+        val firstRows = searchedThreadRows(first)
+        val searches = AtomicInteger()
+        val landed = mutableListOf<ThreadListModel>()
+        val source = MutableStateFlow(first)
+        val job = launch {
+            produceThreadListModels(source, threadListModel(first, firstRows), firstRows, Dispatchers.Default,
+                search = { searches.incrementAndGet(); searchedThreadRows(it) }) { landed += it }
+        }
+        delay(50)
+        assertEquals("the first inputs are not computed again", 0, landed.size)
+        source.value = bigInputs("Thread 1", now = 60_000L)
+        withTimeout(5_000) { while (landed.isEmpty()) delay(5) }
+        job.cancel()
+        assertEquals(0, searches.get())
+        assertEquals(threadListModel(bigInputs("Thread 1", now = 60_000L)), landed.single())
+    }
+
+    @Test fun aLaggingModelIsNotCurrentButAClockTickAloneIs() {
+        val model = threadListModel(bigInputs("Thread"))
+        assertTrue(threadListModelCurrent(model, bigInputs("Thread", now = 99L)))
+        assertFalse(threadListModelCurrent(model, bigInputs("")))
+    }
+
+    private companion object {
+        val ALL_FIELDS = setOf("environment", "connection", "projects", "threads", "selectedThreadId", "messages", "activities", "requests",
+            "models", "activeRunId", "error", "busy", "canWrite", "canWriteThreads", "canRead", "threadActionsConfigured", "settlementUndo",
+            "providers", "runs", "promptSuggestion", "attempts", "screens", "selectedRuntimeMode", "selectedModel", "selectedModelOptions",
+            "selectedProviderLocked", "defaultRuntimeMode", "defaultThreadEnvMode", "defaultModelSelection", "projectDefaults",
+            "modelPreferences", "canWriteSettings", "subagents", "backgroundWork", "threadStopSupported", "issuesSupported",
+            "issueLinkedThreadsSupported", "queuedMessages", "queueHeld", "canSteer", "canStop", "canReadUsage", "canManageProviders",
+            "usageAccessAnswers", "activeRoute", "shellLoaded", "shellLive", "olderSettled", "localServers", "previewTunnelSetting",
+            "previewTunnelDisabled", "portForwards", "inspector", "sideChatsSupported", "attachmentUploads", "threadWorkspaceMovesSupported",
+            "checkpoints", "threadPullRequests", "pullRequestsSupported", "pullRequestChecksSupported", "canWriteSourceControl",
+            "threadHandoffSupported", "selectedThreadHandoff", "hostPressure", "threadHistory", "threadGroupsSupported", "threadGroupsEnabled")
+        /** Narrowed rather than reset: a constant marker transcript, and the selected thread only. */
+        val COMPOSER_NARROWED = setOf("messages", "threads")
+        val COMPOSER_BLANKED = COMPOSER_NARROWED + setOf("activities", "requests", "attempts", "subagents", "backgroundWork", "checkpoints",
+            "threadPullRequests", "threadHistory", "inspector", "hostPressure", "olderSettled", "settlementUndo")
+        val LIST_BLANKED = setOf("messages", "activities", "requests", "runs", "attempts", "promptSuggestion", "subagents", "backgroundWork",
+            "queuedMessages", "queueHeld", "checkpoints", "threadPullRequests", "threadHistory", "inspector", "selectedThreadHandoff",
+            "activeRunId", "canSteer", "canStop")
     }
 }
