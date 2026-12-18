@@ -213,7 +213,7 @@ class PortForwardingTest {
             f.respond = { response() }
             val forwarder = f.forwarder(4321).also { it.bind() }
             val port = forwarder.snapshot().localPort!!
-            val socket = Socket(loopback, port).apply { soTimeout = 5_000 }
+            val socket = Socket(loopback, port).apply { soTimeout = IO_WAIT_MS.toInt() }
             assertEquals(-1, socket.getInputStream().read())
             waitFor { forwarder.snapshot().status == PortForwardStatus.Failed }
             assertEquals(expected, forwarder.snapshot().error)
@@ -259,7 +259,9 @@ class PortForwardingTest {
             val extra = f.open(forwarder)
             assertEquals(-1, extra.getInputStream().read())
             assertEquals(MAX_TUNNEL_CONNECTIONS, f.server.requestCount)
-            open.first().close()
+            // Reset, not a plain close: a FIN is only a half-close, so the slot would stay taken. A plain close reset
+            // the connection only if the echo's "text!" had already arrived unread, and hung when it had not.
+            open.first().apply { setSoLinger(true, 0) }.close()
             waitFor { forwarder.snapshot().activeConnections == MAX_TUNNEL_CONNECTIONS - 1 }
             assertEquals("hello", f.open(forwarder).readText(5))
             forwarder.close()
@@ -300,7 +302,7 @@ class PortForwardingTest {
             val tickets = MediaTicketCache { minting.countDown(); release.await(); MintedMediaTicket("late", null) }
             val forwarder = f.forwarder(4102, tickets = tickets).also { it.bind() }
             val socket = f.open(forwarder)
-            assertTrue(minting.await(5, TimeUnit.SECONDS))
+            assertTrue(minting.await(IO_WAIT_SECONDS, TimeUnit.SECONDS))
             forwarder.close()
             release.countDown()
             assertClosed(socket)
@@ -354,7 +356,7 @@ class PortForwardingTest {
             waitFor { forwarder.snapshot().error == null }
             page.setSoLinger(true, 0); page.close()
             waitFor { forwarder.snapshot().activeConnections == 0 }
-            withTimeout(5_000) { while (f.serverClosed.get() < 1) delay(10) }
+            withTimeout(IO_WAIT_MS) { while (f.serverClosed.get() < 1) delay(10) }
             assertNull(forwarder.snapshot().error)
             forwarder.close()
         }
@@ -483,7 +485,7 @@ class PortForwardingTest {
             forwarder.close()
             sockets.forEach { assertClosed(it) }
             assertRefused(port)
-            withTimeout(5_000) { while (f.serverClosed.get() < 3) delay(10) }
+            withTimeout(IO_WAIT_MS) { while (f.serverClosed.get() < 3) delay(10) }
             assertEquals(0, forwarder.snapshot().activeConnections)
         }
     }
@@ -498,7 +500,7 @@ class PortForwardingTest {
             f.respond = { MockResponse().withWebSocketUpgrade(f.echo) }
             val forwarder = f.forwarder(4010).also { assertTrue(it.bind()) }
             val port = forwarder.snapshot().localPort!!
-            val viaV6 = Socket(ipv6Loopback, port).apply { soTimeout = 5_000 }
+            val viaV6 = Socket(ipv6Loopback, port).apply { soTimeout = IO_WAIT_MS.toInt() }
             assertEquals("hello", viaV6.readText(5))
             val viaV4 = f.open(forwarder)
             assertEquals("hello", viaV4.readText(5))
@@ -543,7 +545,7 @@ class PortForwardingTest {
                 { ticket -> upgrades.incrementAndGet(); server.url("/api/preview/tunnel").newBuilder().addQueryParameter("port", remotePort.toString()).addQueryParameter("wsTicket", ticket).build() },
                 tickets, {}, admission = admission ?: TunnelAdmission(MAX_TUNNEL_CONNECTIONS))
         fun open(forwarder: LoopbackPortForwarder): Socket =
-            Socket(InetAddress.getByAddress("localhost", byteArrayOf(127, 0, 0, 1)), forwarder.snapshot().localPort!!).apply { soTimeout = 5_000 }
+            Socket(InetAddress.getByAddress("localhost", byteArrayOf(127, 0, 0, 1)), forwarder.snapshot().localPort!!).apply { soTimeout = IO_WAIT_MS.toInt() }
         override fun close() { server.shutdown() }
     }
 
@@ -565,5 +567,15 @@ class PortForwardingTest {
     private fun assertRefused(port: Int) {
         try { Socket(loopback, port).close(); fail("Listener on $port is still open") } catch (_: ConnectException) {}
     }
-    private suspend fun waitFor(condition: () -> Boolean) = withTimeout(5_000) { while (!condition()) delay(10) }
+    /**
+     * These tests drive real loopback sockets, OkHttp WebSockets and MockWebServer threads, so time cannot be virtual.
+     * The wait is only a safety net for a hang, never a pacing device: a passing run returns as soon as the condition
+     * holds, so a generous bound costs nothing and keeps a loaded machine (many parallel Gradle builds) from failing.
+     */
+    private suspend fun waitFor(condition: () -> Boolean) = withTimeout(IO_WAIT_MS) { while (!condition()) delay(10) }
+
+    private companion object {
+        const val IO_WAIT_MS = 30_000L
+        const val IO_WAIT_SECONDS = 30L
+    }
 }

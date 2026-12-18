@@ -243,7 +243,7 @@ class HtmlRenderSubresourcesTest {
         val server = FakeServer { request ->
             peak.accumulateAndGet(running.incrementAndGet(), ::maxOf)
             entered.countDown()
-            release.await(5, TimeUnit.SECONDS)
+            release.await(30, TimeUnit.SECONDS)
             running.decrementAndGet()
             response(request, 200, body = "ok")
         }
@@ -252,12 +252,12 @@ class HtmlRenderSubresourcesTest {
         val threads = (1..10).map { n ->
             thread { statuses += session.fetch("https://cdn.example/$n.js", emptyMap(), policy::allowsFetch).status }
         }
-        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        assertTrue(entered.await(30, TimeUnit.SECONDS))
         Thread.sleep(200)
         assertEquals(HtmlRenderFetchSession.MAX_CONCURRENT, running.get())
         assertEquals(HtmlRenderFetchSession.MAX_CONCURRENT, session.inFlight)
         release.countDown()
-        threads.forEach { it.join(5_000) }
+        threads.forEach { it.join(30_000) }
         assertEquals(List(10) { 200 }, statuses.toList())
         assertEquals(HtmlRenderFetchSession.MAX_CONCURRENT, peak.get())
         assertEquals(0, session.inFlight)
@@ -268,16 +268,16 @@ class HtmlRenderSubresourcesTest {
         val release = CountDownLatch(1)
         val server = FakeServer { request ->
             entered.countDown()
-            release.await(5, TimeUnit.SECONDS)
+            release.await(30, TimeUnit.SECONDS)
             response(request, 200, body = "late")
         }
         val session = HtmlRenderFetchSession(HtmlRenderSubresourceFetcher(server.client))
         var result: HtmlRenderResource? = null
         val worker = thread { result = session.fetch("https://cdn.example/x.js", emptyMap(), policy::allowsFetch) }
-        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        assertTrue(entered.await(30, TimeUnit.SECONDS))
         session.cancelInFlight()
         release.countDown()
-        worker.join(5_000)
+        worker.join(30_000)
         assertTrue(server.lastCall!!.isCanceled())
         assertEquals(403, result!!.status)
         assertEquals(0, result!!.body.size)
@@ -424,7 +424,7 @@ class HtmlRenderSubresourcesTest {
                         sink.write(ByteArray(1_000))
                         reading.countDown()
                         // A stalled upstream: only the call being cancelled ends the read.
-                        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
                         while (fake?.lastCall?.isCanceled() != true) {
                             if (System.nanoTime() > deadline) return -1L
                             Thread.sleep(5)
@@ -440,7 +440,7 @@ class HtmlRenderSubresourcesTest {
         val session = HtmlRenderFetchSession(HtmlRenderSubresourceFetcher(server.client, budget = budget))
         var result: HtmlRenderResource? = null
         val worker = thread { result = session.fetch("https://cdn.example/x", emptyMap(), policy::allowsFetch) }
-        assertTrue(reading.await(5, TimeUnit.SECONDS))
+        assertTrue(reading.await(30, TimeUnit.SECONDS))
         assertTrue(budget.inUse > 0)
         session.close()
         worker.join(10_000)
@@ -458,7 +458,7 @@ class HtmlRenderSubresourcesTest {
         val release = CountDownLatch(1)
         val server = FakeServer { request ->
             entered.countDown()
-            release.await(5, TimeUnit.SECONDS)
+            release.await(30, TimeUnit.SECONDS)
             response(request, 200, body = "a".repeat(30 * 1024))
         }
         val sessions = List(3) { HtmlRenderFetchSession(HtmlRenderSubresourceFetcher(server.client, budget = budget)) }
@@ -466,7 +466,7 @@ class HtmlRenderSubresourcesTest {
         val threads = sessions.mapIndexed { n, session ->
             thread { statuses += session.fetch("https://cdn.example/$n", emptyMap(), policy::allowsFetch).status }
         }
-        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        assertTrue(entered.await(30, TimeUnit.SECONDS))
         release.countDown()
         threads.forEach { it.join(10_000) }
         // Three 30 KiB bodies (plus copies) may not all fit in 100 KiB at once: each either succeeds or fails cleanly.

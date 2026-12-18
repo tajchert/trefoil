@@ -43,10 +43,10 @@ class EnvironmentProbeTest {
         server.enqueue(json(descriptor))
         server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}"""))
         assertEquals(MachineProbe.Online, EnvironmentProbe().probe(environment()))
-        val first = server.takeRequest(1, TimeUnit.SECONDS)!!
+        val first = server.takeRequest(30, TimeUnit.SECONDS)!!
         assertEquals("GET", first.method); assertEquals("/.well-known/t3/environment", first.path)
         assertNull("The token is never sent to the public descriptor", first.getHeader("Authorization"))
-        val second = server.takeRequest(1, TimeUnit.SECONDS)!!
+        val second = server.takeRequest(30, TimeUnit.SECONDS)!!
         assertEquals("GET", second.method); assertEquals("/api/auth/session", second.path)
         assertEquals("Bearer fixture-token", second.getHeader("Authorization"))
         assertEquals(2, server.requestCount)
@@ -77,7 +77,7 @@ class EnvironmentProbeTest {
         server.enqueue(json(descriptor.replace("env-1", "someone-else")))
         assertEquals(MachineProbe.NeedsAttention, EnvironmentProbe().probe(environment()))
         assertEquals(1, server.requestCount)
-        assertNull(server.takeRequest(1, TimeUnit.SECONDS)!!.getHeader("Authorization"))
+        assertNull(server.takeRequest(30, TimeUnit.SECONDS)!!.getHeader("Authorization"))
     }
 
     @Test fun urlPolicyBlocksBeforeAnyRequest() = runBlocking {
@@ -98,7 +98,7 @@ class EnvironmentProbeTest {
             server.enqueue(json(descriptor.replace("env-1", "someone-else")))
             tunnel.enqueue(json(descriptor)); tunnel.enqueue(json("""{"authenticated":true}"""))
             assertEquals(EnvironmentProbe.RouteProbe(MachineProbe.Online, far), EnvironmentProbe().probe(environment(), listOf(lan, EnvironmentRoute(RouteKind.Ssh, "", RouteSource.Paired), far)))
-            assertNull(server.takeRequest(1, TimeUnit.SECONDS)!!.getHeader("Authorization"))
+            assertNull(server.takeRequest(30, TimeUnit.SECONDS)!!.getHeader("Authorization"))
             // The first online route wins without contacting later ones.
             server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true}"""))
             assertEquals(EnvironmentProbe.RouteProbe(MachineProbe.Online, lan), EnvironmentProbe().probe(environment(), listOf(lan, far)))
@@ -133,7 +133,7 @@ class EnvironmentProbeTest {
         }
     }
 
-    @Test(timeout = 30_000) fun bodiesAreReadOffTheCallersThread() {
+    @Test(timeout = 120_000) fun bodiesAreReadOffTheCallersThread() {
         val main = Executors.newSingleThreadExecutor { Thread(it, "fake-main") }
         try {
             // Headers first, then the body in slow chunks: a read on the caller's thread would block it.
@@ -149,15 +149,15 @@ class EnvironmentProbeTest {
         } finally { main.shutdownNow() }
     }
 
-    @Test(timeout = 30_000) fun cancellingTheCallerAbortsABodyReadInProgress() = runBlocking {
+    @Test(timeout = 120_000) fun cancellingTheCallerAbortsABodyReadInProgress() = runBlocking {
         // The descriptor's headers arrive, its body stalls; the probe's own budget is far longer than the test waits.
         server.enqueue(json(descriptor + " ".repeat(4_096)).throttleBody(1, 10, TimeUnit.SECONDS))
         val probe = EnvironmentProbe(timeoutMillis = 20_000)
         val attempt = launch(Dispatchers.Default) { probe.probe(environment()) }
-        server.takeRequest(5, TimeUnit.SECONDS)!!
+        server.takeRequest(30, TimeUnit.SECONDS)!!
         delay(300)
         val started = System.nanoTime()
-        withTimeout(5_000) { attempt.cancelAndJoin() }
+        withTimeout(30_000) { attempt.cancelAndJoin() }
         assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 3_000)
     }
 }

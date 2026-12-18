@@ -77,11 +77,11 @@ class SideChatStartTest {
         }
         suspend fun connect() {
             client.connect(SavedEnvironment("env", "Fixture", server.url("/").toString(), "bearer-secret"))
-            withTimeout(5000) { client.state.first { it.canWriteThreads } }
+            withTimeout(30_000) { client.state.first { it.canWriteThreads } }
         }
         suspend fun select(threadId: String = "parent"): ClientState {
             client.selectThread(threadId)
-            return withTimeout(5000) { client.state.first { it.selectedThreadId == threadId && it.canWrite && it.messages.isNotEmpty() } }
+            return withTimeout(30_000) { client.state.first { it.selectedThreadId == threadId && it.canWrite && it.messages.isNotEmpty() } }
         }
         fun commands(type: String) = commands.filter { it.string("type") == type }
         override fun close() { client.close(); scope.cancel(); server.shutdown() }

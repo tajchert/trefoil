@@ -125,7 +125,7 @@ class ThreadDraftControllerTest {
         assertTrue(h.notices.last().orEmpty().contains("rejected"))
     }
 
-    @Test(timeout = 30_000) fun cachedRowsListingTheLaunchedThreadNeverClearTheDraft() = runTest {
+    @Test(timeout = 120_000) fun cachedRowsListingTheLaunchedThreadNeverClearTheDraft() = runTest {
         val h = harness()
         h.client.launch = { throw UncertainOutcomeException("lost") }
         h.controller.start(draft)

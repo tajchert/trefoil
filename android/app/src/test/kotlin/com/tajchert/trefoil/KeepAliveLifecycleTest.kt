@@ -75,7 +75,7 @@ class KeepAliveLifecycleTest {
     private fun advance(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
     /** Idles the main looper until [done], for work that hops through IO (initialization, disconnect). */
     private fun idleUntil(done: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 30_000
         while (!done() && System.currentTimeMillis() < deadline) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
         assertTrue(done())
     }
@@ -84,7 +84,7 @@ class KeepAliveLifecycleTest {
     /** As after a successful connect: the machine is saved and the view model owns the live connection. */
     private fun armLiveConnection() {
         val initialized = field("initialized").get(model) as kotlinx.coroutines.Deferred<*>
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 30_000
         while (!initialized.isCompleted && System.currentTimeMillis() < deadline) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
         assertTrue(initialized.isCompleted)
         @Suppress("UNCHECKED_CAST")

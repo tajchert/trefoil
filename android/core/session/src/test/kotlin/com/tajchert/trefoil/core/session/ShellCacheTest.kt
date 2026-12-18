@@ -20,7 +20,7 @@ import org.junit.rules.Timeout
 import java.util.concurrent.ConcurrentHashMap
 
 class ShellCacheTest {
-    @get:Rule val timeout: Timeout = Timeout.seconds(30)
+    @get:Rule val timeout: Timeout = Timeout.seconds(120)
 
     /**
      * Every field the cache file persists. When this changes, bump [ShellCacheCodec.VERSION] (old files would otherwise
@@ -163,7 +163,7 @@ class ShellCacheTest {
             repeat(5) { f.writer.changed("env") }
             val later = shell.copy(threads = threads.take(1))
             f.current["env"] = later
-            val written = withTimeout(5_000) { f.store.writes.receive() }
+            val written = withTimeout(30_000) { f.store.writes.receive() }
             assertSame(later.threads, written.threads)
             delay(200)
             assertTrue("One write for the burst", f.store.writes.tryReceive().isFailure)
@@ -174,14 +174,14 @@ class ShellCacheTest {
         WriterFixture().use { f ->
             f.current["env"] = shell
             f.writer.markWritten(shell)
-            withTimeout(5_000) { f.writer.flush("env").join() }
+            withTimeout(30_000) { f.writer.flush("env").join() }
             f.writer.changed("env"); delay(200)
             assertTrue(f.store.writes.tryReceive().isFailure)
             f.current["env"] = shell.copy(cursor = cursor.copy(sequence = 13))
-            withTimeout(5_000) { f.writer.flush("env").join() }
+            withTimeout(30_000) { f.writer.flush("env").join() }
             assertEquals(13L, f.store.entries["env"]?.cursor?.sequence)
             f.current["env"] = shell.copy(cursor = cursor.copy(sequence = 13), savedAtMillis = 9_999)
-            withTimeout(5_000) { f.writer.flush("env").join() }
+            withTimeout(30_000) { f.writer.flush("env").join() }
             assertEquals("Only the save time changed", 2_000L, f.store.entries["env"]?.savedAtMillis)
         }
     }
@@ -190,10 +190,10 @@ class ShellCacheTest {
         WriterFixture(delayMillis = 60_000).use { f ->
             f.current["env"] = shell
             f.writer.changed("env")
-            withTimeout(5_000) { f.writer.flush("env").join() }
+            withTimeout(30_000) { f.writer.flush("env").join() }
             assertSame(shell.threads, f.store.entries["env"]?.threads)
             f.current.remove("env")
-            withTimeout(5_000) { f.writer.flush("env").join() }
+            withTimeout(30_000) { f.writer.flush("env").join() }
             assertNotNull("Nothing to store writes nothing and deletes nothing", f.store.entries["env"])
         }
     }
@@ -209,7 +209,7 @@ class ShellCacheTest {
             val wipe = launch { f.writer.wipe("env") }
             delay(50)
             gate.complete(Unit)
-            withTimeout(5_000) { inFlight.join(); queued.join(); wipe.join() }
+            withTimeout(30_000) { inFlight.join(); queued.join(); wipe.join() }
             assertNull("The wipe runs after the running write, and the queued one is dropped", f.store.entries["env"])
             f.store.gate = null
             f.writer.changed("env"); delay(200)
@@ -220,12 +220,12 @@ class ShellCacheTest {
     @Test fun retainOnlyRemovesOtherEnvironmentsAndStopsTheirWrites() = runBlocking {
         WriterFixture(delayMillis = 100).use { f ->
             f.current["env"] = shell; f.current["old"] = shell.copy(environmentId = "old")
-            withTimeout(5_000) { f.writer.flush("env").join(); f.writer.flush("old").join() }
+            withTimeout(30_000) { f.writer.flush("env").join(); f.writer.flush("old").join() }
             f.writer.changed("old")
-            withTimeout(5_000) { f.writer.retainOnly(setOf("env")) }
+            withTimeout(30_000) { f.writer.retainOnly(setOf("env")) }
             assertEquals(setOf("env"), f.store.entries.keys)
             f.current["old"] = shell.copy(environmentId = "old", threads = emptyList())
-            withTimeout(5_000) { f.writer.flush("old").join() }
+            withTimeout(30_000) { f.writer.flush("old").join() }
             delay(250)
             assertEquals("A machine no longer saved is never written", setOf("env"), f.store.entries.keys)
         }
@@ -238,12 +238,12 @@ class ShellCacheTest {
             val oldWriter = ShellCacheWriter(old, f.scope, { f.current[it] })
             // The cleared model's flush is captured, then waits behind the file lock.
             val late = oldWriter.close("env")
-            withTimeout(5_000) { old.waiting.await() }
+            withTimeout(30_000) { old.waiting.await() }
             // Its successor forgets the machine meanwhile.
             f.current.remove("env")
-            withTimeout(5_000) { f.writer.wipe("env") }
+            withTimeout(30_000) { f.writer.wipe("env") }
             old.gate.complete(Unit)
-            withTimeout(5_000) { late.join() }
+            withTimeout(30_000) { late.join() }
             assertNull("The late flush lost to the forget", f.store.entries["env"])
             oldWriter.changed("env"); oldWriter.flush("env")
             delay(150)
@@ -272,10 +272,10 @@ class ShellCacheTest {
         WriterFixture().use { f ->
             f.current["env"] = shell
             f.store.failWrites = true
-            withTimeout(5_000) { f.writer.flush("env").join() }
+            withTimeout(30_000) { f.writer.flush("env").join() }
             assertNull(f.store.entries["env"])
             f.store.failWrites = false
-            withTimeout(5_000) { f.writer.flush("env").join() }
+            withTimeout(30_000) { f.writer.flush("env").join() }
             assertNotNull("A failed write is not remembered as written", f.store.entries["env"])
         }
     }

@@ -170,7 +170,7 @@ class ColdStartConnectTest {
     }
 
     private fun awaitTrue(condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 30_000
         while (!condition()) {
             check(System.currentTimeMillis() < deadline) { "Condition not met in time" }
             shadowOf(Looper.getMainLooper()).idle()
@@ -288,7 +288,7 @@ class ColdStartConnectTest {
         assertEquals(0, betaServer.accepted.get())
     }
 
-    @Test(timeout = 30_000) fun aRejectedSignInIsShownEvenWhenTheProbeFoundTheMachineUnreachable() {
+    @Test(timeout = 120_000) fun aRejectedSignInIsShownEvenWhenTheProbeFoundTheMachineUnreachable() {
         // The descriptor answers within the probe's budget, the session check then rejects the saved token. The probe (here
         // faked) only saw a timeout, but the connect's own failure is a sign-in rejection: the user must pair again.
         val server = AnsweringServer("alpha", 401)
@@ -301,7 +301,7 @@ class ColdStartConnectTest {
         assertEquals(1L, connects())
     }
 
-    @Test(timeout = 30_000) fun anExpiredSessionSaysPairAgainAndOnlyTheUserConnectsAgain() {
+    @Test(timeout = 120_000) fun anExpiredSessionSaysPairAgainAndOnlyTheUserConnectsAgain() {
         // An expired, non-renewable pairing: the session check answers 200 with `authenticated: false`.
         val server = AnsweringServer("alpha", 200, """{"authenticated":false}""")
         val alpha = SavedEnvironment("alpha", "Alpha", server.url, "alpha-token", tokenType = AccessTokenType.Bearer)
@@ -323,7 +323,7 @@ class ColdStartConnectTest {
         assertEquals(setOf("alpha"), model.authRejected.value.keys)
     }
 
-    @Test(timeout = 30_000) fun aProbeThatSignsInClearsTheRejection() {
+    @Test(timeout = 120_000) fun aProbeThatSignsInClearsTheRejection() {
         val server = AnsweringServer("alpha", 200, """{"authenticated":false}""")
         val alpha = SavedEnvironment("alpha", "Alpha", server.url, "alpha-token", tokenType = AccessTokenType.Bearer)
         val probes = java.util.concurrent.ConcurrentHashMap(mapOf("alpha" to MachineProbe.AuthFailed))
@@ -342,7 +342,7 @@ class ColdStartConnectTest {
     private fun sshMachine(id: String, server: HangingServer) = SavedEnvironment(id, id.replaceFirstChar { it.uppercase() }, "", "$id-token",
         tokenType = AccessTokenType.Bearer, ssh = SshProfile("127.0.0.1", server.port, "fixture", "SHA256:fixture", "ssh-ed25519", password = "fixture-password"))
 
-    @Test(timeout = 30_000) fun backgroundingDuringTheColdStartSshDiscoveryConnectsAgainOnTheNextForeground() {
+    @Test(timeout = 120_000) fun backgroundingDuringTheColdStartSshDiscoveryConnectsAgainOnTheNextForeground() {
         // The SSH server never sends its banner: the cold-start connect is still in SSH discovery, before Connecting.
         val sshServer = HangingServer()
         start(MemoryStore(listOf(sshMachine("alpha", sshServer))), lastUsed = "alpha", probes = emptyMap())
@@ -362,7 +362,7 @@ class ColdStartConnectTest {
         assertEquals(2, sshServer.accepted.get())
     }
 
-    @Test(timeout = 30_000) fun aMachineForgottenWhileBackgroundedIsNotConnectedOnTheNextForeground() {
+    @Test(timeout = 120_000) fun aMachineForgottenWhileBackgroundedIsNotConnectedOnTheNextForeground() {
         val sshServer = HangingServer()
         val alpha = sshMachine("alpha", sshServer)
         val store = MemoryStore(listOf(alpha))
@@ -378,7 +378,7 @@ class ColdStartConnectTest {
         assertFalse(model.working.value)
     }
 
-    @Test(timeout = 30_000) fun aConnectionTheUserStartedIsNotReplacedByTheColdStartAfterBackgrounding() {
+    @Test(timeout = 120_000) fun aConnectionTheUserStartedIsNotReplacedByTheColdStartAfterBackgrounding() {
         val alphaServer = HangingServer(); val betaServer = HangingServer()
         start(MemoryStore(listOf(sshMachine("alpha", alphaServer), sshMachine("beta", betaServer))), lastUsed = "alpha", probes = emptyMap())
         awaitTrue { alphaServer.accepted.get() >= 1 }

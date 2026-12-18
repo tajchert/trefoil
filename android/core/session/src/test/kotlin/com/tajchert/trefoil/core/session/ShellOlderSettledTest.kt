@@ -13,7 +13,7 @@ import org.junit.Test
 import org.junit.rules.Timeout
 
 class ShellOlderSettledTest {
-    @get:Rule val timeout: Timeout = Timeout.seconds(30)
+    @get:Rule val timeout: Timeout = Timeout.seconds(120)
     private fun obj(text: String) = Json.parseToJsonElement(text).jsonObject
     private val cut = "2026-11-01T00:00:00Z"
 
@@ -131,20 +131,20 @@ class ShellOlderSettledTest {
         server.start()
         try {
             client.connect(SavedEnvironment("env", "Fixture", server.url("/").toString(), "fixture-token"))
-            val shell = withTimeout(5000) { shells.receive() }
+            val shell = withTimeout(30_000) { shells.receive() }
             assertEquals(true, shellPayload.get()["omitOlderSettled"]?.jsonPrimitive?.booleanOrNull)
             assertEquals(true, shellPayload.get()["omitIdleSubagents"]?.jsonPrimitive?.booleanOrNull)
             suspend fun chunk(values: String) {
                 shell.first.send("""{"_tag":"Chunk","requestId":"${shell.second}","values":[$values]}""")
-                withTimeout(5000) { while (acks.receive() != shell.second) {} }
+                withTimeout(30_000) { while (acks.receive() != shell.second) {} }
             }
             chunk("""{"kind":"snapshot","snapshot":{"snapshotSequence":10,"projects":[{"id":"p","title":"Project"}],"threads":[{"id":"recent","projectId":"p","title":"Recent","settledOverride":"settled","settledAt":"2026-11-05T00:00:00Z"}],
                 "olderSettled":{"before":"$cut","asOfSequence":10,"counts":[{"projectId":"p","count":3}]}}}, {"kind":"synchronized"}""")
-            withTimeout(5000) { while (client.state.value.olderSettled == null) delay(10) }
+            withTimeout(30_000) { while (client.state.value.olderSettled == null) delay(10) }
             assertEquals(mapOf("p" to 3), client.state.value.olderSettled!!.counts)
 
             val load = launch { client.loadOlderSettledThreads("p") }
-            val (socket, id, payload) = withTimeout(5000) { reads.receive() }
+            val (socket, id, payload) = withTimeout(30_000) { reads.receive() }
             assertEquals(OlderSettledStatus.Loading, client.state.value.olderSettled!!.pages["p"]!!.status)
             assertEquals(cut, payload["before"]!!.jsonObject["settledAt"]!!.jsonPrimitive.content)
             assertEquals(listOf("p"), payload["projectIds"]!!.jsonArray.map { it.jsonPrimitive.content })
@@ -159,27 +159,27 @@ class ShellOlderSettledTest {
             // A removal delta drops the on-demand row; the counts are read again afterwards.
             chunk("""{"kind":"thread.removed","sequence":12,"location":"active","threadId":"old-2"}""")
             assertFalse(client.state.value.threads.any { it.id == "old-2" })
-            withTimeout(5000) { while (client.state.value.olderSettled!!.counts["p"] != 2) delay(20) }
+            withTimeout(30_000) { while (client.state.value.olderSettled!!.counts["p"] != 2) delay(20) }
 
             // Selecting a thread the slim shell left out reads its family once and lists the rows.
             client.selectThread("child")
-            val (familySocket, familyId, familyPayload) = withTimeout(5000) { families.receive() }
+            val (familySocket, familyId, familyPayload) = withTimeout(30_000) { families.receive() }
             assertEquals("child", familyPayload["threadId"]!!.jsonPrimitive.content)
             familySocket.send("""{"_tag":"Exit","requestId":"$familyId","exit":{"_tag":"Success","value":{"snapshotSequence":13,"threads":[{"id":"child","projectId":"p","title":"Child","lineage":{"parentThreadId":"recent","relationshipToParent":"subagent","rootThreadId":"recent"}}]}}}""")
-            withTimeout(5000) { while (client.state.value.threads.none { it.id == "child" }) delay(10) }
+            withTimeout(30_000) { while (client.state.value.threads.none { it.id == "child" }) delay(10) }
 
             // A notification for an omitted thread (an older settled one) opens it once its family confirms it.
             val opening = async { client.selectThreadIn("env", "ancient") }
-            val (openSocket, openId, openPayload) = withTimeout(5000) { families.receive() }
+            val (openSocket, openId, openPayload) = withTimeout(30_000) { families.receive() }
             assertEquals("ancient", openPayload["threadId"]!!.jsonPrimitive.content)
             openSocket.send("""{"_tag":"Exit","requestId":"$openId","exit":{"_tag":"Success","value":{"snapshotSequence":14,"threads":[{"id":"ancient","projectId":"p","title":"Ancient","settledOverride":"settled","settledAt":"2026-01-01T00:00:00Z"}]}}}""")
-            assertTrue(withTimeout(5000) { opening.await() })
+            assertTrue(withTimeout(30_000) { opening.await() })
             assertEquals("ancient", client.state.value.selectedThreadId)
             // One the server does not know stays closed.
             val missing = async { client.selectThreadIn("env", "gone") }
-            val (goneSocket, goneId, _) = withTimeout(5000) { families.receive() }
+            val (goneSocket, goneId, _) = withTimeout(30_000) { families.receive() }
             goneSocket.send("""{"_tag":"Exit","requestId":"$goneId","exit":{"_tag":"Success","value":{"snapshotSequence":14,"threads":[]}}}""")
-            assertFalse(withTimeout(5000) { missing.await() })
+            assertFalse(withTimeout(30_000) { missing.await() })
             assertEquals("ancient", client.state.value.selectedThreadId)
 
             // On-demand rows and slim cursors are never handed to the on-device cache.

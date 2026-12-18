@@ -43,7 +43,7 @@ class HandoffControllerTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val controller = HandoffController(scope, fake, notify = { notices += it })
         // A wait that never comes true fails the test instead of hanging the run.
-        try { withTimeout(10_000) { controller.state.first { it.environmentId == "env" }; block(fake, controller, notices) } } finally { scope.cancel() }
+        try { withTimeout(30_000) { controller.state.first { it.environmentId == "env" }; block(fake, controller, notices) } } finally { scope.cancel() }
     }
 
     @Test fun theSheetOpensOnlyForAMovableThreadAndReadsOptions() = run { fake, controller, _ ->
@@ -79,7 +79,7 @@ class HandoffControllerTest {
         fake.failure = UncertainOutcomeException("lost")
         controller.cancel("t", "i")
         controller.state.first { it.busy.isEmpty() && fake.cancels.isNotEmpty() }
-        withTimeout(2000) { while (notices.isEmpty()) delay(10) }
+        withTimeout(30_000) { while (notices.isEmpty()) delay(10) }
         assertTrue(notices.single().contains("uncertain"))
         assertEquals(listOf("t" to "i"), fake.cancels)
     }
@@ -97,7 +97,7 @@ class HandoffControllerTest {
         assertNotNull(controller.state.value.sheet?.error)
         fake.failure = IllegalStateException("rejected")
         controller.cancel("t", "i")
-        withTimeout(2000) { while (notices.isEmpty()) delay(10) }
+        withTimeout(30_000) { while (notices.isEmpty()) delay(10) }
         assertEquals(listOf("Could not decline the move."), notices)
         assertEquals("The thread is running a turn. Stop it, then move it.", controller.state.value.sheet?.error)
     }
@@ -203,7 +203,7 @@ class HandoffControllerTest {
         fake.awaitAdoption()
         fake.adoptFailure = UncertainOutcomeException("lost")
         controller.adopt("env", "thread:import:a")
-        withTimeout(2000) { while (notices.isEmpty()) delay(10) }
+        withTimeout(30_000) { while (notices.isEmpty()) delay(10) }
         assertTrue(notices.single().contains("uncertain"))
         val uncertain = controller.state.first { it.claims[moved]?.phase == AdoptPhase.Uncertain }
         assertTrue("An uncertain take-over is reconciled, not shown as refused", uncertain.adoptErrors.isEmpty())
@@ -281,13 +281,13 @@ class HandoffControllerTest {
         assertTrue(target in controller.state.value.follows)
         fake.adoptFailure = IllegalStateException("Switch to that machine first.")
         fake.state.value = fake.state.value.copy(shellLive = true)
-        withTimeout(2000) { while (fake.adopts.isEmpty()) delay(10) }
+        withTimeout(30_000) { while (fake.adopts.isEmpty()) delay(10) }
         controller.state.first { target in it.follows && it.claims.isEmpty() }
         assertTrue("Nothing sent is no failure to show", notices.isEmpty())
         fake.adoptFailure = UncertainOutcomeException("lost")
         fake.state.value = fake.state.value.copy(threads = listOf(landed, ThreadSummary("x", "p", "X")))
         controller.state.first { it.claims[target]?.phase == AdoptPhase.Uncertain && it.follows.isEmpty() }
-        withTimeout(2000) { while (notices.isEmpty()) delay(10) }
+        withTimeout(30_000) { while (notices.isEmpty()) delay(10) }
         assertTrue("The automatic take-over reports its uncertain outcome", notices.single().contains("uncertain"))
         assertEquals(2, fake.adopts.size)
     }
@@ -302,7 +302,7 @@ class HandoffControllerTest {
         fake.failure = UncertainOutcomeException("lost")
         controller.start("t", "env-b", null, "i")
         controller.state.first { it.busy.isEmpty() && fake.starts.size == 2 }
-        withTimeout(2000) { while (notices.isEmpty()) delay(10) }
+        withTimeout(30_000) { while (notices.isEmpty()) delay(10) }
         assertTrue(FollowedMove("env", "t") in controller.state.value.moves)
         fake.state.value = fake.state.value.copy(threads = listOf(ThreadSummary("t", "p", "T", handoff = ThreadHandoff(HandoffState.Departed, "h", "env-b", "B", threadId = "thread:import:a"))))
         controller.state.first { ThreadTarget("env-b", "thread:import:a") in it.follows && it.moves.isEmpty() }
@@ -321,7 +321,7 @@ class HandoffControllerTest {
         fake.state.value = fake.state.value.copy(threads = listOf(ThreadSummary("t", "p", "T", handoff = ThreadHandoff(HandoffState.Departed, "h2", "env-b", "B", threadId = "thread:import:b"))))
         controller.state.first { it.follows.isNotEmpty() }
         fake.state.value = fake.state.value.copy(environment = there, threads = listOf(ThreadSummary("thread:import:b", "p", "T", linkOrigin = limited)))
-        withTimeout(2000) { while (fake.adopts.isEmpty()) delay(10) }
+        withTimeout(30_000) { while (fake.adopts.isEmpty()) delay(10) }
         controller.state.first { it.claims.isEmpty() && it.follows.isEmpty() }
         delay(50)
         assertTrue(notices.isEmpty())

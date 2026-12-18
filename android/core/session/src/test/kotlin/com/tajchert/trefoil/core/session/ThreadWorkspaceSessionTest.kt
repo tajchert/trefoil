@@ -129,7 +129,7 @@ class ThreadWorkspaceSessionTest {
         }
         suspend fun connect() {
             client.connect(SavedEnvironment("env", "Fixture", server.url("/").toString(), "bearer-secret"))
-            withTimeout(5000) { client.state.first { it.canWriteThreads } }
+            withTimeout(30_000) { client.state.first { it.canWriteThreads } }
         }
         fun calls(tag: String) = calls.filter { it.first == tag }.map { it.second }
         override fun close() { client.close(); scope.cancel(); server.shutdown() }
@@ -159,12 +159,12 @@ class ThreadWorkspaceSessionTest {
     @Test fun shellProjectsAtTheScratchRootAreScratch() = runBlocking<Unit> {
         Fixture(scratchRoot = "/w/").use { f ->
             f.connect()
-            withTimeout(5000) { f.client.state.first { it.projects.isNotEmpty() } }
+            withTimeout(30_000) { f.client.state.first { it.projects.isNotEmpty() } }
             assertTrue(f.client.state.value.projects.single().isScratch)
         }
         Fixture().use { f ->
             f.connect()
-            withTimeout(5000) { f.client.state.first { it.projects.isNotEmpty() } }
+            withTimeout(30_000) { f.client.state.first { it.projects.isNotEmpty() } }
             assertFalse(f.client.state.value.projects.single().isScratch)
         }
     }

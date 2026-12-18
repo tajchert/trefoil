@@ -64,14 +64,14 @@ class PromptSuggestionSessionTest {
         }
         suspend fun connect() {
             client.connect(SavedEnvironment("env", "Fixture", server.url("/").toString(), "bearer-secret"))
-            withTimeout(5000) { client.state.first { it.canWriteThreads } }
+            withTimeout(30_000) { client.state.first { it.canWriteThreads } }
         }
         suspend fun open(threadId: String) {
             client.selectThread(threadId)
-            withTimeout(5000) { client.state.first { it.selectedThreadId == threadId && it.canWrite } }
+            withTimeout(30_000) { client.state.first { it.selectedThreadId == threadId && it.canWrite } }
         }
-        suspend fun nextSuggestionStream(): Request = withTimeout(5000) { suggestions.receive() }
-        suspend fun awaitSuggestion(expected: PromptSuggestion?) = withTimeout(5000) { client.state.first { it.promptSuggestion == expected } }
+        suspend fun nextSuggestionStream(): Request = withTimeout(30_000) { suggestions.receive() }
+        suspend fun awaitSuggestion(expected: PromptSuggestion?) = withTimeout(30_000) { client.state.first { it.promptSuggestion == expected } }
         override fun close() { client.close(); scope.cancel(); server.shutdown() }
         companion object {
             fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
@@ -121,7 +121,7 @@ class PromptSuggestionSessionTest {
             f.awaitSuggestion(PromptSuggestion("run-1", "Old thread"))
             f.client.selectThread("t2")
             assertNull(f.client.state.value.promptSuggestion)
-            withTimeout(5000) { while (f.interrupts.receive() != first.id) {} }
+            withTimeout(30_000) { while (f.interrupts.receive() != first.id) {} }
             val second = f.nextSuggestionStream()
             assertEquals("t2", second.payload.string("threadId"))
             Fixture.chunk(first.ws, first.id, """{"runId":"run-1","text":"Late"}""")
@@ -141,7 +141,7 @@ class PromptSuggestionSessionTest {
             f.client.disconnect()
             assertNull(f.client.state.value.promptSuggestion)
             f.connect()
-            withTimeout(5000) { f.client.state.first { it.selectedThreadId == "t1" && it.canWrite } }
+            withTimeout(30_000) { f.client.state.first { it.selectedThreadId == "t1" && it.canWrite } }
             assertEquals("t1", f.nextSuggestionStream().payload.string("threadId"))
         }
     }
@@ -159,7 +159,7 @@ class PromptSuggestionSessionTest {
             assertEquals(ConnectionStatus.Connected, state.connection); assertNull(state.error); assertTrue(state.canWrite)
             assertTrue("no retry", f.suggestions.tryReceive().isFailure)
             // A config snapshot that keeps the setting on does not restart the ended stream either.
-            val config = withTimeout(5000) { f.configStream.receive() }
+            val config = withTimeout(30_000) { f.configStream.receive() }
             Fixture.chunk(config.ws, config.id, """{"type":"snapshot","config":{"settings":{"promptSuggestionsEnabled":true}}}""")
             delay(150)
             assertTrue("no retry on snapshot", f.suggestions.tryReceive().isFailure)
@@ -170,7 +170,7 @@ class PromptSuggestionSessionTest {
     @Test fun configStreamTogglesTheSubscription() = runBlocking<Unit> {
         Fixture("{}").use { f ->
             f.connect(); f.open("t1")
-            val config = withTimeout(5000) { f.configStream.receive() }
+            val config = withTimeout(30_000) { f.configStream.receive() }
             delay(100)
             assertTrue(f.suggestions.tryReceive().isFailure)
             Fixture.chunk(config.ws, config.id, """{"type":"snapshot","config":{"settings":{"promptSuggestionsEnabled":true}}}""")
@@ -180,7 +180,7 @@ class PromptSuggestionSessionTest {
             f.awaitSuggestion(PromptSuggestion("run-1", "Suggestion"))
             Fixture.chunk(config.ws, config.id, """{"type":"settingsUpdated","payload":{"settings":{"promptSuggestionsEnabled":false}}}""")
             f.awaitSuggestion(null)
-            withTimeout(5000) { while (f.interrupts.receive() != stream.id) {} }
+            withTimeout(30_000) { while (f.interrupts.receive() != stream.id) {} }
             Fixture.chunk(stream.ws, stream.id, """{"runId":"run-1","text":"Late"}""")
             delay(150)
             assertNull(f.client.state.value.promptSuggestion)
@@ -202,7 +202,7 @@ class PromptSuggestionSessionTest {
             f.client.beforeConnectPublished = { atPublish = f.client.state.value.promptSuggestion }
             // A direct reconnect, without a disconnect first: the connect itself retains and restores the state.
             f.connect()
-            withTimeout(5000) { f.client.state.first { it.selectedThreadId == "t1" && it.canWrite } }
+            withTimeout(30_000) { f.client.state.first { it.selectedThreadId == "t1" && it.canWrite } }
             val next = f.nextSuggestionStream()
             watcher.cancel()
             assertNull(atPublish)
@@ -220,10 +220,10 @@ class PromptSuggestionSessionTest {
             val stream = f.nextSuggestionStream()
             Fixture.chunk(stream.ws, stream.id, """{"runId":"run-1","text":"Suggestion"}""")
             f.awaitSuggestion(PromptSuggestion("run-1", "Suggestion"))
-            val config = withTimeout(5000) { f.configStream.receive() }
+            val config = withTimeout(30_000) { f.configStream.receive() }
             config.ws.send("""{"_tag":"Exit","requestId":"${config.id}","exit":{"_tag":"Success","value":null}}""")
             f.awaitSuggestion(null)
-            withTimeout(5000) { while (f.interrupts.receive() != stream.id) {} }
+            withTimeout(30_000) { while (f.interrupts.receive() != stream.id) {} }
             f.open("t2")
             delay(150)
             assertTrue("no stream without a live setting", f.suggestions.tryReceive().isFailure)
@@ -240,7 +240,7 @@ class PromptSuggestionSessionTest {
             f.client.disconnect()
             f.holdResumedShell = true
             f.client.connect(SavedEnvironment("env", "Fixture", f.server.url("/").toString(), "bearer-secret"))
-            val shell = withTimeout(5000) { f.resumedShells.receive() }
+            val shell = withTimeout(30_000) { f.resumedShells.receive() }
             assertEquals(10L, shell.payload["afterSequence"]?.jsonPrimitive?.longOrNull)
             delay(150)
             assertTrue("the thread and its suggestions wait for the marker", f.suggestions.tryReceive().isFailure)

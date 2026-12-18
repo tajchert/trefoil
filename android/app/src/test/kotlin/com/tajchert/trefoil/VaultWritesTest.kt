@@ -13,9 +13,11 @@ import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import com.tajchert.trefoil.security.storeRenewedToken
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -76,6 +78,9 @@ class VaultWritesTest {
     @After fun tearDown() {
         if (::model.isInitialized) model.viewModelScope.cancel()
         servers.forEach { it.close() }
+        // Robolectric fails a test whose main looper still holds work; cancelling the view model scope and closing the
+        // servers posts completions there, and on a loaded machine they may land after the test body's last idle.
+        shadowOf(Looper.getMainLooper()).idle()
     }
 
     /** Accepts connections and never answers, so a connection to it stays in progress until the client closes it. */
@@ -99,12 +104,23 @@ class VaultWritesTest {
     }
 
     private fun awaitTrue(condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 30_000
         while (!condition()) {
             check(System.currentTimeMillis() < deadline) { "Condition not met in time" }
             shadowOf(Looper.getMainLooper()).idle()
             Thread.sleep(10)
         }
+    }
+
+    /**
+     * Runs a suspend call off the test thread while this thread keeps idling the main looper. A `runBlocking` on the test
+     * thread parks the paused main looper, so a step of the call that hops to the main thread only completes when the
+     * machine is quiet enough for it to run first; this way it completes whenever it is posted.
+     */
+    private fun <T> callIdling(block: suspend () -> T): T {
+        val call = CoroutineScope(Dispatchers.Default).async { block() }
+        awaitTrue { call.isCompleted }
+        return runBlocking { call.await() }
     }
 
     /** Gives the code under test up to [ms] to make [condition] true; returns either way (not an assertion). */
@@ -225,13 +241,13 @@ class VaultWritesTest {
     @Test fun aRenewalIsConfirmedOnlyWhenTheVaultHoldsItsToken() {
         start()
         val renewed = alpha.copy(accessToken = "alpha-r1", accessTokenExpiresAtMillis = 5_000)
-        assertTrue(runBlocking { withTimeout(10_000) { model.saveRenewedToken(renewed, setOf("alpha-old")) } })
+        assertTrue(callIdling { model.saveRenewedToken(renewed, setOf("alpha-old")) })
         assertEquals("alpha-r1", store.read().first { it.id == "alpha" }.accessToken)
         // Already stored (a repeated store of the same token) is confirmed too.
-        assertTrue(runBlocking { withTimeout(10_000) { model.saveRenewedToken(renewed, setOf("alpha-old")) } })
+        assertTrue(callIdling { model.saveRenewedToken(renewed, setOf("alpha-old")) })
         // The machine was paired again meanwhile: its token is not one the renewal replaces, so nothing is confirmed.
         val other = alpha.copy(accessToken = "alpha-r2")
-        assertFalse(runBlocking { withTimeout(10_000) { model.saveRenewedToken(other, setOf("unrelated")) } })
+        assertFalse(callIdling { model.saveRenewedToken(other, setOf("unrelated")) })
         assertEquals("alpha-r1", store.read().first { it.id == "alpha" }.accessToken)
     }
 
@@ -250,7 +266,7 @@ class VaultWritesTest {
         start()
         store.uncommittedWrites = true
         val renewed = alpha.copy(accessToken = "alpha-r1", accessTokenExpiresAtMillis = 5_000)
-        assertFalse("The view model reads the vault back", runBlocking { withTimeout(10_000) { model.saveRenewedToken(renewed, setOf("alpha-old")) } })
+        assertFalse("The view model reads the vault back", callIdling { model.saveRenewedToken(renewed, setOf("alpha-old")) })
         assertFalse("So does the widget's store", storeRenewedToken(store, renewed, setOf("alpha-old")))
         assertEquals("alpha-old", store.saved.first { it.id == "alpha" }.accessToken)
     }

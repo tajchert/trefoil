@@ -97,7 +97,7 @@ class McpSignInSessionTest {
         }
         suspend fun connect(ready: (ClientState) -> Boolean = { it.canWriteThreads }) {
             client.connect(SavedEnvironment("env", "Fixture", server.url("/").toString(), "bearer-secret"))
-            withTimeout(5000) { client.state.first(ready) }
+            withTimeout(30_000) { client.state.first(ready) }
         }
         fun calls(tag: String) = calls.filter { it.first == tag }.map { it.second }
         override fun close() { client.close(); scope.cancel(); server.shutdown() }
@@ -112,7 +112,7 @@ class McpSignInSessionTest {
     @Test fun startThenCompleteAreEachSentOnce() = runBlocking<Unit> {
         Fixture().use { f ->
             f.connect()
-            withTimeout(5000) { f.client.state.first { it.canManageProviders } }
+            withTimeout(30_000) { f.client.state.first { it.canManageProviders } }
             assertEquals(McpSignInStart("https://auth.example/a", null), f.client.startMcpSignIn("env", target))
             assertEquals("2026-12-01T10:00:00.000Z", f.client.completeMcpSignIn("env", target, "http://127.0.0.1:1/cb?code=c"))
             assertEquals(listOf(json("""{"threadId":"t","providerThreadId":"pt","server":"linear"}""")), f.calls("provider.mcpSignIn.start"))
@@ -145,7 +145,7 @@ class McpSignInSessionTest {
     @Test fun aRefusalShowsTheDetailAndKeepsTheSession() = runBlocking<Unit> {
         Fixture().use { f ->
             f.connect()
-            withTimeout(5000) { f.client.state.first { it.canManageProviders } }
+            withTimeout(30_000) { f.client.state.first { it.canManageProviders } }
             f.reply = { null }
             val error = runCatching { f.client.completeMcpSignIn("env", target, "http://127.0.0.1/cb") }.exceptionOrNull()
             assertTrue("$error", error is McpSignInRefused)
@@ -164,7 +164,7 @@ class McpSignInSessionTest {
         )
         for ((answer, cause) in cases) Fixture(requestTimeoutMillis = 2_000).use { f ->
             f.connect()
-            withTimeout(5000) { f.client.state.first { it.canManageProviders } }
+            withTimeout(30_000) { f.client.state.first { it.canManageProviders } }
             if (cause.isNotEmpty()) f.failure = cause
             f.reply = { answer }
             val error = runCatching { f.client.startMcpSignIn("env", target) }.exceptionOrNull()

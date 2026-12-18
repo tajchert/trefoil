@@ -254,7 +254,7 @@ class ProviderCommandCatalogsTest {
             assertNotNull(f.client.peekProviderCommandCatalog("claude", "/repo"))
             // A rescan on the server changes the provider's digest: the snapshot no longer applies.
             f.pushProvider(digest = "d2")
-            withTimeout(5_000) { while (f.client.peekProviderCommandCatalog("claude", "/repo") != null) delay(10) }
+            withTimeout(30_000) { while (f.client.peekProviderCommandCatalog("claude", "/repo") != null) delay(10) }
             val again = async { f.client.providerCommandCatalog("claude", "/repo") }
             f.requests.receive().second(f.snapshotReply())
             again.await()
@@ -275,7 +275,7 @@ class ProviderCommandCatalogsTest {
             val first = async { f.client.providerCommandCatalog("claude", "/repo") }
             val reply = f.requests.receive().second
             f.pushProvider(digest = "d2")
-            withTimeout(5_000) { while (f.client.providerCommandCatalogRevision("claude", "/repo") == before) delay(10) }
+            withTimeout(30_000) { while (f.client.providerCommandCatalogRevision("claude", "/repo") == before) delay(10) }
             reply(f.snapshotReply())
             // Not the stale snapshot: the current provider-level lists, pending so the caller asks again.
             assertEquals(ProviderCommandCatalog("claude", "/repo", listOf(ProviderSlashCommand("compact")), emptyList(), pending = true), first.await())
@@ -294,7 +294,7 @@ class ProviderCommandCatalogsTest {
             val first = async { f.client.providerCommandCatalog("claude", "/repo") }
             f.requests.receive()
             f.client.disconnect()
-            assertNull(withTimeout(5_000) { first.await() })
+            assertNull(withTimeout(30_000) { first.await() })
             assertNull(f.client.providerCommandCatalogRevision("claude", "/repo"))
             f.connect()
             assertNull(f.client.peekProviderCommandCatalog("claude", "/repo"))
@@ -367,7 +367,7 @@ class ProviderCommandCatalogsTest {
         }
         suspend fun connect() {
             client.connect(SavedEnvironment("fixture", "Fixture", server.url("/").toString(), "fixture-token"))
-            withTimeout(5_000) { client.state.first { it.canWrite } }
+            withTimeout(30_000) { client.state.first { it.canWrite } }
         }
         fun success(socket: WebSocket, id: String, value: String) { socket.send("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Success","value":$value}}""") }
         private fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)

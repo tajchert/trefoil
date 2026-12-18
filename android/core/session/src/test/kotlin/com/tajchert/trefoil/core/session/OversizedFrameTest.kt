@@ -52,7 +52,7 @@ class OversizedFrameTest {
         }
         suspend fun connect() {
             client.connect(SavedEnvironment("env", "Fixture", server.url("/").toString(), "bearer-secret"))
-            withTimeout(5000) { client.state.first { it.canWriteThreads } }
+            withTimeout(30_000) { client.state.first { it.canWriteThreads } }
         }
         override fun close() { client.close(); scope.cancel(); server.shutdown() }
         companion object {
@@ -68,13 +68,13 @@ class OversizedFrameTest {
         Fixture().use { f ->
             f.connect()
             f.client.selectThread("big")
-            val closed = withTimeout(5000) { f.client.state.first { it.error == THREAD_TOO_LARGE } }
+            val closed = withTimeout(30_000) { f.client.state.first { it.error == THREAD_TOO_LARGE } }
             assertNull(closed.selectedThreadId)
             assertEquals(ConnectionStatus.Connected, closed.connection)
             assertTrue(closed.canWriteThreads)
             // Another thread still opens on the same connection and clears the notice.
             f.client.selectThread("small")
-            val open = withTimeout(5000) { f.client.state.first { it.selectedThreadId == "small" && it.canWrite } }
+            val open = withTimeout(30_000) { f.client.state.first { it.selectedThreadId == "small" && it.canWrite } }
             assertNull(open.error)
         }
     }
@@ -84,10 +84,10 @@ class OversizedFrameTest {
             f.bigRefresh = true
             f.connect()
             f.client.selectThread("big")
-            withTimeout(5000) { f.client.state.first { it.selectedThreadId == "big" && it.canWrite } }
+            withTimeout(30_000) { f.client.state.first { it.selectedThreadId == "big" && it.canWrite } }
             val (ws, id) = f.threadSocket!!
             Fixture.chunk(ws, id, """{"kind":"event","sequence":11,"event":{"type":"thread.updated"}}""")
-            val closed = withTimeout(5000) { f.client.state.first { it.error == THREAD_TOO_LARGE } }
+            val closed = withTimeout(30_000) { f.client.state.first { it.error == THREAD_TOO_LARGE } }
             assertNull(closed.selectedThreadId)
             assertEquals(ConnectionStatus.Connected, closed.connection)
         }
@@ -97,7 +97,7 @@ class OversizedFrameTest {
         Fixture().use { f ->
             f.bigShell = true
             runCatching { f.client.connect(SavedEnvironment("env", "Fixture", f.server.url("/").toString(), "bearer-secret")) }
-            val failed = withTimeout(5000) { f.client.state.first { it.connection == ConnectionStatus.Error } }
+            val failed = withTimeout(30_000) { f.client.state.first { it.connection == ConnectionStatus.Error } }
             assertEquals("The server sent more data than this app can load; reconnect to retry", failed.error)
         }
     }

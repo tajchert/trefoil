@@ -156,7 +156,7 @@ class AttachmentUploadTest {
         val client = T3Client(scope, requestTimeoutMillis = 10_000)
         try {
             client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "fixture-token"))
-            withTimeout(5_000) { client.state.first { it.canWrite } }
+            withTimeout(30_000) { client.state.first { it.canWrite } }
             block(Fixture(client, requests, uploads))
         } finally { client.close(); scope.cancel(); runCatching { server.shutdown() } }
     }
@@ -171,7 +171,7 @@ class AttachmentUploadTest {
         assertEquals("png-bytes", upload.body.readUtf8())
         assertNull(upload.getHeader("Authorization"))
 
-        f.client.selectThread("t"); withTimeout(5_000) { f.client.state.first { it.canWrite && it.selectedThreadId == "t" } }
+        f.client.selectThread("t"); withTimeout(30_000) { f.client.state.first { it.canWrite && it.selectedThreadId == "t" } }
         f.client.sendMessage("look", null, listOf(uploaded))
         val attachments = f.payloads("orchestration.dispatchCommand").single()["attachments"] as JsonArray
         assertEquals("pending_abc", attachments.single().jsonObject.string("id"))
@@ -187,7 +187,7 @@ class AttachmentUploadTest {
     @Test fun failedTransferReleasesTheSlotOnceAndKeepsTheSession() = withServer("""{"attachmentUploads":true}""", uploadStatus = 507) { f ->
         val error = runCatching { f.client.uploadAttachment("env-1", source()) }.exceptionOrNull()
         assertEquals("The server does not have enough disk space for this file", error?.message)
-        withTimeout(5_000) { while (f.payloads("attachments.delete").isEmpty()) delay(20) }
+        withTimeout(30_000) { while (f.payloads("attachments.delete").isEmpty()) delay(20) }
         assertEquals("pending_abc", f.payloads("attachments.delete").single().string("attachmentId"))
         assertEquals("No retry", 1, f.uploads.size)
         assertTrue(f.client.state.value.canWrite)

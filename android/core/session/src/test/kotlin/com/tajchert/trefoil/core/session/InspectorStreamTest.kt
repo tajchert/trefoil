@@ -73,15 +73,15 @@ class InspectorStreamTest {
         }
         suspend fun connect() {
             client.connect(SavedEnvironment("env", "Fixture", server.url("/").toString(), "bearer-secret"))
-            withTimeout(5000) { client.state.first { it.canWriteThreads } }
+            withTimeout(30_000) { client.state.first { it.canWriteThreads } }
         }
         suspend fun selectParent(): ClientState {
             client.selectThread("parent")
-            return withTimeout(5000) { client.state.first { it.selectedThreadId == "parent" && it.canWrite && it.messages.isNotEmpty() } }
+            return withTimeout(30_000) { client.state.first { it.selectedThreadId == "parent" && it.canWrite && it.messages.isNotEmpty() } }
         }
         suspend fun inspector(predicate: (InspectorThread) -> Boolean): InspectorThread =
-            withTimeout(5000) { client.state.first { s -> s.inspector?.let(predicate) == true } }.inspector!!
-        suspend fun awaitInterrupt(id: String) = withTimeout(5000) { while (id !in interrupts) delay(10) }
+            withTimeout(30_000) { client.state.first { s -> s.inspector?.let(predicate) == true } }.inspector!!
+        suspend fun awaitInterrupt(id: String) = withTimeout(30_000) { while (id !in interrupts) delay(10) }
         override fun close() { client.close(); scope.cancel(); server.shutdown() }
         companion object {
             const val LIMIT = 4096
@@ -187,7 +187,7 @@ class InspectorStreamTest {
             assertFalse(stale.ready)
             assertEquals("Side hello", stale.messages.single().text)
             f.connect()
-            withTimeout(5000) { f.client.state.first { it.selectedThreadId == "parent" && it.canWrite } }
+            withTimeout(30_000) { f.client.state.first { it.selectedThreadId == "parent" && it.canWrite } }
             assertEquals(1, f.subscribed.count { it == "side" })
         }
     }

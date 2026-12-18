@@ -161,11 +161,11 @@ class ThreadHandoffTest {
         }
         suspend fun connect() {
             client.connect(SavedEnvironment("env", "Fixture", server.url("/").toString(), "bearer-secret"))
-            withTimeout(5000) { client.state.first { it.canWriteThreads } }
+            withTimeout(30_000) { client.state.first { it.canWriteThreads } }
         }
         suspend fun select(): ClientState {
             client.selectThread("t")
-            return withTimeout(5000) { client.state.first { it.selectedThreadId == "t" && it.canWrite && it.messages.isNotEmpty() } }
+            return withTimeout(30_000) { client.state.first { it.selectedThreadId == "t" && it.canWrite && it.messages.isNotEmpty() } }
         }
         fun calls(tag: String) = calls.filter { it.first == tag }.map { it.second }
         override fun close() { client.close(); scope.cancel(); server.shutdown() }

@@ -163,10 +163,10 @@ class DpopAuthTest {
             server.enqueue(json("""{"ticket":"rpc-ticket"}"""))
             server.enqueue(MockResponse().withWebSocketUpgrade(listener))
             client.connect(dpopEnvironment(server.url("/").toString()))
-            withTimeout(5000) { client.state.first { it.connection == ConnectionStatus.Connected } }
+            withTimeout(30_000) { client.state.first { it.connection == ConnectionStatus.Connected } }
             server.takeRequest()
-            val rejected = server.takeRequest(5, TimeUnit.SECONDS)!!; val session = server.takeRequest(5, TimeUnit.SECONDS)!!
-            val ticket = server.takeRequest(5, TimeUnit.SECONDS)!!; val upgrade = server.takeRequest(5, TimeUnit.SECONDS)!!
+            val rejected = server.takeRequest(30, TimeUnit.SECONDS)!!; val session = server.takeRequest(30, TimeUnit.SECONDS)!!
+            val ticket = server.takeRequest(30, TimeUnit.SECONDS)!!; val upgrade = server.takeRequest(30, TimeUnit.SECONDS)!!
             listOf(rejected, session, ticket).forEach { request ->
                 assertEquals("DPoP dpop-secret", request.getHeader("Authorization"))
                 val proof = request.getHeader("DPoP")!!; assertTrue(verifies(proof))

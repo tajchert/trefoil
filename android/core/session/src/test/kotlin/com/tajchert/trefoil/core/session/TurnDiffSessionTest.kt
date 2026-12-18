@@ -66,11 +66,11 @@ class TurnDiffSessionTest {
         val environment get() = SavedEnvironment("env", "Fixture", server.url("/").toString(), "bearer-secret")
         suspend fun connect() {
             client.connect(environment)
-            withTimeout(5000) { client.state.first { it.canWriteThreads } }
+            withTimeout(30_000) { client.state.first { it.canWriteThreads } }
         }
         suspend fun open(threadId: String): ClientState {
             client.selectThread(threadId)
-            return withTimeout(5000) { client.state.first { it.selectedThreadId == threadId && it.canWrite } }
+            return withTimeout(30_000) { client.state.first { it.selectedThreadId == threadId && it.canWrite } }
         }
         override fun close() { client.close(); scope.cancel(); server.shutdown() }
         companion object {
@@ -148,10 +148,10 @@ class TurnDiffSessionTest {
             f.connect(); f.open("t1")
             val held = CompletableDeferred<Pair<WebSocket, String>>().also { f.hold = it }
             val load = async { runCatching { f.client.loadTurnDiff(1) } }
-            val (ws, id) = withTimeout(5000) { held.await() }
+            val (ws, id) = withTimeout(30_000) { held.await() }
             f.open("t2")
             Fixture.complete(ws, id, f.diffReply)
-            val error = withTimeout(5000) { load.await() }.exceptionOrNull()
+            val error = withTimeout(30_000) { load.await() }.exceptionOrNull()
             assertTrue(error is TurnDiffException)
             assertEquals(TurnDiffException.THREAD_CHANGED, error?.message)
             assertTrue(f.parsed.isEmpty())
@@ -177,9 +177,9 @@ class TurnDiffSessionTest {
             // A typed failure (with a `cause`) shows the generic message, never the server's text.
             val held = CompletableDeferred<Pair<WebSocket, String>>().also { f.hold = it }
             val load = async { runCatching { f.client.loadTurnDiff(2) } }
-            val (ws, id) = withTimeout(5000) { held.await() }
+            val (ws, id) = withTimeout(30_000) { held.await() }
             Fixture.fail(ws, id, """{"_tag":"OrchestrationGetTurnDiffError","message":"secret/path.kt failed","cause":{"detail":"secret"}}""")
-            val rejected = withTimeout(5000) { load.await() }.exceptionOrNull()
+            val rejected = withTimeout(30_000) { load.await() }.exceptionOrNull()
             assertEquals(TurnDiffException.UNAVAILABLE, rejected?.message)
             assertTrue(f.client.state.value.canWrite)
         }

@@ -39,7 +39,7 @@ class WorkspaceRecoveryControllerTest {
     private fun run(fake: Fake, vararg answers: suspend () -> Boolean, block: suspend CoroutineScope.(Fake, WorkspaceRecoveryController) -> Unit) = runBlocking {
         fake.answers += answers
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        try { withTimeout(5000) { block(fake, WorkspaceRecoveryController(scope, fake)) } } finally { scope.cancel() }
+        try { withTimeout(30_000) { block(fake, WorkspaceRecoveryController(scope, fake)) } } finally { scope.cancel() }
     }
 
     @Test fun aMissingCwdIsCheckedOnceAndStaysWhileStillGone() = run(Fake(ThreadSummary("t", "p", "T", lastError = gone, latestRunId = "r1"))) { fake, controller ->

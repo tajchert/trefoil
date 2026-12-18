@@ -53,14 +53,14 @@ class HtmlPreviewThemeSessionTest {
         }
         suspend fun connect() {
             client.connect(SavedEnvironment("env", "Fixture", server.url("/").toString(), "bearer-secret"))
-            withTimeout(5000) { client.state.first { it.canWriteThreads } }
+            withTimeout(30_000) { client.state.first { it.canWriteThreads } }
         }
         suspend fun open(threadId: String) {
             client.selectThread(threadId)
-            withTimeout(5000) { client.state.first { it.selectedThreadId == threadId && it.canWrite } }
+            withTimeout(30_000) { client.state.first { it.selectedThreadId == threadId && it.canWrite } }
         }
-        suspend fun nextStream(): Request = withTimeout(5000) { themes.receive() }
-        suspend fun interrupted(id: String) = withTimeout(5000) { while (interrupts.receive() != id) {} }
+        suspend fun nextStream(): Request = withTimeout(30_000) { themes.receive() }
+        suspend fun interrupted(id: String) = withTimeout(30_000) { while (interrupts.receive() != id) {} }
         suspend fun assertNoStream() { delay(150); assertTrue("no stream", themes.tryReceive().isFailure) }
         override fun close() { client.close(); scope.cancel(); server.shutdown() }
         companion object {
@@ -132,7 +132,7 @@ class HtmlPreviewThemeSessionTest {
             f.client.disconnect()
             f.assertNoStream()
             f.connect()
-            withTimeout(5000) { f.client.state.first { it.selectedThreadId == "t1" && it.canWrite } }
+            withTimeout(30_000) { f.client.state.first { it.selectedThreadId == "t1" && it.canWrite } }
             assertEquals(payload("t1", dark), f.nextStream().payload)
         }
     }

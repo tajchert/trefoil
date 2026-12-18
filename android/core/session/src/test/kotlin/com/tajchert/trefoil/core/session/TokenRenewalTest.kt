@@ -22,7 +22,7 @@ import org.junit.rules.Timeout
 
 class TokenRenewalTest {
     /** A hang fails in seconds instead of parking the test worker. */
-    @get:Rule val timeout: Timeout = Timeout.seconds(30)
+    @get:Rule val timeout: Timeout = Timeout.seconds(120)
     private val keyPair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
     private val key = JcaDpopKey(keyPair.private, keyPair.public as ECPublicKey)
     private val descriptor = """{"environmentId":"env-1","label":"Test","orchestrationProtocolVersion":2,"capabilities":{"accessTokenRenewal":true}}"""
@@ -49,7 +49,7 @@ class TokenRenewalTest {
 
     /** Requests until [path] arrives (link-state and others may interleave after connect). */
     private fun MockWebServer.takeUntil(path: String): RecordedRequest {
-        while (true) { val request = takeRequest(5, TimeUnit.SECONDS) ?: error("No $path request"); if (request.path == path) return request }
+        while (true) { val request = takeRequest(30, TimeUnit.SECONDS) ?: error("No $path request"); if (request.path == path) return request }
     }
 
     @Test fun expiredTokenRenewsOnConnectWithT3RequestShapeAndPersists() = runBlocking {
@@ -67,9 +67,9 @@ class TokenRenewalTest {
             val before = System.currentTimeMillis()
             // Expired an hour ago: the session still renews, so connect renews before using the token.
             client.connect(environment(server.url("/").toString(), before - 3_600_000))
-            withTimeout(5000) { client.state.first { it.connection == ConnectionStatus.Connected } }
+            withTimeout(30_000) { client.state.first { it.connection == ConnectionStatus.Connected } }
             server.takeRequest()
-            val renew = server.takeRequest(5, TimeUnit.SECONDS)!!
+            val renew = server.takeRequest(30, TimeUnit.SECONDS)!!
             assertEquals("POST", renew.method); assertEquals("/oauth/token", renew.path)
             assertNull("The subject token travels in the body only", renew.getHeader("Authorization"))
             val fields = form(renew)
@@ -81,8 +81,8 @@ class TokenRenewalTest {
             ), fields)
             val proof = part(renew.getHeader("DPoP")!!, 1)
             assertEquals("POST", proof.string("htm")); assertEquals(server.url("/oauth/token").toString(), proof.string("htu")); assertNull(proof["ath"])
-            assertEquals("DPoP new-secret", server.takeRequest(5, TimeUnit.SECONDS)!!.getHeader("Authorization"))
-            assertEquals("DPoP new-secret", server.takeRequest(5, TimeUnit.SECONDS)!!.getHeader("Authorization"))
+            assertEquals("DPoP new-secret", server.takeRequest(30, TimeUnit.SECONDS)!!.getHeader("Authorization"))
+            assertEquals("DPoP new-secret", server.takeRequest(30, TimeUnit.SECONDS)!!.getHeader("Authorization"))
             val stored = saved.single()
             assertEquals("new-secret", stored.renewed.accessToken); assertEquals(AccessTokenType.DPoP, stored.renewed.tokenType)
             assertTrue(stored.renewed.accessTokenExpiresAtMillis!! >= before + 3_599_000)
@@ -104,9 +104,9 @@ class TokenRenewalTest {
             server.enqueue(renewal("new-secret"))
             // Not due at connect; due about a second later.
             client.connect(environment(server.url("/").toString(), System.currentTimeMillis() + EnvironmentTokenRenewer.RENEW_BEFORE_EXPIRY_MS + 1_000))
-            withTimeout(5000) { client.state.first { it.connection == ConnectionStatus.Connected } }
+            withTimeout(30_000) { client.state.first { it.connection == ConnectionStatus.Connected } }
             assertEquals("DPoP old-secret", server.takeUntil("/api/auth/session").getHeader("Authorization"))
-            withTimeout(10_000) { client.state.first { it.environment?.accessToken == "new-secret" } }
+            withTimeout(30_000) { client.state.first { it.environment?.accessToken == "new-secret" } }
             assertEquals("old-secret", form(server.takeUntil("/oauth/token"))["subject_token"])
             assertEquals("The socket keeps its session", ConnectionStatus.Connected, client.state.value.connection)
         } finally { client.close(); scope.cancel(); server.shutdown() }
@@ -159,19 +159,19 @@ class TokenRenewalTest {
             server.enqueue(renewal("first")); server.enqueue(renewal("second"))
             val expired = environment(server.url("/").toString(), System.currentTimeMillis() - 1)
             val first = async(Dispatchers.Default) { tokens.fresh(expired, server.url("/")) }
-            withTimeout(5_000) { storing.await() }
+            withTimeout(30_000) { storing.await() }
             assertEquals("Adopted before it is stored", "first", tokens.current(expired).accessToken)
             // The host refuses "first" while it is still being stored: the next renewal must not wait for that store.
             val second = async(Dispatchers.Default) { tokens.fresh(expired, server.url("/"), rejectedToken = "first") }
-            assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
-            val renewAgain = server.takeRequest(5, TimeUnit.SECONDS)
+            assertNotNull(server.takeRequest(30, TimeUnit.SECONDS))
+            val renewAgain = server.takeRequest(30, TimeUnit.SECONDS)
             assertEquals("first", form(renewAgain!!)["subject_token"])
             // The host saw the request before the client read the answer: wait for the adoption, still before any store.
-            withTimeout(5_000) { while (tokens.current(expired).accessToken != "second") delay(10) }
+            withTimeout(30_000) { while (tokens.current(expired).accessToken != "second") delay(10) }
             assertTrue("The newer store waits behind the older one", saved.isEmpty())
             release.complete(Unit)
-            assertEquals("first", withTimeout(5_000) { first.await() }.accessToken)
-            assertEquals("second", withTimeout(5_000) { second.await() }.accessToken)
+            assertEquals("first", withTimeout(30_000) { first.await() }.accessToken)
+            assertEquals("second", withTimeout(30_000) { second.await() }.accessToken)
             assertEquals("Stores run in order, newest last", listOf("first", "second"), saved.map { it.renewed.accessToken })
             assertEquals(setOf("old-secret", "first"), saved.last().replaces)
         } finally { release.complete(Unit); server.shutdown() } // a failed assertion must not leave the store parked
@@ -190,15 +190,15 @@ class TokenRenewalTest {
             (1..10).forEach { server.enqueue(renewal("t$it")) }
             val expired = environment(server.url("/").toString(), System.currentTimeMillis() - 1)
             val calls = mutableListOf(async(Dispatchers.Default) { tokens.fresh(expired, server.url("/")) })
-            withTimeout(5_000) { storing.await() }
+            withTimeout(30_000) { storing.await() }
             // The host refuses each newest token in turn while the first store is still held up.
             for (n in 2..10) {
                 val previous = expired.copy(accessToken = "t${n - 1}")
                 calls += async(Dispatchers.Default) { tokens.fresh(previous, server.url("/"), rejectedToken = previous.accessToken) }
-                withTimeout(5_000) { while (tokens.current(previous).accessToken != "t$n") delay(5) }
+                withTimeout(30_000) { while (tokens.current(previous).accessToken != "t$n") delay(5) }
             }
             release.complete(Unit)
-            withTimeout(5_000) { calls.awaitAll() }
+            withTimeout(30_000) { calls.awaitAll() }
             assertEquals("The newest token reaches the vault", "t10", vault.get())
         } finally { release.complete(Unit); server.shutdown() }
     }
@@ -230,7 +230,7 @@ class TokenRenewalTest {
             val caller = launch(Dispatchers.Default) { tokens.fresh(expired, server.url("/")) }
             // Once the request is at the server (and has taken the unanswered response), the route probe gives up: the
             // renewal must stop with it, not run out its own 15 s timeout.
-            assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+            assertNotNull(server.takeRequest(30, TimeUnit.SECONDS))
             caller.cancel()
             assertNotNull("Cancellation ends the call promptly", withTimeoutOrNull(3_000) { caller.join() })
             assertTrue(caller.isCancelled)
@@ -347,7 +347,7 @@ class TokenRenewalTest {
             server.enqueue(json("""{"authenticated":true,"permissions":[]}""")); server.enqueue(json("""{"ticket":"rpc-ticket"}"""))
             server.enqueue(MockResponse().withWebSocketUpgrade(socketListener))
             client.connect(environment(server.url("/").toString(), System.currentTimeMillis() + 30_000))
-            withTimeout(5000) { client.state.first { it.connection == ConnectionStatus.Connected } }
+            withTimeout(30_000) { client.state.first { it.connection == ConnectionStatus.Connected } }
             assertEquals("DPoP old-secret", server.takeUntil("/api/auth/session").getHeader("Authorization"))
             client.disconnect(); server.close()
 

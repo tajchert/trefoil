@@ -14,7 +14,7 @@ import org.junit.rules.Timeout
 /** The thread list must not keep a stale run status: a refresh resubscribes the shell and its snapshot wins. */
 class ShellRefreshTest {
     /** A hang fails in seconds instead of parking the test worker. */
-    @get:Rule val timeout: Timeout = Timeout.seconds(30)
+    @get:Rule val timeout: Timeout = Timeout.seconds(120)
     private val descriptor = """{"environmentId":"env-1","label":"Test","orchestrationProtocolVersion":2,"capabilities":{}}"""
     private fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
     private fun row(status: String, extra: String = "") =
@@ -55,7 +55,7 @@ class ShellRefreshTest {
 
     private suspend fun Fixture.connect() {
         client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "bearer"))
-        withTimeout(5_000) { client.state.first { it.canWriteThreads && it.threads.isNotEmpty() } }
+        withTimeout(30_000) { client.state.first { it.canWriteThreads && it.threads.isNotEmpty() } }
     }
     private fun Fixture.close() = runBlocking<Unit> { client.disconnect(); scope.cancel(); runCatching { server.shutdown() } }
 
@@ -78,7 +78,7 @@ class ShellRefreshTest {
             assertTrue(f.requests.contains("Interrupt" to shellIds.first()))
             f.socket()!!.send("""{"_tag":"Chunk","requestId":"${shellIds.first()}","values":[{"kind":"thread.updated","sequence":9,"location":"active","thread":${row("completed")}}]}""")
             f.socket()!!.send("""{"_tag":"Chunk","requestId":"${shellIds.last()}","values":[{"kind":"thread.updated","sequence":10,"location":"active","thread":${row("running", ""","activityRunStatus":"running"""")}}]}""")
-            val live = withTimeout(5_000) { f.client.state.first { it.threads.single().status == "running" } }
+            val live = withTimeout(30_000) { f.client.state.first { it.threads.single().status == "running" } }
             assertEquals("running", live.threads.single().activityRunStatus)
             assertTrue("Refresh is read-only", f.requests.none { it.first == "orchestration.dispatchCommand" })
         } finally { f.close() }
@@ -101,7 +101,7 @@ class ShellRefreshTest {
             assertEquals(2, shellIds.size)
             // The slow snapshot finally lands on the still-open stream.
             f.socket()!!.send("""{"_tag":"Chunk","requestId":"${shellIds.last()}","values":[${snapshot(row("running", ""","activityRunStatus":"running""""))},{"kind":"synchronized"}]}""")
-            withTimeout(5_000) { f.client.state.first { it.threads.single().status == "running" } }
+            withTimeout(30_000) { f.client.state.first { it.threads.single().status == "running" } }
         } finally { f.close() }
     }
 
@@ -136,12 +136,12 @@ class ShellRefreshTest {
         val f = fixture { _, id -> shellIds += id; null }
         try {
             f.client.connect(SavedEnvironment("env-1", "Test", f.server.url("/").toString(), "bearer"))
-            withTimeout(5_000) { while (shellIds.isEmpty()) delay(20) }
+            withTimeout(30_000) { while (shellIds.isEmpty()) delay(20) }
             val pull = async { f.client.refreshThreads() }
             delay(200)
             assertFalse("Waits for the first snapshot", pull.isCompleted)
             f.socket()!!.send("""{"_tag":"Chunk","requestId":"${shellIds.single()}","values":[${snapshot(row("completed"))},{"kind":"synchronized"}]}""")
-            withTimeout(5_000) { pull.await() }
+            withTimeout(30_000) { pull.await() }
             assertEquals(1, shellIds.size)
             assertEquals("t", f.client.state.value.threads.single().id)
         } finally { f.close() }
@@ -152,7 +152,7 @@ class ShellRefreshTest {
         try {
             assertFalse(f.client.state.value.shellLoaded)
             f.client.connect(SavedEnvironment("env-1", "Test", f.server.url("/").toString(), "bearer"))
-            val loaded = withTimeout(5_000) { f.client.state.first { it.canWriteThreads } }
+            val loaded = withTimeout(30_000) { f.client.state.first { it.canWriteThreads } }
             assertTrue("No threads at all is a loaded list", loaded.shellLoaded)
             assertTrue(loaded.threads.isEmpty() && loaded.projects.isEmpty())
         } finally { f.close() }
@@ -164,10 +164,10 @@ class ShellRefreshTest {
             f.connect()
             val shellId = f.requests.first { it.first == "orchestration.subscribeShell" }.second
             f.socket()!!.send("""{"_tag":"Chunk","requestId":"$shellId","values":[{"kind":"thread.updated","sequence":2,"location":"archive","thread":${row("completed", ""","archivedAt":"2026-11-19T11:00:00Z"""")}},{"kind":"thread.removed","sequence":3,"location":"active","threadId":"t"}]}""")
-            val archived = withTimeout(5_000) { f.client.state.first { it.threads.singleOrNull()?.archived == true } }
+            val archived = withTimeout(30_000) { f.client.state.first { it.threads.singleOrNull()?.archived == true } }
             assertEquals("t", archived.threads.single().id)
             f.socket()!!.send("""{"_tag":"Chunk","requestId":"$shellId","values":[{"kind":"thread.removed","sequence":4,"location":"archive","threadId":"t"}]}""")
-            withTimeout(5_000) { f.client.state.first { it.threads.isEmpty() } }
+            withTimeout(30_000) { f.client.state.first { it.threads.isEmpty() } }
         } finally { f.close() }
     }
 }

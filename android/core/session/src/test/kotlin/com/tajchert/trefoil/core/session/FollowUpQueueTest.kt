@@ -85,8 +85,8 @@ class FollowUpQueueTest {
     try {
       server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
       client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
-      withTimeout(5000) { client.state.first { it.canWrite } }; client.selectThread("parent")
-      withTimeout(5000) { client.state.first { it.canWrite && it.selectedThreadId == "parent" && it.runs.isNotEmpty() } }
+      withTimeout(30_000) { client.state.first { it.canWrite } }; client.selectThread("parent")
+      withTimeout(30_000) { client.state.first { it.canWrite && it.selectedThreadId == "parent" && it.runs.isNotEmpty() } }
       Harness(client, dispatched, reads).block()
     } finally { client.disconnect(); scope.cancel(); runCatching { server.shutdown() } }
   }
@@ -256,10 +256,10 @@ class FollowUpQueueTest {
     val gate = CompletableDeferred<Unit>()
     connected(subagentsOnly, childGate = gate) {
       val stop = CoroutineScope(Dispatchers.Default).async { runCatching { client.stopThread() }.exceptionOrNull() }
-      assertEquals("child", withTimeout(5000) { reads.receive() })
+      assertEquals("child", withTimeout(30_000) { reads.receive() })
       client.selectThread("other")
       gate.complete(Unit)
-      val error = withTimeout(5000) { stop.await() }
+      val error = withTimeout(30_000) { stop.await() }
       assertTrue("a local abort is a normal error: $error", error is IllegalStateException && error !is UncertainOutcomeException)
       assertEquals("nothing is sent after the selection changed", listOf("subagent.stop", "subagent.stop"), sent().map { it.string("type") })
       assertEquals(ConnectionStatus.Connected, client.state.value.connection)

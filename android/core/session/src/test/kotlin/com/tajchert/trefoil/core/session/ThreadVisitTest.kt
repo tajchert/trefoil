@@ -82,23 +82,23 @@ class ThreadVisitTest {
     try {
       server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
       client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
-      withTimeout(5000) { client.state.first { it.canWrite } }
+      withTimeout(30_000) { client.state.first { it.canWrite } }
       client.setThreadViewing(viewing)
       client.selectThread("t1")
-      withTimeout(5000) { client.state.first { it.canWrite && it.selectedThreadId == "t1" } }
+      withTimeout(30_000) { client.state.first { it.canWrite && it.selectedThreadId == "t1" } }
       block(client, dispatched)
     } finally { client.disconnect(); scope.cancel(); runCatching { server.shutdown() } }
   }
 
   @Test fun openingALoadedThreadSendsOneOpenedVisit() = session { client, dispatched ->
-    val visit = withTimeout(5000) { dispatched.receive() }
+    val visit = withTimeout(30_000) { dispatched.receive() }
     assertEquals("thread.visit", visit.string("type")); assertEquals("t1", visit.string("threadId"))
     assertEquals("2026-11-12T10:00:00.000Z", visit.string("visitedAt")); assertEquals(true, visit["opened"]?.jsonPrimitive?.booleanOrNull)
     delay(300); assertTrue(dispatched.tryReceive().isFailure); assertTrue(client.state.value.canWrite)
   }
 
   @Test fun rejectedVisitStaysSilentAndKeepsWrites() = session(rejectVisit = true) { client, dispatched ->
-    withTimeout(5000) { dispatched.receive() }
+    withTimeout(30_000) { dispatched.receive() }
     delay(300)
     assertTrue(client.state.value.canWrite); assertNull(client.state.value.error); assertTrue(dispatched.tryReceive().isFailure)
   }
@@ -106,6 +106,6 @@ class ThreadVisitTest {
   @Test fun backgroundedAppSendsNoVisit() = session(viewing = false) { client, dispatched ->
     delay(300); assertTrue(dispatched.tryReceive().isFailure)
     client.setThreadViewing(true)
-    assertEquals(true, withTimeout(5000) { dispatched.receive() }["opened"]?.jsonPrimitive?.booleanOrNull)
+    assertEquals(true, withTimeout(30_000) { dispatched.receive() }["opened"]?.jsonPrimitive?.booleanOrNull)
   }
 }

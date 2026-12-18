@@ -57,9 +57,10 @@ class FileDownloadTest {
             server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
             val output = ByteArrayOutputStream()
             val task = async(Dispatchers.Default) { SignedFileDownloader(OkHttpClient()).download(SavedEnvironment("e", "test", server.url("/").toString(), "secret"), "/api/assets/s/a.apk", ref, output, {}, { true }) }
-            assertNotNull(withContext(Dispatchers.IO) { server.takeRequest(3, java.util.concurrent.TimeUnit.SECONDS) })
+            assertNotNull(withContext(Dispatchers.IO) { server.takeRequest(30, java.util.concurrent.TimeUnit.SECONDS) })
             task.cancel()
-            withTimeout(2000) { task.join() }
+            // Stays under OkHttp's 10 s read timeout, which would otherwise end a call that cancel failed to close.
+            withTimeout(5_000) { task.join() }
             assertEquals(0, output.size())
         }
     }

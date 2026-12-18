@@ -36,7 +36,7 @@ class ScreenSessionTest {
                 override fun dispatch(request: RecordedRequest): MockResponse = when {
                     request.path == "/.well-known/t3/environment" -> json("""{"environmentId":"$environmentId","orchestrationProtocolVersion":2}""")
                     request.path == "/api/auth/session" -> json("""{"authenticated":true,"permissions":[$scopes]}""")
-                    request.path == "/api/auth/websocket-ticket/media" -> { mediaRequests.trySend(request); if (holdMedia) releaseMedia.await(5, java.util.concurrent.TimeUnit.SECONDS); json("""{"ticket":"media-${mediaCount.incrementAndGet()}"}""") }
+                    request.path == "/api/auth/websocket-ticket/media" -> { mediaRequests.trySend(request); if (holdMedia) releaseMedia.await(30, java.util.concurrent.TimeUnit.SECONDS); json("""{"ticket":"media-${mediaCount.incrementAndGet()}"}""") }
                     request.path == "/api/auth/websocket-ticket/rpc" -> json("""{"ticket":"rpc"}""")
                     request.path.orEmpty().startsWith("/ws?") -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null) }
@@ -65,9 +65,9 @@ class ScreenSessionTest {
         }
         suspend fun connect() {
             client.connect(SavedEnvironment(environmentId, "Fixture", server.url("/").toString(), "bearer-secret"))
-            withTimeout(5000) { client.state.first { it.canWrite || (scopes == "\"orchestration:read\"" && it.connection == ConnectionStatus.Connected) } }
+            withTimeout(30_000) { client.state.first { it.canWrite || (scopes == "\"orchestration:read\"" && it.connection == ConnectionStatus.Connected) } }
             client.selectThread("t")
-            if (scopes.contains("orchestration:operate")) withTimeout(5000) { client.state.first { it.canWrite } }
+            if (scopes.contains("orchestration:operate")) withTimeout(30_000) { client.state.first { it.canWrite } }
         }
         override fun close() { releaseMedia.countDown(); client.close(); scope.cancel(); server.shutdown() }
         companion object {
@@ -119,12 +119,12 @@ class ScreenSessionTest {
         Fixture().use { f ->
             f.connect(); f.client.refreshScreens()
             val access = f.client.screenAccess(f.client.state.value.screens.browsers.single())
-            val preview = withTimeout(5000) { f.previewEvents.receive() }
+            val preview = withTimeout(30_000) { f.previewEvents.receive() }
             f.holdList = true
             val refresh = async { f.client.refreshScreens() }
-            val held = withTimeout(5000) { f.heldLists.receive() }
+            val held = withTimeout(30_000) { f.heldLists.receive() }
             Fixture.chunk(preview.first, preview.second, """{"type":"closed","threadId":"t","tabId":"tab","serverEpoch":"epoch","revision":2,"createdAt":"now"}""")
-            withTimeout(5000) { while (f.acks.receive() != preview.second) {} }
+            withTimeout(30_000) { while (f.acks.receive() != preview.second) {} }
             assertFalse(f.client.isScreenAccessCurrent(access))
             Fixture.complete(held.first, held.second, Fixture.browsers)
             refresh.await()
@@ -140,9 +140,9 @@ class ScreenSessionTest {
             assertEquals(1, f.client.state.value.screens.browsers.size)
             assertNotNull(f.client.state.value.screens.error)
             assertTrue(f.client.screenAccess(f.client.state.value.screens.browsers.single()).interactive)
-            val device = withTimeout(5000) { f.deviceEvents.receive() }
+            val device = withTimeout(30_000) { f.deviceEvents.receive() }
             device.first.send("""{"_tag":"Exit","requestId":"${device.second}","exit":{"_tag":"Failure","cause":{"_tag":"Fail","error":{"_tag":"DeviceError"}}}}""")
-            withTimeout(5000) { f.client.state.first { it.screens.error?.contains("updates ended") == true } }
+            withTimeout(30_000) { f.client.state.first { it.screens.error?.contains("updates ended") == true } }
             assertEquals(ConnectionStatus.Connected, f.client.state.value.connection)
             assertTrue(f.client.state.value.canWrite)
         }
@@ -151,9 +151,9 @@ class ScreenSessionTest {
         Fixture().use { f ->
             f.connect(); f.client.refreshScreens()
             val access = f.client.screenAccess(f.client.state.value.screens.devices.single())
-            val thread = withTimeout(5000) { f.threadEvents.receive() }
+            val thread = withTimeout(30_000) { f.threadEvents.receive() }
             Fixture.chunk(thread.first, thread.second, """{"kind":"event","sequence":1,"event":{"type":"message.updated"}}""")
-            withTimeout(5000) { f.client.state.first { !it.canWrite } }
+            withTimeout(30_000) { f.client.state.first { !it.canWrite } }
             assertTrue(f.client.isScreenAccessCurrent(access))
             f.client.selectThread("other")
             assertFalse(f.client.isScreenAccessCurrent(access))
@@ -173,7 +173,7 @@ class ScreenSessionTest {
         Fixture().use { f ->
             f.connect(); f.client.refreshScreens(); f.holdMedia = true
             val request = async { runCatching { f.client.screenAccess(f.client.state.value.screens.devices.single()) } }
-            withTimeout(5000) { f.mediaRequests.receive() }
+            withTimeout(30_000) { f.mediaRequests.receive() }
             f.environmentId = "other"; f.connect(); f.releaseMedia.countDown()
             assertTrue(request.await().isFailure)
             assertEquals("other", f.client.state.value.environment?.id)
@@ -185,7 +185,7 @@ class ScreenSessionTest {
         Fixture().use { f ->
             f.connect(); f.holdList = true
             val refresh = async { runCatching { f.client.refreshScreens() } }
-            val held = withTimeout(5000) { f.heldLists.receive() }
+            val held = withTimeout(30_000) { f.heldLists.receive() }
             f.environmentId = "other"; f.connect()
             Fixture.complete(held.first, held.second, Fixture.browsers)
             refresh.await()

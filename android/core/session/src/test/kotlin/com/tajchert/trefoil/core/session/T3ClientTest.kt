@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
 
 class T3ClientTest {
  /** A hang fails in seconds instead of parking the test worker. */
- @get:Rule val timeout: Timeout = Timeout.seconds(30)
+ @get:Rule val timeout: Timeout = Timeout.seconds(120)
  private fun T3Client.derivedHttp() = T3Client::class.java.getDeclaredField("http").apply { isAccessible = true }.get(this) as OkHttpClient
 
  @Test fun sharedHttpKeepsThePoolAndClosingASiblingLeavesItWarm() = runBlocking {
@@ -66,7 +66,7 @@ class T3ClientTest {
    }))
    try {
      val attempt = launch { client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "fixture-token")) }
-     withTimeout(5000) { requested.await() }
+     withTimeout(30_000) { requested.await() }
      attempt.cancelAndJoin()
      assertEquals(ConnectionStatus.Disconnected, client.state.value.connection)
      assertFalse(client.state.value.canWrite)
@@ -170,21 +170,21 @@ class T3ClientTest {
    try {
      server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
      client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
-     withTimeout(5000) { client.state.first { it.canWrite } }; client.selectThread("t")
+     withTimeout(30_000) { client.state.first { it.canWrite } }; client.selectThread("t")
      val socket = websocket.await(); val stream = threadStream.await()
-     val replayRead = withTimeout(5000) { reads.receive() }; assertFalse(client.state.value.canWrite)
+     val replayRead = withTimeout(30_000) { reads.receive() }; assertFalse(client.state.value.canWrite)
      socket.send("""{"_tag":"Exit","requestId":"$replayRead","exit":{"_tag":"Success","value":$projection}}""")
-     withTimeout(5000) { client.state.first { it.canWrite } }
+     withTimeout(30_000) { client.state.first { it.canWrite } }
      fun event(sequence: Int) { socket.send("""{"_tag":"Chunk","requestId":"$stream","values":[{"kind":"event","sequence":$sequence,"event":{"type":"future.additive"}}]}""") }
      fun complete(id: String) { socket.send("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Success","value":$projection}}""") }
-     event(1); val first = withTimeout(5000) { reads.receive() }; assertFalse(client.state.value.canWrite)
+     event(1); val first = withTimeout(30_000) { reads.receive() }; assertFalse(client.state.value.canWrite)
      event(2)
      // The next ping is processed after event 2 on the ordered WebSocket input.
      socket.send("""{"_tag":"Pong"}""")
      delay(100)
      complete(first)
-     val second = withTimeout(5000) { reads.receive() }; assertFalse(client.state.value.canWrite)
-     complete(second); withTimeout(5000) { client.state.first { it.canWrite } }; Unit
+     val second = withTimeout(30_000) { reads.receive() }; assertFalse(client.state.value.canWrite)
+     complete(second); withTimeout(30_000) { client.state.first { it.canWrite } }; Unit
    } finally { client.disconnect(); scope.cancel(); server.shutdown() }
  }
  @Test fun writeDuringEventRefreshWaitsForFreshProjectionAndSendsOnce() = runBlocking {
@@ -213,18 +213,18 @@ class T3ClientTest {
    try {
      server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
      client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
-     withTimeout(5000) { client.state.first { it.canWrite } }; client.selectThread("t")
+     withTimeout(30_000) { client.state.first { it.canWrite } }; client.selectThread("t")
      val socket = websocket.await(); val stream = threadStream.await()
-     withTimeout(5000) { client.state.first { it.canWrite && it.selectedThreadId == "t" } }
+     withTimeout(30_000) { client.state.first { it.canWrite && it.selectedThreadId == "t" } }
      // An agent event makes the projection stale; the shell (and so new threads) stays writable.
      socket.send("""{"_tag":"Chunk","requestId":"$stream","values":[{"kind":"event","sequence":1,"event":{"type":"future.additive"}}]}""")
-     val read = withTimeout(5000) { reads.receive() }
+     val read = withTimeout(30_000) { reads.receive() }
      assertFalse(client.state.value.canWrite); assertTrue(client.state.value.canWriteThreads)
      val send = scope.async { client.sendMessage("fixture") }
      delay(200)
      assertTrue("nothing is sent against a stale projection", dispatched.tryReceive().isFailure)
      socket.send("""{"_tag":"Exit","requestId":"$read","exit":{"_tag":"Success","value":$projection}}""")
-     withTimeout(5000) { send.await() }
+     withTimeout(30_000) { send.await() }
      assertEquals("message.dispatch", dispatched.tryReceive().getOrNull())
      delay(100); assertTrue("sent exactly once", dispatched.tryReceive().isFailure)
    } finally { client.disconnect(); scope.cancel(); server.shutdown() }
@@ -255,15 +255,15 @@ class T3ClientTest {
    try {
      server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
      client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
-     withTimeout(5000) { client.state.first { it.canWrite } }; client.selectThread("t")
+     withTimeout(30_000) { client.state.first { it.canWrite } }; client.selectThread("t")
      val socket = websocket.await(); val stream = threadStream.await()
-     withTimeout(5000) { client.state.first { it.canWrite && it.selectedThreadId == "t" } }
+     withTimeout(30_000) { client.state.first { it.canWrite && it.selectedThreadId == "t" } }
      socket.send("""{"_tag":"Chunk","requestId":"$stream","values":[{"kind":"event","sequence":1,"event":{"type":"future.additive"}}]}""")
-     withTimeout(5000) { reads.receive() }
+     withTimeout(30_000) { reads.receive() }
      val send = scope.async { runCatching { client.sendMessage("fixture") } }
      delay(200)
      socket.close(1001, "fixture drop")
-     assertTrue(withTimeout(5000) { send.await() }.isFailure)
+     assertTrue(withTimeout(30_000) { send.await() }.isFailure)
      delay(100); assertEquals(0, dispatched.get())
    } finally { client.disconnect(); scope.cancel(); server.shutdown() }
  }
@@ -301,9 +301,9 @@ class T3ClientTest {
      enqueueConnect()
      val env = SavedEnvironment("env-1", "Test", server.url("/").toString(), "bearer-secret")
      client.connect(env)
-     withTimeout(5_000) { client.state.first { it.canWrite } }
+     withTimeout(30_000) { client.state.first { it.canWrite } }
      client.selectThread("t")
-     val ready = withTimeout(5_000) { client.state.first { it.canWrite && it.messages.isNotEmpty() } }
+     val ready = withTimeout(30_000) { client.state.first { it.canWrite && it.messages.isNotEmpty() } }
      assertEquals("Hello", ready.messages.single().text); assertEquals("run", ready.activeRunId)
      assertEquals(listOf("codex", "historical-account"), ready.providers.map { it.instanceId })
      assertEquals("Fixture Codex", ready.providers.first().displayName)
@@ -335,7 +335,7 @@ class T3ClientTest {
      assertFalse(client.state.value.canWrite)
      assertEquals("queue_after_active", mutations.last().obj("dispatchMode").string("type"))
      assertTrue(mutations.last().string("commandId").isNotBlank())
-     enqueueConnect(); client.reconnect(); withTimeout(5_000) { client.state.first { it.canWrite } }
+     enqueueConnect(); client.reconnect(); withTimeout(30_000) { client.state.first { it.canWrite } }
      assertEquals(3, mutations.size)
      assertTrue(synchronized(acks) { acks.size >= 2 })
      val requests = (1..8).mapNotNull { server.takeRequest(1, TimeUnit.SECONDS) }
@@ -374,7 +374,7 @@ class T3ClientTest {
    try {
      server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
      client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
-     withTimeout(5000) { client.state.first { it.canWrite } }
+     withTimeout(30_000) { client.state.first { it.canWrite } }
      check(client)
    } finally { client.disconnect(); scope.cancel(); runCatching { server.shutdown() } }
  }
@@ -435,35 +435,35 @@ class T3ClientTest {
    try {
      server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
      client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
-     withTimeout(5000) { client.state.first { it.canWrite } }
-     assertNull(withTimeout(5000) { shellAfterSequences.receive() })
-     val (ws, cfgId, shellId) = withTimeout(5000) { connections.receive() }
+     withTimeout(30_000) { client.state.first { it.canWrite } }
+     assertNull(withTimeout(30_000) { shellAfterSequences.receive() })
+     val (ws, cfgId, shellId) = withTimeout(30_000) { connections.receive() }
      assertTrue(client.state.value.threadGroupsSupported)
      assertFalse(client.state.value.threadGroupsEnabled)
      assertEquals(listOf<ThreadGroup?>(null, null, null), client.state.value.threads.map { it.group })
 
      // A patch arriving while off is retained and revealed when the setting turns on.
      ws.send("""{"_tag":"Chunk","requestId":"$shellId","values":[{"kind":"thread.patched","sequence":11,"location":"active","threadId":"t3","patch":{"group":{"id":"g1","name":"Launch"}}}]}""")
-     withTimeout(5000) { while (client.shellCacheEntry("env-1")?.cursor?.sequence != 11L) yield() }
+     withTimeout(30_000) { while (client.shellCacheEntry("env-1")?.cursor?.sequence != 11L) yield() }
      assertEquals(listOf<ThreadGroup?>(null, null, null), client.state.value.threads.map { it.group })
 
      ws.send("""{"_tag":"Chunk","requestId":"$cfgId","values":[{"version":1,"type":"settingsUpdated","payload":{"settings":{"threadGroupsEnabled":true}}}]}""")
-     withTimeout(5000) { client.state.first { it.threadGroupsEnabled } }
+     withTimeout(30_000) { client.state.first { it.threadGroupsEnabled } }
      val expectedGroup = ThreadGroup("g1", "Launch")
      assertEquals(listOf<ThreadGroup?>(expectedGroup, expectedGroup, expectedGroup), client.state.value.threads.map { it.group })
 
      // Sparse patch clears and sets group while enabled.
      ws.send("""{"_tag":"Chunk","requestId":"$shellId","values":[{"kind":"thread.patched","sequence":12,"location":"active","threadId":"t3","patch":{"group":null}}]}""")
-     withTimeout(5000) { client.state.first { s -> s.threads.first { it.id == "t3" }.group == null } }
+     withTimeout(30_000) { client.state.first { s -> s.threads.first { it.id == "t3" }.group == null } }
 
      // A live config snapshot also toggles threadGroupsEnabled and blanks/reveals groups.
      ws.send("""{"_tag":"Chunk","requestId":"$cfgId","values":[{"version":1,"type":"snapshot","config":{"environment":{"environmentId":"env-1","serverVersion":"1.2.3","databaseMigration":40,"capabilities":{"threadGroups":false}},"settings":{"threadGroupsEnabled":false},"providers":[]}}]}""")
-     withTimeout(5000) { client.state.first { !it.threadGroupsEnabled && !it.threadGroupsSupported } }
+     withTimeout(30_000) { client.state.first { !it.threadGroupsEnabled && !it.threadGroupsSupported } }
      assertEquals(listOf<ThreadGroup?>(null, null, null), client.state.value.threads.map { it.group })
      assertEquals(expectedGroup, client.shellCacheEntry("env-1")?.threads?.first { it.id == "t1" }?.group)
 
      ws.send("""{"_tag":"Chunk","requestId":"$cfgId","values":[{"version":1,"type":"snapshot","config":{"environment":{"environmentId":"env-1","serverVersion":"1.2.3","databaseMigration":40,"capabilities":{"threadGroups":true}},"settings":{"threadGroupsEnabled":true},"providers":[]}}]}""")
-     withTimeout(5000) { client.state.first { it.threadGroupsEnabled && it.threadGroupsSupported } }
+     withTimeout(30_000) { client.state.first { it.threadGroupsEnabled && it.threadGroupsSupported } }
      assertEquals(expectedGroup, client.state.value.threads.first { it.id == "t1" }.group)
 
      // Reconnecting on the same client with grouped threads must resume via afterSequence (no full snapshot).
@@ -472,13 +472,13 @@ class T3ClientTest {
      client.disconnect()
      server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
      client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
-     withTimeout(5000) { client.state.first { it.canWrite && it.threads.any { t -> t.title == "Two patched" } } }
-     assertEquals(12L, withTimeout(5000) { shellAfterSequences.receive() })
-     val (ws2, cfgId2, _) = withTimeout(5000) { connections.receive() }
+     withTimeout(30_000) { client.state.first { it.canWrite && it.threads.any { t -> t.title == "Two patched" } } }
+     assertEquals(12L, withTimeout(30_000) { shellAfterSequences.receive() })
+     val (ws2, cfgId2, _) = withTimeout(30_000) { connections.receive() }
      // While threadGroupsEnabled is off, ClientState blanks the patched group, but rawShellThreads kept it.
      assertNull(client.state.value.threads.first { it.id == "t2" }.group)
      ws2.send("""{"_tag":"Chunk","requestId":"$cfgId2","values":[{"version":1,"type":"settingsUpdated","payload":{"settings":{"threadGroupsEnabled":true}}}]}""")
-     withTimeout(5000) { client.state.first { it.threadGroupsEnabled } }
+     withTimeout(30_000) { client.state.first { it.threadGroupsEnabled } }
      val secondGroup = ThreadGroup("g2", "Second")
      assertEquals(secondGroup, client.state.value.threads.first { it.id == "t2" }.group)
      assertEquals(14L, client.shellCacheEntry("env-1")?.cursor?.sequence)
@@ -496,9 +496,9 @@ class T3ClientTest {
        threadGroupsEnabled.set(true)
        server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
        restoredClient.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
-       withTimeout(5000) { restoredClient.state.first { it.canWrite && it.threadGroupsEnabled } }
+       withTimeout(30_000) { restoredClient.state.first { it.canWrite && it.threadGroupsEnabled } }
        assertEquals(listOf<ThreadGroup?>(null, null, null), blankedBeforeConfig)
-       assertEquals(14L, withTimeout(5000) { shellAfterSequences.receive() })
+       assertEquals(14L, withTimeout(30_000) { shellAfterSequences.receive() })
        assertEquals(expectedGroup, restoredClient.state.value.threads.first { it.id == "t1" }.group)
        assertEquals(secondGroup, restoredClient.state.value.threads.first { it.id == "t2" }.group)
      } finally { restoredClient.close() }

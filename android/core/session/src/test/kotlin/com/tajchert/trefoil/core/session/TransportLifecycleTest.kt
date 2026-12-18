@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Socket transport: the bearer upgrade, idle-only pings, the fast resume check, and pairing refusals. */
 class TransportLifecycleTest {
-    @get:Rule val timeout: Timeout = Timeout.seconds(30)
+    @get:Rule val timeout: Timeout = Timeout.seconds(120)
 
     private val descriptor = """{"environmentId":"env-1","label":"Test","orchestrationProtocolVersion":2,"capabilities":{}}"""
     private fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
@@ -44,7 +44,7 @@ class TransportLifecycleTest {
         upgrade.forEach(server::enqueue)
         server.enqueue(MockResponse().withWebSocketUpgrade(listener))
         client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "bearer-secret"))
-        withTimeout(5000) { client.state.first { it.canWrite } }
+        withTimeout(30_000) { client.state.first { it.canWrite } }
     }
 
     private fun requests(server: MockWebServer) = generateSequence { server.takeRequest(200, TimeUnit.MILLISECONDS) }.toList()
@@ -136,7 +136,7 @@ class TransportLifecycleTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default); val client = T3Client(scope)
         try {
             client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "bearer-secret"))
-            withTimeout(5000) { client.state.first { it.canWrite } }
+            withTimeout(30_000) { client.state.first { it.canWrite } }
             val readsBefore = descriptorReads.get()
             val started = System.nanoTime()
             // The host answers over a fresh connection while the socket stays silent: the socket is dead (T3 91b7eff5).

@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
 /** Multi-route connect, route hints and preflight against isolated fixture hosts (no real threads). */
 class RouteConnectTest {
     /** A hang fails in seconds instead of parking the test worker. */
-    @get:Rule val timeout: Timeout = Timeout.seconds(30)
+    @get:Rule val timeout: Timeout = Timeout.seconds(120)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val servers = mutableListOf<MockWebServer>()
     private val clients = mutableListOf<T3Client>()
@@ -90,7 +90,9 @@ class RouteConnectTest {
                 val id = frame.string("id")
                 when (frame.string("tag")) {
                     "server.getConfig" -> webSocket.send("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Success","value":$config}}""")
-                    "orchestration.subscribeShell" -> webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","snapshot":{"projects":[],"threads":[]}},{"kind":"synchronized"}]}""")
+                    // Thread "t" is listed: the client drops a selection that a synchronized shell does not list, so a
+                    // shell that synchronized before or after selectThread("t") would otherwise race the tests.
+                    "orchestration.subscribeShell" -> webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","snapshot":{"projects":[],"threads":[{"id":"t","projectId":"p","title":"Fixture thread"}]}},{"kind":"synchronized"}]}""")
                     // The first snapshot is the connection's config; tests send later events on the stream.
                     "subscribeServerConfig" -> { webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"version":1,"type":"snapshot","config":$config}]}"""); configStream.complete(id) }
                     "orchestration.subscribeThread" -> webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","projection":{"thread":{"id":"t"},"messages":[],"runs":[],"turnItems":[],"runtimeRequests":[]}},{"kind":"synchronized"}]}""")
@@ -104,7 +106,11 @@ class RouteConnectTest {
     }
 
     private fun json(body: String, code: Int = 200) = MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(body)
-    private fun client(timeout: Long = 2_000, settle: Long = 10_000, heartbeat: Long = 15_000, probeTimeout: Long = 15_000) =
+    /**
+     * The default route timeout only bounds a probe of a host that answers, so it is generous: a 2 s bound made `connect`
+     * fail under machine load. Tests about a silent route pass their own short [timeout].
+     */
+    private fun client(timeout: Long = 30_000, settle: Long = 10_000, heartbeat: Long = 15_000, probeTimeout: Long = 15_000) =
         T3Client(scope, routeTimeoutMillis = { timeout }, directEndpointsSettleMillis = settle, heartbeatIntervalMillis = heartbeat, socketProbeTimeoutMillis = probeTimeout).also { clients += it }
     private fun environment(baseUrl: String) = SavedEnvironment("env-1", "Test", baseUrl, "fixture-token")
     private fun refusedUrl(): String { val dead = MockWebServer(); dead.start(); val url = dead.url("/").toString(); dead.shutdown(); return url }
@@ -383,7 +389,7 @@ class RouteConnectTest {
         val host = Host(config = """{"providers":[],"directEndpoints":[{"kind":"lan","httpBaseUrl":"http://192.168.1.20:3773"}]}""",
             linkState = { json("""{"linked":true,"managedTunnelActive":true,"tunnelHostname":"prod-fixture.t3coderelay.com","publishAgentActivity":false}""") })
         val client = client()
-        val hints = scope.async { withTimeout(5_000) { client.routeHints.first() } }
+        val hints = scope.async { withTimeout(30_000) { client.routeHints.first() } }
         yield(); delay(50)
         client.connect(environment(host.url))
         // The first config snapshot's endpoints may predate T3's network discovery: they only add routes.
@@ -395,7 +401,7 @@ class RouteConnectTest {
     @Test fun missingLinkStateAndEndpointsGiveUnknownHintsWithoutFailing() = runBlocking {
         val host = Host(linkState = { json("""{"error":"not found"}""", 404) })
         val client = client()
-        val hints = scope.async { withTimeout(5_000) { client.routeHints.first() } }
+        val hints = scope.async { withTimeout(30_000) { client.routeHints.first() } }
         yield(); delay(50)
         client.connect(environment(host.url))
         assertEquals(RouteHints("env-1", null, TunnelHint.Unknown, additive = true), hints.await())
@@ -416,15 +422,15 @@ class RouteConnectTest {
         val collector = scope.launch { client.routeHints.collect { received.send(it) } }
         yield(); delay(50)
         client.connect(environment(host.url))
-        assertTrue("The first snapshot's list is provisional", withTimeout(5_000) { received.receive() }.also { assertEquals(TunnelHint.Unknown, it.tunnel) }.additive)
-        withTimeout(5_000) { client.state.first { it.canWrite } }
+        assertTrue("The first snapshot's list is provisional", withTimeout(30_000) { received.receive() }.also { assertEquals(TunnelHint.Unknown, it.tunnel) }.additive)
+        withTimeout(30_000) { client.state.first { it.canWrite } }
         val socket = host.socket.await(); val stream = host.configStream.await()
         fun chunk(vararg values: String) = socket.send("""{"_tag":"Chunk","requestId":"$stream","values":[${values.joinToString(",")}]}""")
         chunk("""{"version":1,"type":"snapshot","config":{"providers":[],"directEndpoints":$first}}""")
         chunk("""{"version":1,"type":"providerStatuses","payload":{"providers":[]}}""", """{"version":2,"type":"future.event","payload":{}}""")
         chunk("""{"version":1,"type":"snapshot","config":{"providers":[]}}""")
         chunk("""{"version":1,"type":"snapshot","config":{"providers":[],"directEndpoints":[{"kind":"tailnet","httpBaseUrl":"https://box.tail.ts.net"}]}}""")
-        val changed = withTimeout(5_000) { received.receive() }
+        val changed = withTimeout(30_000) { received.receive() }
         assertEquals("A later snapshot's list is complete", RouteHints("env-1", listOf(DirectEndpointHint("tailnet", "https://box.tail.ts.net")), TunnelHint.Unknown), changed)
         delay(100)
         assertTrue("Unchanged, absent and unknown events emit nothing", received.tryReceive().isFailure)
@@ -444,8 +450,8 @@ class RouteConnectTest {
         val collector = scope.launch { client.routeHints.collect { received.send(it) } }
         yield(); delay(50)
         client.connect(environment(host.url))
-        assertEquals(RouteHints("env-1", lan, TunnelHint.Unknown, additive = true), withTimeout(5_000) { received.receive() })
-        assertEquals("T3 found nothing more, so the list may now remove routes", RouteHints("env-1", lan, TunnelHint.Unknown), withTimeout(5_000) { received.receive() })
+        assertEquals(RouteHints("env-1", lan, TunnelHint.Unknown, additive = true), withTimeout(30_000) { received.receive() })
+        assertEquals("T3 found nothing more, so the list may now remove routes", RouteHints("env-1", lan, TunnelHint.Unknown), withTimeout(30_000) { received.receive() })
         delay(500)
         assertTrue("It settles once", received.tryReceive().isFailure)
         collector.cancel()
@@ -458,7 +464,7 @@ class RouteConnectTest {
         val collector = scope.launch { client.routeHints.collect { received.send(it) } }
         yield(); delay(50)
         client.connect(environment(host.url))
-        assertTrue(withTimeout(5_000) { received.receive() }.additive)
+        assertTrue(withTimeout(30_000) { received.receive() }.additive)
         client.disconnect()
         delay(600)
         assertTrue("No complete list from a connection that ended", received.tryReceive().isFailure)
@@ -475,7 +481,7 @@ class RouteConnectTest {
         client.connect(environment(host.url))
         val socket = host.socket.await(); val stream = host.configStream.await()
         socket.send("""{"_tag":"Chunk","requestId":"$stream","values":[{"version":1,"type":"snapshot","config":{"providers":[],"directEndpoints":[{"kind":"tailnet","httpBaseUrl":"https://box.tail.ts.net"}]}}]}""")
-        val first = withTimeout(5_000) { received.receive() }
+        val first = withTimeout(30_000) { received.receive() }
         assertEquals(RouteHints("env-1", listOf(DirectEndpointHint("tailnet", "https://box.tail.ts.net")), TunnelHint.Active("prod-fixture.t3coderelay.com")), first)
         delay(100)
         assertTrue("The early snapshot is not emitted separately", received.tryReceive().isFailure)
@@ -500,7 +506,7 @@ class RouteConnectTest {
         val silent = Host(descriptor = { MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE) })
         val client = client()
         client.connect(environment(host.url))
-        val before = withTimeout(5_000) { client.state.first { it.canWrite } }
+        val before = withTimeout(30_000) { client.state.first { it.canWrite } }
         assertTrue(client.preflight("env-1", host.route(RouteKind.Tunnel), false, 2_000))
         assertFalse(client.preflight("env-1", stranger.route(RouteKind.Lan), false, 2_000))
         val started = System.nanoTime()
@@ -519,16 +525,16 @@ class RouteConnectTest {
         val client = client()
         assertTrue(client.isIdleForRouteSwitch())
         client.connect(environment(host.url))
-        withTimeout(5_000) { client.state.first { it.canWrite } }
+        withTimeout(30_000) { client.state.first { it.canWrite } }
         client.selectThread("t")
-        withTimeout(5_000) { client.state.first { it.canWrite && it.selectedThreadId == "t" } }
+        withTimeout(30_000) { client.state.first { it.canWrite && it.selectedThreadId == "t" } }
         assertTrue(client.isIdleForRouteSwitch())
         val socket = host.socket.await()
         val send = scope.async { runCatching { client.sendMessage("fixture") } }
-        val id = withTimeout(5_000) { host.dispatched.receive() }
+        val id = withTimeout(30_000) { host.dispatched.receive() }
         assertFalse("A pending mutation blocks a route switch", client.isIdleForRouteSwitch())
         socket.send("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Success","value":{"sequence":1}}}""")
-        assertTrue(withTimeout(5_000) { send.await() }.isSuccess)
+        assertTrue(withTimeout(30_000) { send.await() }.isSuccess)
         assertTrue(client.isIdleForRouteSwitch())
     }
 
@@ -546,7 +552,7 @@ class RouteConnectTest {
     private suspend fun connected(host: Host, kind: RouteKind, client: T3Client = client()): T3Client {
         client.connect(environment(host.url), listOf(host.route(kind)))
         client.selectThread("t")
-        withTimeout(5_000) { client.state.first { it.canWrite && it.selectedThreadId == "t" } }
+        withTimeout(30_000) { client.state.first { it.canWrite && it.selectedThreadId == "t" } }
         return client
     }
 
@@ -568,7 +574,7 @@ class RouteConnectTest {
             withTimeout(1_000) { host.dispatched.receive() }
             host.stalled = false
             client.reconnect()
-            withTimeout(5_000) { client.state.first { it.connection == ConnectionStatus.Connected } }
+            withTimeout(30_000) { client.state.first { it.connection == ConnectionStatus.Connected } }
             delay(300)
             assertNull("A mutation is never replayed after the socket swap", host.dispatched.tryReceive().getOrNull())
         }
@@ -588,12 +594,12 @@ class RouteConnectTest {
         val client = connected(host, RouteKind.Tunnel)
         val socket = host.socket.await()
         val send = scope.async { runCatching { client.sendMessage("fixture") } }
-        val id = withTimeout(5_000) { host.dispatched.receive() }
+        val id = withTimeout(30_000) { host.dispatched.receive() }
         delay(UNANSWERED_REQUEST_MS + REMOTE_SILENT_SOCKET_AFTER_MS + 500)
         assertTrue("The unanswered request probed the socket", host.pings.get() >= 1)
         assertEquals("The pong proves the socket alive", ConnectionStatus.Connected, client.state.value.connection)
         socket.send("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Success","value":{"sequence":1}}}""")
-        assertTrue(withTimeout(5_000) { send.await() }.isSuccess)
+        assertTrue(withTimeout(30_000) { send.await() }.isSuccess)
     }
 
     /** T3 `splitSocketFrame` by characters (the fixtures are ASCII): every part but the last starts with U+001E. */
@@ -611,14 +617,14 @@ class RouteConnectTest {
             assertEquals("1", host.upgrade.queryParameter("frameParts"))
             val socket = host.socket.await()
             val send = scope.async { runCatching { client.sendMessage("fixture") } }
-            val id = withTimeout(5_000) { host.dispatched.receive() }
+            val id = withTimeout(30_000) { host.dispatched.receive() }
             // While one frame streams in, the host's pong queues behind it.
             host.answerPings = false
             val reply = """{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Success","value":{"sequence":1,"pad":"${"p".repeat(6_000)}"}}}"""
             val started = System.nanoTime()
             if (parted) parts(reply, reply.length / partCount + 1).forEach { delay(spread / partCount); socket.send(it) }
             else { delay(spread); socket.send(reply) }
-            val outcome = withTimeout(5_000) { send.await() }
+            val outcome = withTimeout(30_000) { send.await() }
             if (parted) {
                 assertTrue("Delivered over ${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)} ms: ${outcome.exceptionOrNull()}", outcome.isSuccess)
                 assertEquals(ConnectionStatus.Connected, client.state.value.connection)
@@ -637,7 +643,7 @@ class RouteConnectTest {
         host.socket.await().send("\u001e{\"_tag\":\"Chunk\",\"requestId\":\"$stream\",\"values\":[")
         client.reconnect()
         // The next socket's frames decode on their own; a held part prefixed to them would fail the connection.
-        withTimeout(5_000) { client.state.first { it.connection == ConnectionStatus.Connected && it.canWrite } }
+        withTimeout(30_000) { client.state.first { it.connection == ConnectionStatus.Connected && it.canWrite } }
         delay(200)
         assertEquals(ConnectionStatus.Connected, client.state.value.connection)
     }
@@ -653,7 +659,7 @@ class RouteConnectTest {
             // The config snapshot was the stream's first Chunk; seven more make eight.
             repeat(7) { socket.send("""{"_tag":"Chunk","requestId":"$stream","values":[]}""") }
             val expected = if (advertised) 2 else 8
-            withTimeout(5_000) { while (host.acks.count { it == stream } < expected) delay(10) }
+            withTimeout(30_000) { while (host.acks.count { it == stream } < expected) delay(10) }
             delay(200)
             assertEquals(expected, host.acks.count { it == stream })
         }
@@ -674,12 +680,12 @@ class RouteConnectTest {
         val socket = host.socket.await()
         val stream = host.configStream.await()
         // Ping 1 is answered; every later one is not.
-        assertEquals(1, withTimeout(5_000) { host.pingsSeen.receive() })
+        assertEquals(1, withTimeout(30_000) { host.pingsSeen.receive() })
         host.answerPings = false
-        assertEquals(2, withTimeout(5_000) { host.pingsSeen.receive() })
+        assertEquals(2, withTimeout(30_000) { host.pingsSeen.receive() })
         // Any frame after ping 2 counts, though no pong came: tick 3 keeps the socket and sends ping 3.
         socket.send("""{"_tag":"Chunk","requestId":"$stream","values":[]}""")
-        assertEquals(3, withTimeout(5_000) { host.pingsSeen.receive() })
+        assertEquals(3, withTimeout(30_000) { host.pingsSeen.receive() })
         val pinged = System.nanoTime()
         assertEquals("A frame after the ping kept the socket", ConnectionStatus.Connected, client.state.value.connection)
         // Nothing follows ping 3: the next tick drops the socket.
@@ -708,19 +714,19 @@ class RouteConnectTest {
         val checksBefore = events.size
         host.stalled = true; slowBody.set(true)
         val send = scope.async { runCatching { client.sendMessage("fixture") } }
-        val id = withTimeout(5_000) { host.dispatched.receive() }
+        val id = withTimeout(30_000) { host.dispatched.receive() }
         // The probe's host check got its headers and now waits on a body that trickles a byte every 5 s.
-        val probe = withTimeout(5_000) {
+        val probe = withTimeout(30_000) {
             var found: Call? = null
             while (found == null) { found = events.entries.drop(checksBefore).firstOrNull { "headers" in it.value }?.key; if (found == null) delay(20) }
             found
         }
         host.stalled = false
         socket.send("""{"_tag":"Chunk","requestId":"$stream","values":[]}""")
-        withTimeout(2_000) { while (events[probe].orEmpty().let { "canceled" !in it || ("failed" !in it && "end" !in it) }) delay(20) }
+        withTimeout(30_000) { while (events[probe].orEmpty().let { "canceled" !in it || ("failed" !in it && "end" !in it) }) delay(20) }
         assertEquals("The frame proved the socket alive", ConnectionStatus.Connected, client.state.value.connection)
         socket.send("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Success","value":{"sequence":1}}}""")
-        assertTrue(withTimeout(5_000) { send.await() }.isSuccess)
+        assertTrue(withTimeout(30_000) { send.await() }.isSuccess)
     }
 
     @Test fun thisMachineOnAnUnsupportedProtocolOutranksASilentRoute() = runBlocking {

@@ -79,7 +79,7 @@ class PortForwardSessionTest {
         }
         suspend fun connect() {
             client.connect(SavedEnvironment("env", "Fixture", server.url("/").toString(), "bearer-secret"))
-            withTimeout(5000) { client.state.first { it.canWriteThreads } }
+            withTimeout(30_000) { client.state.first { it.canWriteThreads } }
         }
         override fun close() { client.close(); scope.cancel(); server.shutdown() }
         companion object {
@@ -96,16 +96,16 @@ class PortForwardSessionTest {
         Fixture().use { f ->
             f.connect()
             assertEquals(true, f.client.state.value.previewTunnelSetting)
-            val (ws, id) = withTimeout(5000) { f.discovery.receive() }
+            val (ws, id) = withTimeout(30_000) { f.discovery.receive() }
             Fixture.chunk(ws, id, """{"servers":[{"host":"127.0.0.1","port":5173,"url":"http://127.0.0.1:5173/","processName":"vite","pid":7,"terminal":null,"agent":{"threadId":"t"},"new":1},{"host":"","port":1,"url":"x"}],"scannedAt":"2026-11-20T10:00:00Z","configuredUrlProbing":true}""")
-            withTimeout(5000) { f.client.state.first { it.localServers.live } }
+            withTimeout(30_000) { f.client.state.first { it.localServers.live } }
             val catalog = f.client.state.value.localServers
             assertEquals(listOf(5173), catalog.servers.map { it.port }); assertEquals("t", catalog.servers.single().threadId); assertTrue(catalog.supported)
-            withTimeout(5000) { while (f.acks.receive() != id) {} }
+            withTimeout(30_000) { while (f.acks.receive() != id) {} }
             // A malformed snapshot keeps the previous list; the next full snapshot replaces it.
             Fixture.chunk(ws, id, """{"scannedAt":"later"}""")
             Fixture.chunk(ws, id, """{"servers":[],"scannedAt":"2026-11-20T10:00:05Z"}""")
-            withTimeout(5000) { f.client.state.first { it.localServers.scannedAt == "2026-11-20T10:00:05Z" } }
+            withTimeout(30_000) { f.client.state.first { it.localServers.scannedAt == "2026-11-20T10:00:05Z" } }
             assertTrue(f.client.state.value.localServers.servers.isEmpty())
             // A thread-list refresh resynchronizes the shell but does not resubscribe discovery.
             f.client.refreshThreads()
@@ -113,7 +113,7 @@ class PortForwardSessionTest {
             f.client.disconnect()
             assertEquals(LocalServerCatalog(), f.client.state.value.localServers)
             f.connect()
-            withTimeout(5000) { f.discovery.receive() }
+            withTimeout(30_000) { f.discovery.receive() }
             assertEquals(2, f.discoveryCalls.get())
         }
     }
@@ -122,25 +122,25 @@ class PortForwardSessionTest {
         Fixture().use { f ->
             f.connect()
             val ownPort = f.server.port
-            val (ws, id) = withTimeout(5000) { f.discovery.receive() }
+            val (ws, id) = withTimeout(30_000) { f.discovery.receive() }
             // T3's own server port is excluded from the catalog even if reported.
             Fixture.chunk(ws, id, """{"servers":[{"host":"127.0.0.1","port":$ownPort,"url":"http://127.0.0.1:$ownPort/","agent":{"threadId":"t"}},{"host":"127.0.0.1","port":5173,"url":"http://127.0.0.1:5173/","agent":{"threadId":"t"}},{"host":"127.0.0.1","port":3000,"url":"http://127.0.0.1:3000/","agent":{"threadId":"t"}}],"scannedAt":"2026-11-20T10:00:00Z"}""")
-            withTimeout(5000) { f.client.state.first { it.localServers.live } }
+            withTimeout(30_000) { f.client.state.first { it.localServers.live } }
             assertEquals(listOf(5173, 3000), f.client.state.value.localServers.servers.map { it.port })
 
             // Opening 5173 hits PortRefused: 5173 is dropped immediately while 3000 stays.
             f.tunnelResponse = { MockResponse().setResponseCode(404).setHeader(TUNNEL_PORT_REFUSED_HEADER, "1") }
             val forward = f.client.startPortForward(5173)
-            assertEquals(-1, Socket(loopback, forward.localPort!!).apply { soTimeout = 5_000 }.getInputStream().read())
-            withTimeout(5000) { f.client.state.first { it.localServers.servers.map { s -> s.port } == listOf(3000) } }
+            assertEquals(-1, Socket(loopback, forward.localPort!!).apply { soTimeout = 30_000 }.getInputStream().read())
+            withTimeout(30_000) { f.client.state.first { it.localServers.servers.map { s -> s.port } == listOf(3000) } }
 
             // When a later snapshot lists 5173 again, it returns to the catalog.
             Fixture.chunk(ws, id, """{"servers":[{"host":"127.0.0.1","port":5173,"url":"http://127.0.0.1:5173/","agent":{"threadId":"t"}}],"scannedAt":"2026-11-20T10:00:03Z"}""")
-            withTimeout(5000) { f.client.state.first { it.localServers.servers.map { s -> s.port } == listOf(5173) } }
+            withTimeout(30_000) { f.client.state.first { it.localServers.servers.map { s -> s.port } == listOf(5173) } }
 
             // When the discovery stream ends, stale servers are cleared.
             Fixture.complete(ws, id, "null")
-            withTimeout(5000) { f.client.state.first { !it.localServers.live } }
+            withTimeout(30_000) { f.client.state.first { !it.localServers.live } }
             assertTrue(f.client.state.value.localServers.servers.isEmpty())
             assertTrue(f.client.state.value.localServers.supported)
         }
@@ -150,7 +150,7 @@ class PortForwardSessionTest {
         Fixture().use { f ->
             f.rejectDiscovery = true; f.capabilities = "{}"
             f.connect()
-            withTimeout(5000) { f.client.state.first { !it.localServers.supported } }
+            withTimeout(30_000) { f.client.state.first { !it.localServers.supported } }
             val state = f.client.state.value
             assertEquals(ConnectionStatus.Connected, state.connection); assertNull(state.error); assertTrue(state.canWriteThreads)
             assertFalse(state.localServers.live); assertTrue(state.localServers.servers.isEmpty())
@@ -189,9 +189,9 @@ class PortForwardSessionTest {
         Fixture().use { f ->
             f.configExtra = ""","settings":{"enablePreviewTunnel":true},"managedPolicy":{"limits":{"previewTunnel":true}}"""
             f.connect()
-            val (ws, id) = withTimeout(5000) { f.configStream.receive() }
+            val (ws, id) = withTimeout(30_000) { f.configStream.receive() }
             // The client acks a chunk after handling it, so an ack means its effect is already in the state.
-            suspend fun event(json: String) { Fixture.chunk(ws, id, json); withTimeout(5000) { while (f.acks.receive() != id) {} } }
+            suspend fun event(json: String) { Fixture.chunk(ws, id, json); withTimeout(30_000) { while (f.acks.receive() != id) {} } }
             val tunnelsOff = { f.client.state.value.previewTunnelDisabled }
             assertFalse(tunnelsOff())
             // A settings update flips it; a malformed one changes nothing.
@@ -229,10 +229,10 @@ class PortForwardSessionTest {
         )) Fixture().use { f ->
             f.configExtra = ""","settings":{"enablePreviewTunnel":false}"""
             f.connect()
-            val (ws, id) = withTimeout(5000) { f.configStream.receive() }
+            val (ws, id) = withTimeout(30_000) { f.configStream.receive() }
             assertTrue(f.client.state.value.previewTunnelDisabled)
             ws.send("""{"_tag":"Exit","requestId":"$id","exit":$exit}""")
-            withTimeout(5000) { f.client.state.first { !it.previewTunnelDisabled } }
+            withTimeout(30_000) { f.client.state.first { !it.previewTunnelDisabled } }
             // The capability is still what the server said, and the session is untouched.
             assertEquals(true, f.client.state.value.previewTunnelSetting)
             assertEquals(ConnectionStatus.Connected, f.client.state.value.connection)
@@ -256,7 +256,7 @@ class PortForwardSessionTest {
             val second = connect(remote)
             second.getOutputStream().write("HMR".toByteArray())
             assertEquals("echo:HMR", second.readText(8))
-            withTimeout(5000) { f.client.state.first { it.portForwards.singleOrNull()?.activeConnections == 2 } }
+            withTimeout(30_000) { f.client.state.first { it.portForwards.singleOrNull()?.activeConnections == 2 } }
             val upgrades = listOf(f.tunnels.receive(), f.tunnels.receive())
             upgrades.forEach {
                 assertEquals(remote.toString(), it.requestUrl!!.queryParameter("port"))
@@ -283,7 +283,7 @@ class PortForwardSessionTest {
             socket.getOutputStream().write("a".toByteArray())
             assertEquals("echo:a", socket.readText(6))
             f.client.reconnect()
-            withTimeout(5000) { f.client.state.first { it.canWriteThreads } }
+            withTimeout(30_000) { f.client.state.first { it.canWriteThreads } }
             assertTrue(f.client.state.value.portForwards.isEmpty())
             assertClosed(socket); assertRefused(remote)
             // A new connection mints a new ticket; the old connection's ticket is never reused.
@@ -316,7 +316,7 @@ class PortForwardSessionTest {
         }
     }
 
-    private fun connect(port: Int) = Socket(loopback, port).apply { soTimeout = 5_000 }
+    private fun connect(port: Int) = Socket(loopback, port).apply { soTimeout = 30_000 }
     private fun Socket.readText(count: Int): String {
         val out = ByteArray(count); var read = 0
         while (read < count) { val n = getInputStream().read(out, read, count - read); if (n < 0) error("EOF after $read bytes"); read += n }

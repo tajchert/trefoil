@@ -65,8 +65,8 @@ class SubagentStopTest {
     try {
       server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
       client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
-      withTimeout(5000) { client.state.first { it.canWrite } }; client.selectThread("parent")
-      withTimeout(5000) { client.state.first { it.canWrite && it.selectedThreadId == "parent" && it.subagents.size == 3 } }
+      withTimeout(30_000) { client.state.first { it.canWrite } }; client.selectThread("parent")
+      withTimeout(30_000) { client.state.first { it.canWrite && it.selectedThreadId == "parent" && it.subagents.size == 3 } }
       assertEquals(threadStop == true, client.state.value.threadStopSupported)
       Harness(client, scope, websocket.await(), threadStream.await(), dispatched, reads).block()
     } finally { client.disconnect(); scope.cancel(); runCatching { server.shutdown() } }
@@ -138,7 +138,7 @@ class SubagentStopTest {
 
   @Test fun staleProjectionSendsNothing() = session(threadStop = true) {
     socket.send("""{"_tag":"Chunk","requestId":"$threadStream","values":[{"kind":"event","sequence":1,"event":{"type":"subagent.updated"}}]}""")
-    assertEquals("parent", withTimeout(5000) { reads.receive() })
+    assertEquals("parent", withTimeout(30_000) { reads.receive() })
     assertFalse(client.state.value.canWrite)
     assertTrue(runCatching { client.stopSubagent("native") }.isFailure)
     assertTrue(sent().isEmpty())

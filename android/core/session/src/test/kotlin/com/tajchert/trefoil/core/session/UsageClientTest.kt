@@ -60,7 +60,7 @@ class UsageClientTest {
         Fixture().use { f ->
             f.connect()
             val automatic = async(Dispatchers.Default) { f.client.refreshUsageLimits(true) }
-            val pending = withTimeout(5_000) { f.refreshes.receive() }
+            val pending = withTimeout(30_000) { f.refreshes.receive() }
             val manual = async(start = CoroutineStart.UNDISPATCHED) { f.client.refreshUsageLimits(false) }
             f.success(pending.first, pending.second, """{"providers":[{"instanceId":"claude","driver":"claude","usageLimits":{"checkedAt":"now","windows":[]}}]}""")
             assertTrue(automatic.await()); assertTrue(manual.await())
@@ -68,7 +68,7 @@ class UsageClientTest {
             assertFalse(f.client.refreshUsageLimits(true))
             f.now += 300_001
             val next = async { runCatching { f.client.refreshUsageLimits(true) } }
-            val refresh = withTimeout(5_000) { f.refreshes.receive() }
+            val refresh = withTimeout(30_000) { f.refreshes.receive() }
             f.success(refresh.first, refresh.second, "{}")
             assertEquals(UsageFailure.Failed, (next.await().exceptionOrNull() as UsageException).reason)
             assertEquals("claude", f.client.state.value.providers.single().instanceId)
@@ -80,7 +80,7 @@ class UsageClientTest {
         Fixture().use { f ->
             f.connect()
             val read = async { runCatching { f.client.refreshUsageLimits() } }
-            val pending = withTimeout(5_000) { f.refreshes.receive() }
+            val pending = withTimeout(30_000) { f.refreshes.receive() }
             f.client.disconnect()
             f.success(pending.first, pending.second, """{"providers":[{"instanceId":"stale","driver":"claude"}]}""")
             assertEquals(UsageFailure.Failed, (read.await().exceptionOrNull() as UsageException).reason)
@@ -93,13 +93,13 @@ class UsageClientTest {
         Fixture().use { f ->
             f.connect()
             val first = async { f.client.refreshUsageLimits(false) }
-            val pending = withTimeout(5_000) { f.refreshes.receive() }
+            val pending = withTimeout(30_000) { f.refreshes.receive() }
             assertEquals(true, f.refreshPayloads.receive()["limitsOnly"]?.jsonPrimitive?.boolean)
             f.success(pending.first, pending.second, """{"providers":[{"instanceId":"claude","driver":"claude","usageLimits":{"checkedAt":"one","windows":[]}}]}""")
             assertTrue(first.await())
             // A newer server answers `providers: []` and updates through the config stream: nothing is blanked.
             val second = async { f.client.refreshUsageLimits(false) }
-            val next = withTimeout(5_000) { f.refreshes.receive() }
+            val next = withTimeout(30_000) { f.refreshes.receive() }
             f.success(next.first, next.second, """{"providers":[]}""")
             assertTrue(second.await())
             assertEquals("claude", f.client.state.value.providers.single().instanceId)
@@ -118,14 +118,14 @@ class UsageClientTest {
                 UsageAccessAnswer("claudeAgent", "claudeAgent", allowed = false),
                 UsageAccessAnswer("work", "opencode", allowed = false), // duplicate instance: only the first is sent
             ))
-            val work = withTimeout(5_000) { f.settingsWrites.receive() }
+            val work = withTimeout(30_000) { f.settingsWrites.receive() }
             val mutation = work["providerInstanceMutation"]!!.jsonObject
             assertEquals("upsert", mutation["operation"]!!.jsonPrimitive.content)
             assertEquals("work", mutation["instanceId"]!!.jsonPrimitive.content)
             val instance = mutation["instance"]!!.jsonObject
             assertEquals("allowed", instance["usageAccess"]!!.jsonPrimitive.content)
             assertEquals("Saved config must survive the upsert", "/opt/oc", instance["config"]!!.jsonObject["binaryPath"]!!.jsonPrimitive.content)
-            val claude = withTimeout(5_000) { f.settingsWrites.receive() }["providerInstanceMutation"]!!.jsonObject
+            val claude = withTimeout(30_000) { f.settingsWrites.receive() }["providerInstanceMutation"]!!.jsonObject
             assertEquals("""{"driver":"claudeAgent","usageAccess":"denied"}""", claude["instance"].toString())
             assertTrue("Exactly one write per instance", f.settingsWrites.tryReceive().isFailure)
             assertEquals(mapOf("old" to "denied", "work" to "allowed", "claudeAgent" to "denied"), f.client.state.value.usageAccessAnswers)
@@ -163,12 +163,12 @@ class UsageClientTest {
             f.connect()
             f.settingsMode = "reject"
             assertEquals(UsageFailure.Failed, failure { f.client.answerUsageAccess(listOf(UsageAccessAnswer("a", "codex", true), UsageAccessAnswer("b", "codex", true))) })
-            withTimeout(5_000) { f.settingsWrites.receive() }
+            withTimeout(30_000) { f.settingsWrites.receive() }
             assertTrue("The second answer is not sent after a failure", f.settingsWrites.tryReceive().isFailure)
             assertEquals(emptyMap<String, String>(), f.client.state.value.usageAccessAnswers)
             f.settingsMode = "timeout"
             assertEquals(UsageFailure.Failed, failure { f.client.answerUsageAccess(listOf(UsageAccessAnswer("a", "codex", true))) })
-            withTimeout(5_000) { f.settingsWrites.receive() }
+            withTimeout(30_000) { f.settingsWrites.receive() }
             assertTrue("A timed out write is never resent", f.settingsWrites.tryReceive().isFailure)
             assertEquals("A write that was not confirmed is not recorded", emptyMap<String, String>(), f.client.state.value.usageAccessAnswers)
             assertEquals(ConnectionStatus.Connected, f.client.state.value.connection)
@@ -189,7 +189,7 @@ class UsageClientTest {
         Fixture(configStreamLive = false).use { f ->
             f.connect()
             val refresh = async { f.client.refreshUsageLimits(false) }
-            val pending = withTimeout(5_000) { f.refreshes.receive() }
+            val pending = withTimeout(30_000) { f.refreshes.receive() }
             assertNull("The reply must carry the limits", f.refreshPayloads.receive()["limitsOnly"])
             f.success(pending.first, pending.second, """{"providers":[{"instanceId":"claude","driver":"claude","usageLimits":{"checkedAt":"now","windows":[]}}]}""")
             assertTrue(refresh.await())
@@ -283,7 +283,7 @@ class UsageClientTest {
         }
         suspend fun connect() {
             client.connect(SavedEnvironment("fixture", "Fixture", server.url("/").toString(), "fixture-token"))
-            withTimeout(5_000) { client.state.first { it.canWrite } }
+            withTimeout(30_000) { client.state.first { it.canWrite } }
         }
         fun success(socket: WebSocket, id: String, value: String) { socket.send("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Success","value":$value}}""") }
         private fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)

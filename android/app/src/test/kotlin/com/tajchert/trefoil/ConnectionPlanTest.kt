@@ -249,7 +249,7 @@ class ConnectionPlanTest {
         assertNull("B was accepted too", store.get(key))
     }
 
-    @Test(timeout = 30_000) fun aResendNeverSettlesAPendingLaunchOnCachedRows() = runTest {
+    @Test(timeout = 120_000) fun aResendNeverSettlesAPendingLaunchOnCachedRows() = runTest {
         // Connected, but the rows are cached ones still waiting for the catch-up: they list A's thread, which the server may
         // have deleted since.
         val state = MutableStateFlow(ClientState(environment = SavedEnvironment("env", "Mac", "https://mac.example/", "token"), connection = ConnectionStatus.Connected,

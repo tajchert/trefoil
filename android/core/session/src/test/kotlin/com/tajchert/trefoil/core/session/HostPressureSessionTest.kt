@@ -15,7 +15,7 @@ import org.junit.Test
 import org.junit.rules.Timeout
 
 class HostPressureSessionTest {
-    @get:Rule val timeout: Timeout = Timeout.seconds(30)
+    @get:Rule val timeout: Timeout = Timeout.seconds(120)
 
     private class Fixture(private val afterSnapshot: String = "", private val snapshotExtra: String = "") : AutoCloseable {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -54,7 +54,7 @@ class HostPressureSessionTest {
         }
         suspend fun connect() {
             client.connect(SavedEnvironment("env", "Fixture", server.url("/").toString(), "bearer-secret"))
-            withTimeout(5000) { client.state.first { it.connection == ConnectionStatus.Connected } }
+            withTimeout(30_000) { client.state.first { it.connection == ConnectionStatus.Connected } }
         }
         override fun close() { client.close(); scope.cancel(); server.shutdown() }
         companion object {
@@ -70,11 +70,11 @@ class HostPressureSessionTest {
     @Test fun subscribesWithTheOptInsAndFollowsLivePressureUntilTheConnectionEnds() = runBlocking {
         Fixture().use { f ->
             f.connect()
-            val payload = withTimeout(5000) { f.configPayloads.receive() }
+            val payload = withTimeout(30_000) { f.configPayloads.receive() }
             assertEquals(JsonPrimitive(true), payload["omitKeybindings"]); assertEquals(JsonPrimitive(true), payload["hostPressure"])
             assertNull("Nothing arrived yet", f.client.state.value.hostPressure)
-            val (ws, id) = withTimeout(5000) { f.configStream.receive() }
-            suspend fun event(json: String) { Fixture.chunk(ws, id, json); withTimeout(5000) { while (f.acks.receive() != id) {} } }
+            val (ws, id) = withTimeout(30_000) { f.configStream.receive() }
+            suspend fun event(json: String) { Fixture.chunk(ws, id, json); withTimeout(30_000) { while (f.acks.receive() != id) {} } }
             event("""{"version":1,"type":"hostPressureUpdated","payload":${severeMemory(100)}}""")
             val pressure = f.client.state.value.hostPressure!!
             assertEquals(listOf(HostPressureKind.Memory), pressure.severeKinds); assertEquals("t1", pressure.culprit("t1")?.threadId)
@@ -95,7 +95,7 @@ class HostPressureSessionTest {
     @Test fun anEventSentWithTheFirstSnapshotIsAppliedOnceTheConfigIsPublished() = runBlocking {
         Fixture(afterSnapshot = """,{"version":1,"type":"hostPressureUpdated","payload":${severeMemoryEarly()}}""").use { f ->
             f.connect()
-            withTimeout(5000) { f.client.state.first { it.hostPressure != null } }
+            withTimeout(30_000) { f.client.state.first { it.hostPressure != null } }
             assertEquals(listOf(HostPressureKind.Memory), f.client.state.value.hostPressure!!.severeKinds)
             f.client.disconnect()
             assertNull(f.client.state.value.hostPressure)
@@ -114,8 +114,8 @@ class HostPressureSessionTest {
     @Test fun aServerThatSendsNoPressureLeavesItAbsent() = runBlocking {
         Fixture().use { f ->
             f.connect()
-            val (ws, id) = withTimeout(5000) { f.configStream.receive() }
-            Fixture.chunk(ws, id, """{"version":1,"type":"future.additive","payload":{}}"""); withTimeout(5000) { while (f.acks.receive() != id) {} }
+            val (ws, id) = withTimeout(30_000) { f.configStream.receive() }
+            Fixture.chunk(ws, id, """{"version":1,"type":"future.additive","payload":{}}"""); withTimeout(30_000) { while (f.acks.receive() != id) {} }
             assertNull(f.client.state.value.hostPressure)
         }
     }

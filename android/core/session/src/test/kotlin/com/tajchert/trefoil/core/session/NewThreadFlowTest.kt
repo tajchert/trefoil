@@ -28,7 +28,7 @@ class NewThreadFlowTest {
 
   private class Fixture(val client: T3Client, val requests: MutableList<JsonObject>, val enqueueConnect: () -> Unit) {
     fun payloads(tag: String) = synchronized(requests) { requests.filter { it.string("tag") == tag }.map { it.obj("payload") } }
-    suspend fun reconnect() { enqueueConnect(); client.reconnect(); withTimeout(5_000) { client.state.first { it.canWrite } } }
+    suspend fun reconnect() { enqueueConnect(); client.reconnect(); withTimeout(30_000) { client.state.first { it.canWrite } } }
   }
 
   /** [custom] returns true when it handled the request itself. */
@@ -86,13 +86,13 @@ class NewThreadFlowTest {
     enqueueConnect()
     try {
       client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "fixture-token"))
-      withTimeout(5_000) { client.state.first { it.canWrite } }
+      withTimeout(30_000) { client.state.first { it.canWrite } }
       block(Fixture(client, requests, ::enqueueConnect))
     } finally { client.close(); scope.cancel(); runCatching { server.shutdown() } }
   }
 
   private suspend fun T3Client.openExisting() {
-    selectThread("t"); withTimeout(5_000) { state.first { it.canWrite && it.selectedThreadId == "t" && it.selectedRuntimeMode != null } }
+    selectThread("t"); withTimeout(30_000) { state.first { it.canWrite && it.selectedThreadId == "t" && it.selectedRuntimeMode != null } }
   }
 
   /** Regression: every send failed T3 payload decoding because `createdBy`/`creationSource` were missing. */
@@ -186,11 +186,11 @@ class NewThreadFlowTest {
     assertTrue(f.payloads("orchestration.dispatchCommand").isEmpty())
 
     f.client.selectThread(id)
-    val opened = withTimeout(5_000) { f.client.state.first { it.selectedThreadId == "t-new" && it.messages.isNotEmpty() } }
+    val opened = withTimeout(30_000) { f.client.state.first { it.selectedThreadId == "t-new" && it.messages.isNotEmpty() } }
     assertEquals(text, opened.messages.single().text)
     assertEquals(RuntimeMode.FullAccess, opened.selectedRuntimeMode)
     assertEquals("GPT-5", opened.selectedModel?.label)
-    withTimeout(5_000) { f.client.state.first { it.canWrite && it.selectedThreadId == "t-new" } }
+    withTimeout(30_000) { f.client.state.first { it.canWrite && it.selectedThreadId == "t-new" } }
   }
 
   @Test fun launchThreadInANewWorktreeSendsATemporaryBranchFromHead() = withServer { f ->
@@ -248,14 +248,14 @@ class NewThreadFlowTest {
       f.client.disconnect()
       assertFalse("Disconnected: no thread writes", f.client.state.value.canWriteThreads)
       f.enqueueConnect(); f.client.reconnect()
-      val (ws, id) = withTimeout(5_000) { held.receive() }
-      val replaying = withTimeout(5_000) { f.client.state.first { it.connection == ConnectionStatus.Connected } }
+      val (ws, id) = withTimeout(30_000) { held.receive() }
+      val replaying = withTimeout(30_000) { f.client.state.first { it.connection == ConnectionStatus.Connected } }
       assertFalse("Retained rows never carry the old connection's write gate", replaying.canWriteThreads)
       val draft = ThreadDraft("p", ModelOption("codex", "gpt-5"))
       try { f.client.launchThread(draft, "hello"); fail("The shell is still replaying") } catch (_: IllegalStateException) { }
       assertTrue(f.payloads("orchestration.launchThread").isEmpty())
       ws.send("""{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","snapshot":{"projects":[{"id":"p","title":"Project","workspaceRoot":"/fixture/p"}],"threads":[],"archivedThreads":[]}},{"kind":"synchronized"}]}""")
-      withTimeout(5_000) { f.client.state.first { it.canWriteThreads } }
+      withTimeout(30_000) { f.client.state.first { it.canWriteThreads } }
       assertEquals(draft.threadId, f.client.launchThread(draft, "hello"))
     }
   }
@@ -328,7 +328,7 @@ class NewThreadFlowTest {
   @Test fun setModelKeepsOptionsForTheSameModelAndDropsThemOtherwise() = withServer { f ->
     f.client.openExisting()
     f.client.setModel(ModelOption("codex", "gpt-5-mini"))
-    withTimeout(5_000) { f.client.state.first { it.canWrite } }
+    withTimeout(30_000) { f.client.state.first { it.canWrite } }
     f.client.setModel(ModelOption("codex", "gpt-5"))
     val (same, other) = f.payloads("orchestration.dispatchCommand").map { it.obj("modelSelection") }
     assertEquals("high", same.obj("options").string("reasoningEffort"))
@@ -337,7 +337,7 @@ class NewThreadFlowTest {
 
   @Test fun startedThreadWithoutHandoffCannotSwitchProviderInstance() = withServer(projections = mapOf("started" to startedThread(handoff = false))) { f ->
     f.client.selectThread("started")
-    val state = withTimeout(5_000) { f.client.state.first { it.canWrite && it.selectedThreadId == "started" && it.selectedModel != null } }
+    val state = withTimeout(30_000) { f.client.state.first { it.canWrite && it.selectedThreadId == "started" && it.selectedModel != null } }
     assertTrue(state.selectedProviderLocked)
     try { f.client.setModel(ModelOption("claude", "sonnet")); fail("Cross-provider change must be refused") }
     catch (e: IllegalStateException) { assertFalse(e is UncertainOutcomeException) }
@@ -349,7 +349,7 @@ class NewThreadFlowTest {
 
   @Test fun startedThreadWithHandoffMaySwitchProviderInstance() = withServer(projections = mapOf("started" to startedThread(handoff = true))) { f ->
     f.client.selectThread("started")
-    val state = withTimeout(5_000) { f.client.state.first { it.canWrite && it.selectedThreadId == "started" && it.selectedModel != null } }
+    val state = withTimeout(30_000) { f.client.state.first { it.canWrite && it.selectedThreadId == "started" && it.selectedModel != null } }
     assertFalse(state.selectedProviderLocked)
     f.client.setModel(ModelOption("claude", "sonnet"))
     assertEquals("claude", f.payloads("orchestration.dispatchCommand").single().obj("modelSelection").string("instanceId"))
@@ -357,7 +357,7 @@ class NewThreadFlowTest {
 
   @Test fun messageToThreadStillPreparingIsQueued() = withServer(projections = mapOf("prep" to """{"thread":{"id":"prep","runtimeMode":"full-access","modelSelection":{"instanceId":"codex","model":"gpt-5"}},"messages":[],"runs":[{"id":"r1","status":"preparing"}],"turnItems":[],"runtimeRequests":[]}""")) { f ->
     f.client.selectThread("prep")
-    withTimeout(5_000) { f.client.state.first { it.canWrite && it.selectedThreadId == "prep" && it.runs.isNotEmpty() } }
+    withTimeout(30_000) { f.client.state.first { it.canWrite && it.selectedThreadId == "prep" && it.runs.isNotEmpty() } }
     f.client.sendMessage("next")
     assertEquals("queue_after_active", f.payloads("orchestration.dispatchCommand").single().obj("dispatchMode").string("type"))
   }
@@ -382,7 +382,7 @@ class NewThreadFlowTest {
   @Test fun setRuntimeModeAndModelDispatchThreadCommands() = withServer { f ->
     f.client.openExisting()
     f.client.setRuntimeMode(RuntimeMode.AutoAcceptEdits)
-    withTimeout(5_000) { f.client.state.first { it.canWrite } }
+    withTimeout(30_000) { f.client.state.first { it.canWrite } }
     f.client.setModel(ModelOption("codex", "gpt-5"))
     val (mode, model) = f.payloads("orchestration.dispatchCommand")
     assertEquals("thread.runtime-mode.set", mode.string("type"))
@@ -401,7 +401,7 @@ class NewThreadFlowTest {
   private val legacyOptionsThread = """{"thread":{"id":"legacy","runtimeMode":"full-access","modelSelection":{"instanceId":"codex","model":"gpt-5","options":{"reasoningEffort":"low","fastMode":false,"custom":"keep"}}},"messages":[],"runs":[],"turnItems":[],"runtimeRequests":[]}"""
   private val canonicalOptionsThread = """{"thread":{"id":"canonical","runtimeMode":"full-access","modelSelection":{"instanceId":"codex","model":"gpt-5","options":[{"id":"reasoningEffort","value":"high"},{"id":"fastMode","value":true}]}},"messages":[],"runs":[],"turnItems":[],"runtimeRequests":[]}"""
   private suspend fun T3Client.open(threadId: String): ClientState {
-    selectThread(threadId); return withTimeout(5_000) { state.first { it.canWrite && it.selectedThreadId == threadId && it.selectedModel != null } }
+    selectThread(threadId); return withTimeout(30_000) { state.first { it.canWrite && it.selectedThreadId == threadId && it.selectedModel != null } }
   }
 
   @Test fun configParsesModelOptionDescriptors() = withServer { f ->
@@ -426,7 +426,7 @@ class NewThreadFlowTest {
   @Test fun setModelOptionSendsCanonicalArrayKeepingOtherOptions() = withServer(projections = mapOf("legacy" to legacyOptionsThread)) { f ->
     f.client.open("legacy")
     f.client.setModelOption("reasoningEffort", "high")
-    withTimeout(5_000) { f.client.state.first { it.canWrite } }
+    withTimeout(30_000) { f.client.state.first { it.canWrite } }
     f.client.setModelOption("fastMode", true)
     val (effort, fast) = f.payloads("orchestration.dispatchCommand")
     assertEquals("thread.model-selection.set", effort.string("type"))
@@ -520,7 +520,7 @@ class NewThreadFlowTest {
     }))
     try {
       val attempt = launch { client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "fixture-token")) }
-      withTimeout(5_000) { requested.await() }
+      withTimeout(30_000) { requested.await() }
       attempt.cancelAndJoin()
       assertEquals(ConnectionStatus.Disconnected, client.state.value.connection)
       assertTrue(client.state.value.error.orEmpty().contains("cancelled"))

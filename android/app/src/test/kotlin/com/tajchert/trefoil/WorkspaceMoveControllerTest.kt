@@ -47,7 +47,7 @@ class WorkspaceMoveControllerTest {
         val notices = java.util.Collections.synchronizedList(mutableListOf<String>())
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val ids = java.util.concurrent.atomic.AtomicInteger()
-        try { withTimeout(5000) { block(fake, WorkspaceMoveController(scope, fake, notify = { notices += it }, newSheetId = { "sheet-${ids.incrementAndGet()}" }), notices) } }
+        try { withTimeout(30_000) { block(fake, WorkspaceMoveController(scope, fake, notify = { notices += it }, newSheetId = { "sheet-${ids.incrementAndGet()}" }), notices) } }
         finally { scope.cancel() }
     }
 

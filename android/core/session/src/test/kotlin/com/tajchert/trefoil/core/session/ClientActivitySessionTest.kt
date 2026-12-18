@@ -69,9 +69,9 @@ class ClientActivitySessionTest {
         }
         suspend fun connect() {
             client.connect(SavedEnvironment("env", "Fixture", server.url("/").toString(), "bearer-secret"))
-            withTimeout(5000) { client.state.first { it.connection == ConnectionStatus.Connected } }
+            withTimeout(30_000) { client.state.first { it.connection == ConnectionStatus.Connected } }
         }
-        suspend fun awaitReports(count: Int) = withTimeout(5000) { while (reports.size < count) delay(20) }
+        suspend fun awaitReports(count: Int) = withTimeout(30_000) { while (reports.size < count) delay(20) }
         override fun close() { client.close(); scope.cancel(); server.shutdown() }
         companion object {
             fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
@@ -87,7 +87,7 @@ class ClientActivitySessionTest {
             f.awaitReports(3)
             assertTrue(f.reports.all { it["visible"] == JsonPrimitive(true) && it["clientId"] == JsonPrimitive("mobile-test") && it["environmentId"] == JsonPrimitive("env") })
             f.client.setAppForeground(false)
-            withTimeout(5000) { while (f.reports.last()["visible"] != JsonPrimitive(false)) delay(20) }
+            withTimeout(30_000) { while (f.reports.last()["visible"] != JsonPrimitive(false)) delay(20) }
             val released = f.reports.size
             delay(1_000)
             assertEquals("A background app reports once, then stops", released, f.reports.size)

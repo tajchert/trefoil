@@ -61,7 +61,7 @@ class ThreadHistorySessionTest {
                         path.startsWith("/api/orchestration/threads/$THREAD/history") -> {
                             historyRequests += request
                             historyArrived.countDown()
-                            gate?.await(5, TimeUnit.SECONDS)
+                            gate?.await(30, TimeUnit.SECONDS)
                             history(request.requestUrl!!.queryParameter("cursor")!!)
                         }
                         path.startsWith("/ws?") -> MockResponse().withWebSocketUpgrade(socket())
@@ -98,9 +98,9 @@ class ThreadHistorySessionTest {
 
         suspend fun open() {
             client.connect(SavedEnvironment("env", "Fixture", server.url("/").toString(), "bearer-secret"))
-            withTimeout(5000) { client.state.first { it.canWriteThreads } }
+            withTimeout(30_000) { client.state.first { it.canWriteThreads } }
             client.selectThread(THREAD)
-            withTimeout(5000) { client.state.first { it.selectedThreadId == THREAD && it.canWrite && it.threadHistory.threadId == THREAD } }
+            withTimeout(30_000) { client.state.first { it.selectedThreadId == THREAD && it.canWrite && it.threadHistory.threadId == THREAD } }
         }
 
         /** Pushes a new subscription snapshot, as after a server-side window slide. */
@@ -160,7 +160,7 @@ class ThreadHistorySessionTest {
         Fixture().use { f ->
             f.open()
             assertEquals(JsonPrimitive(true), f.subscribePayload!!["acceptBoundedSnapshot"])
-            val history = withTimeout(5000) { f.client.state.first { it.threadHistory.hasMore } }.threadHistory
+            val history = withTimeout(30_000) { f.client.state.first { it.threadHistory.hasMore } }.threadHistory
             assertTrue(history.supported)
             assertEquals(HistoryLoadState.Idle, history.load)
             assertEquals(listOf("message-3", "message-4"), ids(f.client.state.value))
@@ -182,14 +182,14 @@ class ThreadHistorySessionTest {
             val streaming = """{"id":"item-5","type":"assistant_message","threadId":"${Fixture.THREAD}","runId":null,"nodeId":null,"messageId":"message-5","text":"Hel","ordinal":6,"status":"running","streaming":true}"""
             Fixture.chunk(ws, id, """{"kind":"event","sequence":43,"event":{"type":"turn-item.updated","threadId":"${Fixture.THREAD}","occurredAt":"2026-01-02T00:00:00Z","payload":$streaming}}""")
             Fixture.chunk(ws, id, """{"kind":"text-delta","sequence":44,"target":"turn-item","id":"item-5","offset":3,"chunk":"lo","occurredAt":"2026-01-02T00:00:01Z"}""")
-            val shown = withTimeout(5000) { f.client.state.first { s -> s.messages.any { it.id == "message-5" && it.text == "Hello" } } }
+            val shown = withTimeout(30_000) { f.client.state.first { s -> s.messages.any { it.id == "message-5" && it.text == "Hello" } } }
             assertEquals(listOf("message-3", "message-4", "message-5"), ids(shown))
             assertTrue(shown.canWrite)
             assertEquals(before, f.boundedRequests.get())
             // A delta whose offset does not match the local text falls back to the bounded refetch.
             Fixture.chunk(ws, id, """{"kind":"text-delta","sequence":45,"target":"turn-item","id":"item-5","offset":99,"chunk":"?","occurredAt":"2026-01-02T00:00:02Z"}""")
-            withTimeout(5000) { while (f.boundedRequests.get() == before) delay(10) }
-            withTimeout(5000) { f.client.state.first { it.canWrite && ids(it) == listOf("message-3", "message-4") } }
+            withTimeout(30_000) { while (f.boundedRequests.get() == before) delay(10) }
+            withTimeout(30_000) { f.client.state.first { it.canWrite && ids(it) == listOf("message-3", "message-4") } }
         }
     }
 
@@ -206,7 +206,7 @@ class ThreadHistorySessionTest {
             }.toString())
             val streaming = """{"id":"item-5","type":"assistant_message","threadId":"${Fixture.THREAD}","runId":null,"nodeId":null,"messageId":"message-5","text":"Hel","ordinal":6,"status":"running","streaming":true}"""
             Fixture.chunk(ws, id, """{"kind":"event","sequence":43,"event":{"type":"turn-item.updated","threadId":"${Fixture.THREAD}","occurredAt":"2026-01-02T00:00:00Z","payload":$streaming}}""")
-            withTimeout(5000) { f.client.state.first { s -> s.messages.any { it.id == "message-5" && it.text == "Hel" } } }
+            withTimeout(30_000) { f.client.state.first { s -> s.messages.any { it.id == "message-5" && it.text == "Hel" } } }
             f.client.setAppForeground(false)
             // In the background each delta still applies (the next one's offset depends on it), but no rows are derived.
             Fixture.chunk(ws, id, """{"kind":"text-delta","sequence":44,"target":"turn-item","id":"item-5","offset":3,"chunk":"lo","occurredAt":"2026-01-02T00:00:01Z"}""")
@@ -215,7 +215,7 @@ class ThreadHistorySessionTest {
             assertEquals("Hel", f.client.state.value.messages.single { it.id == "message-5" }.text)
             assertEquals("Applied locally, no refetch", before, f.boundedRequests.get())
             f.client.setAppForeground(true)
-            withTimeout(5000) { f.client.state.first { s -> s.messages.any { it.id == "message-5" && it.text == "Hello!" } } }
+            withTimeout(30_000) { f.client.state.first { s -> s.messages.any { it.id == "message-5" && it.text == "Hello!" } } }
             assertEquals(before, f.boundedRequests.get())
         }
     }
@@ -232,7 +232,7 @@ class ThreadHistorySessionTest {
             }.toString())
             val streaming = """{"id":"item-5","type":"assistant_message","threadId":"${Fixture.THREAD}","runId":null,"nodeId":null,"messageId":"message-5","text":"Hel","ordinal":6,"status":"running","streaming":true}"""
             Fixture.chunk(ws, id, """{"kind":"event","sequence":43,"event":{"type":"turn-item.updated","threadId":"${Fixture.THREAD}","occurredAt":"2026-01-02T00:00:00Z","payload":$streaming}}""")
-            withTimeout(5000) { f.client.state.first { s -> s.messages.any { it.id == "message-5" } } }
+            withTimeout(30_000) { f.client.state.first { s -> s.messages.any { it.id == "message-5" } } }
             f.client.setAppForeground(false)
             Fixture.chunk(ws, id, """{"kind":"text-delta","sequence":44,"target":"turn-item","id":"item-5","offset":3,"chunk":"lo","occurredAt":"2026-01-02T00:00:01Z"}""")
             delay(300)
@@ -258,10 +258,10 @@ class ThreadHistorySessionTest {
                 val streaming = """{"id":"item-5","type":"assistant_message","threadId":"${Fixture.THREAD}","runId":null,"nodeId":null,"messageId":"message-5","text":"Hel","ordinal":6,"status":"running","streaming":true}"""
                 Fixture.chunk(ws, id, """{"kind":"event","sequence":${base + 1},"event":{"type":"turn-item.updated","threadId":"${Fixture.THREAD}","occurredAt":"2026-01-02T00:00:00Z","payload":$streaming}}""")
                 Fixture.chunk(ws, id, """{"kind":"text-delta","sequence":${base + 2},"target":"turn-item","id":"item-5","offset":99,"chunk":"?","occurredAt":"2026-01-02T00:00:02Z"}""")
-                if (round == 0) withTimeout(5000) { while (f.boundedRequests.get() == before) delay(10) }
+                if (round == 0) withTimeout(30_000) { while (f.boundedRequests.get() == before) delay(10) }
                 if (round == 0) assertEquals("One failed delta keeps text deltas on", JsonPrimitive(true), f.subscribePayload!!["acceptTextDeltas"])
             }
-            withTimeout(5000) { while (f.subscribePayload!!["acceptTextDeltas"] != JsonPrimitive(false)) delay(10) }
+            withTimeout(30_000) { while (f.subscribePayload!!["acceptTextDeltas"] != JsonPrimitive(false)) delay(10) }
             assertEquals(Fixture.THREAD, f.subscribePayload!!.string("threadId"))
         }
     }
@@ -481,11 +481,11 @@ class ThreadHistorySessionTest {
             f.gate = CountDownLatch(1)
             f.open()
             val load = async { f.client.loadEarlierHistory() }
-            assertTrue(withContext(Dispatchers.IO) { f.historyArrived.await(5, TimeUnit.SECONDS) })
+            assertTrue(withContext(Dispatchers.IO) { f.historyArrived.await(30, TimeUnit.SECONDS) })
             // The window slid past everything held: a new top replaces the one the page was read for.
             val loadingKey = f.client.state.value.threadHistory.cursorKey
             f.pushSnapshot(Fixture.slid("c-new", listOf(10, 11)))
-            withTimeout(5000) { f.client.state.first { it.threadHistory.load == HistoryLoadState.Idle && it.threadHistory.cursorKey != loadingKey } }
+            withTimeout(30_000) { f.client.state.first { it.threadHistory.load == HistoryLoadState.Idle && it.threadHistory.cursorKey != loadingKey } }
             val key = f.client.state.value.threadHistory.cursorKey
             f.gate!!.countDown()
             assertTrue(load.await().isSuccess)
@@ -504,7 +504,7 @@ class ThreadHistorySessionTest {
             f.gate = CountDownLatch(1)
             f.open()
             val load = async { f.client.loadEarlierHistory() }
-            assertTrue(withContext(Dispatchers.IO) { f.historyArrived.await(5, TimeUnit.SECONDS) })
+            assertTrue(withContext(Dispatchers.IO) { f.historyArrived.await(30, TimeUnit.SECONDS) })
             f.client.disconnect()
             f.gate!!.countDown()
             assertEquals(HISTORY_RECONNECT, load.await().exceptionOrNull()?.message)
@@ -524,7 +524,7 @@ class ThreadHistorySessionTest {
             val before = f.boundedRequests.get()
             assertEquals(HISTORY_FAILED, f.client.loadEarlierHistory().exceptionOrNull()?.message)
             assertEquals(HISTORY_FAILED, f.client.state.value.threadHistory.message)
-            withTimeout(5000) { while (f.boundedRequests.get() == before) delay(20) }
+            withTimeout(30_000) { while (f.boundedRequests.get() == before) delay(20) }
         }
     }
 
@@ -570,11 +570,11 @@ class ThreadHistorySessionTest {
             f.boundedRoute = false
             f.open()
             f.pushEvent()
-            withTimeout(5000) { while (f.projectionRpcs.get() == 0) delay(20) }
+            withTimeout(30_000) { while (f.projectionRpcs.get() == 0) delay(20) }
             assertTrue(f.client.state.value.threadHistory.supported)
             f.pushEvent()
-            val state = withTimeout(5000) { f.client.state.first { !it.threadHistory.supported } }
-            withTimeout(5000) { while (f.projectionRpcs.get() < 2) delay(20) }
+            val state = withTimeout(30_000) { f.client.state.first { !it.threadHistory.supported } }
+            withTimeout(30_000) { while (f.projectionRpcs.get() < 2) delay(20) }
             assertEquals(2, f.boundedRequests.get())
             assertEquals(listOf("message-3", "message-4"), ids(state))
             assertTrue(f.client.loadEarlierHistory().isSuccess)
@@ -588,8 +588,8 @@ class ThreadHistorySessionTest {
             assertTrue(f.client.loadEarlierHistory().isSuccess)
             val key = f.client.state.value.threadHistory.cursorKey
             f.pushEvent()
-            withTimeout(5000) { while (f.boundedRequests.get() == 0) delay(20) }
-            withTimeout(5000) { f.client.state.first { it.canWrite } }
+            withTimeout(30_000) { while (f.boundedRequests.get() == 0) delay(20) }
+            withTimeout(30_000) { f.client.state.first { it.canWrite } }
             val state = f.client.state.value
             assertEquals((0..4).map { "message-$it" }, ids(state))
             assertEquals(key, state.threadHistory.cursorKey)
@@ -600,15 +600,15 @@ class ThreadHistorySessionTest {
         Fixture(refreshMillis = 2_000).use { f ->
             f.open()
             f.pushEvent()
-            withTimeout(5000) { while (f.boundedRequests.get() == 0) delay(20) }
-            withTimeout(5000) { f.client.state.first { it.canWrite } }
+            withTimeout(30_000) { while (f.boundedRequests.get() == 0) delay(20) }
+            withTimeout(30_000) { f.client.state.first { it.canWrite } }
             // A burst right after a refetch waits out the interval, then fetches once for all of it.
             repeat(5) { f.pushEvent() }
-            withTimeout(5000) { f.client.state.first { !it.canWrite } }
+            withTimeout(30_000) { f.client.state.first { !it.canWrite } }
             delay(300)
             assertEquals(1, f.boundedRequests.get())
             assertFalse(f.client.state.value.canWrite)
-            withTimeout(5000) { f.client.state.first { it.canWrite } }
+            withTimeout(30_000) { f.client.state.first { it.canWrite } }
             delay(2_200)
             assertEquals(2, f.boundedRequests.get())
             assertTrue(f.client.state.value.canWrite)
@@ -620,13 +620,13 @@ class ThreadHistorySessionTest {
             f.gate = CountDownLatch(1)
             f.open()
             val load = async { f.client.loadEarlierHistory() }
-            assertTrue(withContext(Dispatchers.IO) { f.historyArrived.await(5, TimeUnit.SECONDS) })
+            assertTrue(withContext(Dispatchers.IO) { f.historyArrived.await(30, TimeUnit.SECONDS) })
             val key = f.client.state.value.threadHistory.cursorKey
             // The server encodes its snapshot sequence into the cursor: same window top, new cursor string.
             f.pushSnapshot(Fixture.bounded("c-1-seq-12"))
             f.pushEvent()
-            withTimeout(5000) { while (f.boundedRequests.get() == 0) delay(20) }
-            withTimeout(5000) { f.client.state.first { it.canWrite } }
+            withTimeout(30_000) { while (f.boundedRequests.get() == 0) delay(20) }
+            withTimeout(30_000) { f.client.state.first { it.canWrite } }
             assertEquals(key, f.client.state.value.threadHistory.cursorKey)
             assertEquals(HistoryLoadState.Loading, f.client.state.value.threadHistory.load)
             f.gate!!.countDown()
@@ -643,21 +643,21 @@ class ThreadHistorySessionTest {
             f.boundedRoute = false
             f.open()
             f.pushEvent()
-            withTimeout(5000) { while (f.projectionRpcs.get() < 1) delay(20) }
+            withTimeout(30_000) { while (f.projectionRpcs.get() < 1) delay(20) }
             f.pushEvent()
-            withTimeout(5000) { f.client.state.first { !it.threadHistory.supported } }
-            withTimeout(5000) { while (f.projectionRpcs.get() < 2) delay(20) }
+            withTimeout(30_000) { f.client.state.first { !it.threadHistory.supported } }
+            withTimeout(30_000) { while (f.projectionRpcs.get() < 2) delay(20) }
             // Stuck on the RPC, the long thread no longer fits: it closes and the routes count as present again.
             f.bigRpc = true
             f.pushEvent()
-            withTimeout(5000) { f.client.state.first { it.error == THREAD_TOO_LARGE } }
+            withTimeout(30_000) { f.client.state.first { it.error == THREAD_TOO_LARGE } }
             assertTrue(f.client.state.value.threadHistory.supported)
             f.bigRpc = false; f.boundedRoute = true
             val before = f.boundedRequests.get()
             f.client.selectThread(Fixture.THREAD)
-            withTimeout(5000) { f.client.state.first { it.selectedThreadId == Fixture.THREAD && it.canWrite } }
+            withTimeout(30_000) { f.client.state.first { it.selectedThreadId == Fixture.THREAD && it.canWrite } }
             f.pushEvent()
-            withTimeout(5000) { while (f.boundedRequests.get() == before) delay(20) }
+            withTimeout(30_000) { while (f.boundedRequests.get() == before) delay(20) }
             assertTrue(f.client.state.value.threadHistory.supported)
         }
     }

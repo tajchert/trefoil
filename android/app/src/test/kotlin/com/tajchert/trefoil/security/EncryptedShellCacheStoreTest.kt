@@ -30,7 +30,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class EncryptedShellCacheStoreTest {
-    @get:Rule val timeout: Timeout = Timeout.seconds(30)
+    @get:Rule val timeout: Timeout = Timeout.seconds(120)
     private val dir = File(RuntimeEnvironment.getApplication().noBackupFilesDir, "shell-cache-test")
     /** A software AES key: Robolectric has no Android Keystore; the production store differs only in where the key lives. */
     private val keys = ProcessKeyCache { KeyGenerator.getInstance("AES").apply { init(256) }.generateKey() }

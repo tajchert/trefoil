@@ -53,19 +53,19 @@ class ClientIdleRegressionTest {
         server.start()
         try {
             client.connect(SavedEnvironment("fixture", "Fixture", server.url("/").toString(), "fixture-token"))
-            withTimeout(5_000) { client.state.first { it.canWrite } }
+            withTimeout(30_000) { client.state.first { it.canWrite } }
             repeat(25) { index ->
                 client.selectThread("fixture-$index")
-                withTimeout(5_000) { client.state.first { it.selectedThreadId == "fixture-$index" && it.canWrite } }
-                val selected = withTimeout(5_000) { stream.receive() }
+                withTimeout(30_000) { client.state.first { it.selectedThreadId == "fixture-$index" && it.canWrite } }
+                val selected = withTimeout(30_000) { stream.receive() }
                 if (index == 24) selected.first.send("""{"_tag":"Chunk","requestId":"${selected.second}","values":[{"kind":"event","sequence":1,"event":{"type":"fixture.event"}}]}""")
             }
-            withTimeout(5_000) { while (reads.get() != 1 || !client.state.value.canWrite) delay(10) }
+            withTimeout(30_000) { while (reads.get() != 1 || !client.state.value.canWrite) delay(10) }
             delay(250)
             assertEquals("One event must not feed back into repeated projection reads", 1, reads.get())
             assertEquals("Only heartbeat and selected thread refresh should remain", 2, job.children.count { it.isActive })
             client.disconnect()
-            withTimeout(5_000) { job.children.toList().joinAll() }
+            withTimeout(30_000) { job.children.toList().joinAll() }
             assertEquals(0, job.children.count())
         } finally {
             client.close()

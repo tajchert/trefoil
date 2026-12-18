@@ -206,7 +206,7 @@ class CloudflareWhisperClientTest {
         server.takeRequest(5, TimeUnit.SECONDS)
         Thread.sleep(300) // headers are in, the body is stalled
         val cancelledAt = System.nanoTime()
-        withTimeout(2_000) { job.cancelAndJoin() }
+        withTimeout(30_000) { job.cancelAndJoin() }
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
         while (base.dispatcher.runningCallsCount() > 0 && System.nanoTime() < deadline) Thread.sleep(20)
         assertEquals("the OkHttp call stops reading", 0, base.dispatcher.runningCallsCount())

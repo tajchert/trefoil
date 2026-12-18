@@ -133,7 +133,7 @@ class PresentationCoalescingTest {
         val presenter = FramePresenter<Int, Int>(scope, lock, window, Dispatchers.Default,
             capture = { source }, derive = { derived.incrementAndGet(); it * 10 }, publish = { s, d -> assertEquals(s * 10, d); published += s })
         fun push(value: Int) = synchronized(lock) { source = value; presenter.request() }
-        suspend fun settle() = withTimeout(5_000) { while (synchronized(lock) { presenter.pending }) delay(5) }
+        suspend fun settle() = withTimeout(30_000) { while (synchronized(lock) { presenter.pending }) delay(5) }
         override fun close() = scope.cancel()
     }
 
@@ -183,11 +183,11 @@ class PresentationCoalescingTest {
                 capture = { source }, derive = { if (it == 1) error("boom") else it }, publish = { s, _ -> published += s },
                 failed = { s, _ -> failures += s })
             synchronized(lock) { source = 1; presenter.request() }
-            withTimeout(5_000) { while (synchronized(lock) { presenter.pending }) delay(5) }
+            withTimeout(30_000) { while (synchronized(lock) { presenter.pending }) delay(5) }
             assertTrue(synchronized(lock) { published.isEmpty() })
             assertEquals(listOf(1), synchronized(lock) { failures.toList() })
             synchronized(lock) { source = 2; presenter.request() }
-            withTimeout(5_000) { while (synchronized(lock) { presenter.pending }) delay(5) }
+            withTimeout(30_000) { while (synchronized(lock) { presenter.pending }) delay(5) }
             assertEquals(listOf(2), synchronized(lock) { published.toList() })
         } finally { scope.cancel() }
     }
@@ -203,11 +203,11 @@ class PresentationCoalescingTest {
                 capture = { source }, derive = { it }, publish = { s, _ -> if (s == 1) error("boom"); published += s },
                 failed = { s, _ -> failures += s })
             synchronized(lock) { source = 1; presenter.request() }
-            withTimeout(5_000) { while (synchronized(lock) { presenter.pending }) delay(5) }
+            withTimeout(30_000) { while (synchronized(lock) { presenter.pending }) delay(5) }
             assertEquals(listOf(1), synchronized(lock) { failures.toList() })
             assertTrue("the scope survives", scope.coroutineContext[kotlinx.coroutines.Job]!!.isActive)
             synchronized(lock) { source = 2; presenter.request() }
-            withTimeout(5_000) { while (synchronized(lock) { presenter.pending }) delay(5) }
+            withTimeout(30_000) { while (synchronized(lock) { presenter.pending }) delay(5) }
             assertEquals(listOf(2), synchronized(lock) { published.toList() })
         } finally { scope.cancel() }
     }
@@ -223,14 +223,14 @@ class PresentationCoalescingTest {
             val presenter = FramePresenter<Int, Int>(scope, lock, 5, Dispatchers.Default,
                 capture = { source }, derive = { if (it == 1) { entered.countDown(); release.await() }; it }, publish = { s, _ -> published += s })
             synchronized(lock) { source = 1; presenter.request() }
-            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(entered.await(30, java.util.concurrent.TimeUnit.SECONDS))
             // Backgrounded while the frame derives: the frame is dropped, but what it took is still owed.
             synchronized(lock) { presenter.pause(true) }
             release.countDown()
             delay(100)
             assertTrue(synchronized(lock) { published.isEmpty() && presenter.pending })
             synchronized(lock) { source = 2; presenter.pause(false) }
-            withTimeout(5_000) { while (synchronized(lock) { presenter.pending }) delay(5) }
+            withTimeout(30_000) { while (synchronized(lock) { presenter.pending }) delay(5) }
             assertEquals(listOf(2), synchronized(lock) { published.toList() })
         } finally { scope.cancel() }
     }

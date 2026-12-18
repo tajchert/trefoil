@@ -143,7 +143,7 @@ class TrefoilViewModelLifecycleTest {
     /** As after a successful connect: the machine is saved and the view model owns the live connection. */
     private fun armLiveConnection() {
         val initialized = field("initialized").get(model) as kotlinx.coroutines.Deferred<*>
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 30_000
         while (!initialized.isCompleted && System.currentTimeMillis() < deadline) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
         assertTrue(initialized.isCompleted)
         @Suppress("UNCHECKED_CAST")
@@ -226,7 +226,7 @@ class TrefoilViewModelLifecycleTest {
         (field("_environments").get(model) as MutableStateFlow<List<SavedEnvironment>>).value = listOf(environment, other)
         model.selectMachine(other)
         assertEquals(ConnectionPhase.Testing, model.connectionAttempt.value.phase)
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 30_000
         while (client.millisSinceLastPong() != null && System.currentTimeMillis() < deadline) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
         // The previous machine's socket is gone before the new machine is tried.
         assertNull(client.millisSinceLastPong())

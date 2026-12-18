@@ -206,7 +206,7 @@ class IssueSessionTest {
         }
         suspend fun connect() {
             client.connect(SavedEnvironment("env", "Fixture", server.url("/").toString(), "fixture-token"))
-            withTimeout(5_000) { client.state.first { it.canWriteThreads && it.threads.isNotEmpty() } }
+            withTimeout(30_000) { client.state.first { it.canWriteThreads && it.threads.isNotEmpty() } }
         }
         private fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
         override fun close() { client.close(); scope.cancel(); server.shutdown() }

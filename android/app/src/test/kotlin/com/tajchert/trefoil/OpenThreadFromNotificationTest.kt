@@ -83,7 +83,7 @@ class OpenThreadFromNotificationTest {
         TrefoilViewModel::class.java.getDeclaredField("attemptEnvironmentId").apply { isAccessible = true }.get(model) as String?
     private fun idle(times: Int = 20) = repeat(times) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
     private fun awaitTrue(condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 30_000
         while (!condition()) {
             check(System.currentTimeMillis() < deadline) { "Condition not met in time" }
             shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(10)

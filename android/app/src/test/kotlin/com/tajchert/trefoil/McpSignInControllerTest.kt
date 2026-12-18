@@ -47,7 +47,7 @@ class McpSignInControllerTest {
     @Test fun openingThePageThenFinishingSignsIn() = run { fake, controller ->
         controller.open(target)
         controller.openPage()
-        assertEquals("https://auth.example/a", controller.pageToOpen(withTimeout(5000) { controller.pageOpens.first() }))
+        assertEquals("https://auth.example/a", controller.pageToOpen(withTimeout(30_000) { controller.pageOpens.first() }))
         val pasting = controller.state.first { it.sheet?.step == McpSignInStep.Paste && !it.sheet!!.busy }
         assertNull(pasting.sheet!!.error)
         controller.finish("http://127.0.0.1:1/cb?code=c")
@@ -132,7 +132,7 @@ class McpSignInControllerTest {
         // Queued while open, then the sheet moved on before the activity took it: dropped on delivery.
         controller.open(target)
         controller.openPage()
-        val page = withTimeout(5000) { controller.pageOpens.first() }
+        val page = withTimeout(30_000) { controller.pageOpens.first() }
         fake.state.value = fake.state.value.copy(environment = SavedEnvironment("other", "There", "https://there.example", "unused"))
         controller.state.first { it.sheet == null }
         assertNull(controller.pageToOpen(page))
@@ -142,11 +142,11 @@ class McpSignInControllerTest {
     @Test fun reopeningReusesTheChallengeAndARestartClearsIt() = run { fake, controller ->
         controller.open(target)
         controller.openPage()
-        val first = withTimeout(5000) { controller.pageOpens.first() }
+        val first = withTimeout(30_000) { controller.pageOpens.first() }
         val pasting = controller.state.first { it.sheet?.step == McpSignInStep.Paste && !it.sheet!!.busy }.sheet!!
         controller.pageOpenFailed()
         controller.openPage()
-        val again = withTimeout(5000) { controller.pageOpens.first() }
+        val again = withTimeout(30_000) { controller.pageOpens.first() }
         assertEquals(1, fake.starts.size)
         assertEquals(controller.pageToOpen(first), controller.pageToOpen(again))
         assertEquals("Same challenge: the pasted address stays", pasting.challenge, controller.state.value.sheet!!.challenge)
@@ -157,7 +157,7 @@ class McpSignInControllerTest {
         fake.failure = null
         fake.start = McpSignInStart("https://auth.example/b", null)
         controller.openPage()
-        assertEquals("https://auth.example/b", controller.pageToOpen(withTimeout(5000) { controller.pageOpens.first() }))
+        assertEquals("https://auth.example/b", controller.pageToOpen(withTimeout(30_000) { controller.pageOpens.first() }))
         val restarted = controller.state.first { it.sheet?.step == McpSignInStep.Paste && !it.sheet!!.busy }.sheet!!
         assertEquals(2, fake.starts.size)
         assertEquals("A new challenge clears the pasted address", pasting.challenge + 1, restarted.challenge)

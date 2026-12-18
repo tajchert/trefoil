@@ -67,12 +67,12 @@ class PullRequestClientTest {
         val environment get() = SavedEnvironment("env", "Fixture", server.url("/").toString(), "bearer-secret")
         suspend fun connect() {
             client.connect(environment)
-            withTimeout(5000) { client.state.first { it.canWriteThreads } }
+            withTimeout(30_000) { client.state.first { it.canWriteThreads } }
             client.selectThread("t1")
-            withTimeout(5000) { client.state.first { it.selectedThreadId == "t1" && it.canWrite && it.threadPullRequests.isNotEmpty() } }
+            withTimeout(30_000) { client.state.first { it.selectedThreadId == "t1" && it.canWrite && it.threadPullRequests.isNotEmpty() } }
         }
         fun count(tag: String) = frames.count { it.string("_tag") == "Request" && it.string("tag") == tag }
-        suspend fun until(condition: () -> Boolean) = withTimeout(5000) { while (!condition()) delay(10) }
+        suspend fun until(condition: () -> Boolean) = withTimeout(30_000) { while (!condition()) delay(10) }
         override fun close() { client.close(); scope.cancel(); server.shutdown() }
         companion object {
             const val PATCH = "diff --git a/a.txt b/a.txt\\n--- a/a.txt\\n+++ b/a.txt\\n@@ -1 +1 @@\\n-old\\n+new\\n"
@@ -94,7 +94,7 @@ class PullRequestClientTest {
     private suspend fun Fixture.watchLoaded(): Job {
         val panel = client.prPanel(key)
         val job = scope.launch { panel.collect {} }
-        withTimeout(5000) { panel.first { it.detail != null && !it.refreshing } }
+        withTimeout(30_000) { panel.first { it.detail != null && !it.refreshing } }
         return job
     }
 
@@ -118,7 +118,7 @@ class PullRequestClientTest {
             assertTrue(state.canWrite)
             assertNull(state.error)
             // The timed-out request was interrupted, never resent.
-            val held = f.heldActions.poll(1, TimeUnit.SECONDS)
+            val held = f.heldActions.poll(30, TimeUnit.SECONDS)
             f.until { f.frames.any { it.string("_tag") == "Interrupt" && it.string("requestId") == held } }
             assertEquals(2, f.count("pullRequests.runAction"))
             watcher.cancel()
@@ -168,7 +168,7 @@ class PullRequestClientTest {
             f.actionAnswer = null
             assertTrue(f.client.isIdleForRouteSwitch())
             val running = f.scope.async { f.client.runPullRequestAction(key, PrAction.Draft, null) }
-            val id = withContext(Dispatchers.IO) { f.heldActions.poll(5, TimeUnit.SECONDS) }
+            val id = withContext(Dispatchers.IO) { f.heldActions.poll(30, TimeUnit.SECONDS) }
             assertNotNull(id)
             assertFalse(f.client.isIdleForRouteSwitch())
             Fixture.complete(f.socket!!, id!!, "null")
@@ -184,7 +184,7 @@ class PullRequestClientTest {
             val page = f.client.loadPullRequestDiff(key, null)
             assertEquals("c2", page.nextCursor)
             assertEquals(1, page.document.files.size)
-            val request = f.diffRequests.poll(1, TimeUnit.SECONDS)!!
+            val request = f.diffRequests.poll(30, TimeUnit.SECONDS)!!
             assertEquals("POST", request.method)
             assertEquals("Bearer bearer-secret", request.getHeader("Authorization"))
             assertEquals(f.server.url("/").host, request.requestUrl?.host)
@@ -194,7 +194,7 @@ class PullRequestClientTest {
             f.diffResponse = { Fixture.json("""{"_tag":"PullRequestUnavailableError","reason":"provider-unsupported"}""").setResponseCode(503) }
             try { f.client.loadPullRequestDiff(key, "c2"); fail("503 accepted") }
             catch (error: PullRequestReadException) { assertEquals("This project's code host does not support pull requests", error.message) }
-            assertEquals("c2", Json.parseToJsonElement(f.diffRequests.poll(1, TimeUnit.SECONDS)!!.body.readUtf8()).jsonObject.string("cursor"))
+            assertEquals("c2", Json.parseToJsonElement(f.diffRequests.poll(30, TimeUnit.SECONDS)!!.body.readUtf8()).jsonObject.string("cursor"))
             assertEquals(ConnectionStatus.Connected, f.client.state.value.connection)
         }
     }

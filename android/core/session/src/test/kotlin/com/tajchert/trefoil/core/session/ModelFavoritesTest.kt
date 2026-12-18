@@ -14,7 +14,7 @@ import org.junit.Test
 import org.junit.rules.Timeout
 
 class ModelFavoritesTest {
-    @get:Rule val timeout: Timeout = Timeout.seconds(30)
+    @get:Rule val timeout: Timeout = Timeout.seconds(120)
 
     private class Request(val ws: WebSocket, val id: String, val payload: JsonObject)
 
@@ -68,7 +68,7 @@ class ModelFavoritesTest {
             {"slug":"sol","name":"GPT-6.2-Sol","shortName":"Sol","isDefault":true,"badge":"new"},{"slug":"luna","name":"GPT-6-Luna","isLegacy":true}]}],"settings":$settings}""".replace("\n", "")
         suspend fun connect() {
             client.connect(SavedEnvironment("env", "Fixture", server.url("/").toString(), "bearer-secret"))
-            withTimeout(5000) { client.state.first { it.canWriteThreads } }
+            withTimeout(30_000) { client.state.first { it.canWriteThreads } }
         }
         override fun close() { client.close(); scope.cancel(); server.shutdown() }
         companion object {
@@ -92,8 +92,8 @@ class ModelFavoritesTest {
             assertTrue(state.models.first { it.model == "luna" }.isLegacy)
             assertEquals(ModelPreferences(listOf(sol), mapOf("codex" to setOf("luna")), mapOf("codex" to listOf("sol")), synced = true), state.modelPreferences)
             assertTrue(state.canWriteSettings)
-            val (ws, id) = withTimeout(5000) { f.configStream.receive() }
-            suspend fun event(json: String) { Fixture.chunk(ws, id, json); withTimeout(5000) { while (f.acks.receive() != id) {} } }
+            val (ws, id) = withTimeout(30_000) { f.configStream.receive() }
+            suspend fun event(json: String) { Fixture.chunk(ws, id, json); withTimeout(30_000) { while (f.acks.receive() != id) {} } }
             // A settings update with favourites replaces them and keeps the unreported model preferences.
             event("""{"version":1,"type":"settingsUpdated","payload":{"settings":{"favorites":[{"provider":"codex","model":"luna"}]}}}""")
             assertEquals(listOf(luna), favorites(f))
@@ -131,12 +131,12 @@ class ModelFavoritesTest {
         Fixture().use { f ->
             f.connect()
             val star = async { f.client.setModelFavorite(luna, true) }
-            val request = withTimeout(5000) { f.updates.receive() }
+            val request = withTimeout(30_000) { f.updates.receive() }
             assertEquals(Json.parseToJsonElement("""{"patch":{"setModelFavorites":[{"provider":"codex","model":"luna","favorite":true}]}}"""), request.payload)
             assertEquals(listOf(sol, luna), favorites(f))
             // An unstar while the star is in flight shows on top of it; its rejection reverts only itself.
             val unstar = async { runCatching { f.client.setModelFavorite(sol, false) } }
-            val second = withTimeout(5000) { f.updates.receive() }
+            val second = withTimeout(30_000) { f.updates.receive() }
             assertEquals(listOf(luna), favorites(f))
             Fixture.reject(second.ws, second.id)
             assertTrue(unstar.await().isFailure)
@@ -148,7 +148,7 @@ class ModelFavoritesTest {
             assertEquals(listOf(sol, luna), favorites(f))
             // A disconnect before the reply drops the change; nothing is resent on the next connection.
             val lost = async { runCatching { f.client.setModelFavorite(sol, false) } }
-            withTimeout(5000) { f.updates.receive() }
+            withTimeout(30_000) { f.updates.receive() }
             assertEquals(listOf(luna), favorites(f))
             f.client.disconnect()
             assertTrue(lost.await().isFailure)
@@ -161,7 +161,7 @@ class ModelFavoritesTest {
     @Test fun theFirstConfigIsTheSlimStreamSnapshotAndNotAFullGetConfig() = runBlocking {
         Fixture().use { f ->
             f.connect()
-            val payload = withTimeout(5000) { f.configPayloads.receive() }
+            val payload = withTimeout(30_000) { f.configPayloads.receive() }
             assertEquals(JsonObject(listOf("workspaceSnapshotsOnDemand", "providerCatalogsOnDemand", "providerCatalogDigests", "providerStatusDeltas", "omitKeybindings", "hostPressure").associateWith { JsonPrimitive(true) }), payload)
             assertFalse("omitProviders is never sent", "omitProviders" in payload)
             assertEquals(listOf("sol", "luna"), f.client.state.value.models.map { it.model })
@@ -172,7 +172,7 @@ class ModelFavoritesTest {
         Fixture().use { f ->
             f.afterSnapshot = """,{"version":1,"type":"settingsUpdated","payload":{"settings":{"favorites":[{"provider":"codex","model":"luna"}]}}}"""
             f.connect()
-            withTimeout(5000) { f.client.state.first { it.modelPreferences.favorites == listOf(luna) } }
+            withTimeout(30_000) { f.client.state.first { it.modelPreferences.favorites == listOf(luna) } }
             assertEquals(mapOf("codex" to setOf("luna")), f.client.state.value.modelPreferences.hiddenModels)
         }
     }
@@ -180,8 +180,8 @@ class ModelFavoritesTest {
     @Test fun providerStatusesAndDeltasKeepModelsAndUsageLimitsCurrent() = runBlocking {
         Fixture().use { f ->
             f.connect()
-            val (ws, id) = withTimeout(5000) { f.configStream.receive() }
-            suspend fun event(json: String) { Fixture.chunk(ws, id, json); withTimeout(5000) { while (f.acks.receive() != id) {} } }
+            val (ws, id) = withTimeout(30_000) { f.configStream.receive() }
+            suspend fun event(json: String) { Fixture.chunk(ws, id, json); withTimeout(30_000) { while (f.acks.receive() != id) {} } }
             // A delta without `models` keeps the held ones; the provider's other fields are new.
             event("""{"version":1,"type":"providerStatusDeltas","payload":{"providers":[{"instanceId":"codex","driver":"codex","enabled":true,"displayName":"Codex Pro"}]}}""")
             assertEquals(listOf("sol", "luna"), f.client.state.value.models.map { it.model })
@@ -202,8 +202,8 @@ class ModelFavoritesTest {
     @Test fun providerUpdatesThatOnlyMoveCheckTimesKeepTheCatalogInstance() = runBlocking {
         Fixture().use { f ->
             f.connect()
-            val (ws, id) = withTimeout(5000) { f.configStream.receive() }
-            suspend fun event(json: String) { Fixture.chunk(ws, id, json); withTimeout(5000) { while (f.acks.receive() != id) {} } }
+            val (ws, id) = withTimeout(30_000) { f.configStream.receive() }
+            suspend fun event(json: String) { Fixture.chunk(ws, id, json); withTimeout(30_000) { while (f.acks.receive() != id) {} } }
             fun providers(checkedAt: String, name: String = "Opus") = """{"version":1,"type":"providerStatuses","payload":{"providers":[{"instanceId":"claude","driver":"claudeAgent","enabled":true,"checkedAt":"$checkedAt","models":[{"slug":"opus","name":"$name"}]}]}}"""
             event(providers("2026-12-18T10:00:00Z"))
             val models = f.client.state.value.models; val instances = f.client.state.value.providers

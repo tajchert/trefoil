@@ -50,9 +50,9 @@ class FileSessionTest {
         }
         suspend fun connect() {
             client.connect(SavedEnvironment("e", "Fixture", server.url("/").toString(), "secret"))
-            withTimeout(5000) { client.state.first { it.canRead } }
+            withTimeout(30_000) { client.state.first { it.canRead } }
             client.selectThread("t")
-            withTimeout(5000) { client.state.first { it.selectedThreadId == "t" && it.canRead } }
+            withTimeout(30_000) { client.state.first { it.selectedThreadId == "t" && it.canRead } }
         }
         override fun close() { client.close(); scope.cancel(); server.shutdown() }
         companion object {
@@ -79,7 +79,7 @@ class FileSessionTest {
         Fixture().use { f ->
             f.connect(); f.holdAsset = true
             val download = async { runCatching { f.client.downloadFile(RemoteFileReference(path = "/tmp/app.apk", fileName = "app.apk"), ByteArrayOutputStream(), "e", "t") } }
-            val pending = withTimeout(5000) { f.held.receive() }
+            val pending = withTimeout(30_000) { f.held.receive() }
             f.client.selectThread("other")
             Fixture.complete(pending.first, pending.second, """{"relativeUrl":"/api/assets/signed/app.apk","expiresAt":4102444800000}""")
             assertTrue(download.await().isFailure)
@@ -110,7 +110,7 @@ class FileSessionTest {
             f.connect(); f.holdAsset = true
             val reference = RemoteFileReference(fileName = "image.png", toolOutputItemId = "native", toolOutputIndex = 0, sourceThreadId = "parent")
             val download = async { runCatching { f.client.downloadFile(reference, ByteArrayOutputStream(), "e", "t") } }
-            val pending = withTimeout(5000) { f.held.receive() }
+            val pending = withTimeout(30_000) { f.held.receive() }
             f.client.selectThread("other")
             Fixture.complete(pending.first, pending.second, """{"relativeUrl":"/api/assets/signed/image.png","expiresAt":4102444800000}""")
             assertTrue(download.await().isFailure)
