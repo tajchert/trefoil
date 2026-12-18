@@ -2,6 +2,19 @@ package com.tajchert.trefoil.screenshots
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.ui.Alignment
+import com.tajchert.trefoil.ui.ThreadList
+import com.tajchert.trefoil.ui.shell.MachineMenuItems
+import com.tajchert.trefoil.ui.shell.ShellDestination
+import com.tajchert.trefoil.ui.shell.ShellNavModel
+import com.tajchert.trefoil.ui.shell.ShellNavigationRail
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -121,3 +134,38 @@ private fun ServerUpdateState.withEnvironment(id: String): ServerUpdateState = w
 
 @PreviewTest @Preview(showBackground = true, widthDp = 1200, heightDp = 900)
 @Composable fun ServerUpdate_Inspector_TabletDark() = Inspector(ServerUpdateState.Running(ENV, ServerUpdateStage.Installing, "0.37.0", "0.38.0"), dark = true)
+
+/** The rail's machine switcher and its menu while the connected machine has an update: the blue dot on the avatar and "Updates available…" first. */
+@Composable
+private fun RailWithUpdates(dark: Boolean) {
+    val state = ScreenshotFixtures.connectedState().copy(environment = ShellFixtures.saved.first())
+    val maintenance = selfUpdating.copy(environmentId = state.environment!!.id)
+    val model = ShellNavModel(state, ShellFixtures.saved, ShellFixtures.probes, ShellFixtures.noActions, ShellDestination.Threads,
+        portBrowserOpen = false, needsYou = 0, onThreads = {}, onNewThread = {}, onSelectMachine = {})
+    PinnedTheme(darkTheme = dark) {
+        CompositionLocalProvider(LocalServerUpdate provides ServerUpdateUi(ServerUpdateViewState(available.copy(environmentId = maintenance.environmentId)), maintenance, noActions)) {
+            Row(Modifier.fillMaxSize().background(Tf.colors.bg)) {
+                ShellNavigationRail(model)
+                // The menu is a popup, which previews do not capture: its items on the sheet colour, as the popup shows them.
+                Surface(Modifier.align(Alignment.Bottom).padding(start = 4.dp, bottom = 64.dp), color = Tf.colors.sheet, shape = RoundedCornerShape(16.dp), shadowElevation = 3.dp, tonalElevation = 3.dp) {
+                    Column(Modifier.width(IntrinsicSize.Max).widthIn(min = 112.dp, max = 280.dp).padding(vertical = 8.dp)) { MachineMenuItems(model, onUpdates = {}, close = {}) }
+                }
+            }
+        }
+    }
+}
+
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 640)
+@Composable fun ServerUpdate_RailDotAndMenu_Light() = RailWithUpdates(dark = false)
+
+/** The phone thread list's machine pill with the dot. */
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 400)
+@Composable fun ServerUpdate_PhonePillDot_Light() {
+    val state = ScreenshotFixtures.connectedState().copy(environment = ShellFixtures.saved.first())
+    val maintenance = selfUpdating.copy(environmentId = state.environment!!.id)
+    PinnedTheme(darkTheme = false) {
+        CompositionLocalProvider(LocalServerUpdate provides ServerUpdateUi(ServerUpdateViewState(available.copy(environmentId = maintenance.environmentId)), maintenance, noActions)) {
+            ThreadList(state, select = {}, create = {}, shell = ShellFixtures.noActions)
+        }
+    }
+}

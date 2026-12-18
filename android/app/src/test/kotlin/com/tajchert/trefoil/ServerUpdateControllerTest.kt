@@ -46,15 +46,22 @@ class ServerUpdateControllerTest {
     private fun committed(version: String = "0.38.0", id: String = "upd-1") =
         ServerLifecycleReady("2026-12-18T10:00:00Z", version, ServerUpdateOutcome(id, "0.37.0", "0.38.0", "committed", null))
 
+    private class Store : ServerUpdateAutoCheckStore {
+        val times = mutableMapOf<String, Long>()
+        override fun lastCheck(environmentId: String) = times[environmentId]
+        override fun recordCheck(environmentId: String, at: Long) { times[environmentId] = at }
+    }
+
     private class Rig(val scope: CoroutineScope, val client: Client, val controller: ServerUpdateController, val nudges: MutableList<String>, val tracked: IntArray)
 
-    private fun TestScope.rig(maintenance: ServerMaintenance?, state: ClientState = live(), nudge: () -> ReconnectNudge = { ReconnectNudge.Started }): Rig {
+    private var wall = 1_000_000L
+    private fun TestScope.rig(maintenance: ServerMaintenance?, state: ClientState = live(), store: ServerUpdateAutoCheckStore? = null, nudge: () -> ReconnectNudge = { ReconnectNudge.Started }): Rig {
         val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
         val client = Client(state, maintenance)
         val nudges = mutableListOf<String>()
         val tracked = IntArray(1)
         val controller = ServerUpdateController(scope, client, track = { tracked[0]++; it() },
-            nudgeReconnect = { nudges += it; nudge() }, now = { testScheduler.currentTime })
+            nudgeReconnect = { nudges += it; nudge() }, now = { testScheduler.currentTime }, autoCheckStore = store, wallClock = { wall })
         return Rig(scope, client, controller, nudges, tracked)
     }
 
@@ -316,6 +323,84 @@ class ServerUpdateControllerTest {
         r.client.state.value = live().copy(environment = machine.copy(id = "other"))
         runCurrent()
         assertEquals(ServerUpdateState.Idle, r.controller.state.value.update)
+        r.scope.cancel()
+    }
+
+    private val sixHours = 6 * 60 * 60 * 1000L
+
+    @Test fun autoCheckShowsATargetOnceAndReadsOnly() = runTest {
+        val r = rig(selfUpdating, store = Store())
+        var calls = 0
+        r.client.check = { calls++; ServerReleaseCheck("0.37.0", "0.38.0", 41) }
+        runCurrent()
+        assertEquals(1, calls)
+        assertEquals(ServerUpdateState.Checked("env", ServerReleaseCheck("0.37.0", "0.38.0", 41)), r.controller.state.value.update)
+        assertTrue(r.client.installs.isEmpty()); assertEquals(0, r.tracked[0])
+        r.client.serverMaintenance.value = selfUpdating.copy(serverVersion = "0.37.1"); runCurrent()
+        assertEquals(1, calls)
+        r.scope.cancel()
+    }
+
+    @Test fun autoCheckIsSilentWhileRunning() = runTest {
+        val r = rig(selfUpdating, store = Store())
+        r.client.check = { kotlinx.coroutines.delay(1_000); ServerReleaseCheck("0.37.0", "0.38.0") }
+        runCurrent()
+        assertEquals(ServerUpdateState.Idle, r.controller.state.value.update)
+        r.scope.cancel()
+    }
+
+    @Test fun autoCheckThrottlesForSixHoursThenRunsAgain() = runTest {
+        val store = Store()
+        val r = rig(null, store = store)
+        var calls = 0
+        r.client.check = { calls++; ServerReleaseCheck("0.37.0", "0.38.0") }
+        r.client.serverMaintenance.value = selfUpdating; runCurrent()
+        assertEquals(1, calls)
+        r.controller.dismiss()
+        wall += sixHours - 1
+        r.client.serverMaintenance.value = null; runCurrent(); r.client.serverMaintenance.value = selfUpdating; runCurrent()
+        assertEquals(1, calls)
+        wall += 1
+        r.client.serverMaintenance.value = null; runCurrent(); r.client.serverMaintenance.value = selfUpdating; runCurrent()
+        assertEquals(2, calls)
+        r.scope.cancel()
+    }
+
+    @Test fun autoCheckFailureOrNoTargetStaysIdle() = runTest {
+        val failing = rig(selfUpdating, store = Store())
+        failing.client.check = { throw ServerUpdateException("offline") }
+        runCurrent()
+        assertEquals(ServerUpdateState.Idle, failing.controller.state.value.update)
+        val current = rig(selfUpdating, store = Store())
+        current.client.check = { ServerReleaseCheck("0.37.0", null) }
+        runCurrent()
+        assertEquals(ServerUpdateState.Idle, current.controller.state.value.update)
+        failing.scope.cancel(); current.scope.cancel()
+    }
+
+    @Test fun autoCheckSkipsManagedDisconnectedOrBusyCards() = runTest {
+        var calls = 0
+        val managed = rig(selfUpdating.copy(updatesManagedBy = "Acme"), store = Store())
+        managed.client.check = { calls++; ServerReleaseCheck("0.37.0", "0.38.0") }
+        val off = rig(selfUpdating, live().copy(connection = ConnectionStatus.Reconnecting), store = Store())
+        off.client.check = { calls++; ServerReleaseCheck("0.37.0", "0.38.0") }
+        runCurrent()
+        assertEquals(0, calls)
+        val shown = rig(null, store = Store())
+        shown.client.check = { calls++; ServerReleaseCheck("0.37.0", null) }
+        shown.controller.check(); runCurrent()
+        assertEquals(1, calls)
+        shown.client.serverMaintenance.value = selfUpdating; runCurrent()
+        assertEquals(1, calls)
+        managed.scope.cancel(); off.scope.cancel(); shown.scope.cancel()
+    }
+
+    @Test fun autoCheckIsOffWithoutAStore() = runTest {
+        val r = rig(selfUpdating)
+        var calls = 0
+        r.client.check = { calls++; ServerReleaseCheck("0.37.0", "0.38.0") }
+        runCurrent()
+        assertEquals(0, calls)
         r.scope.cancel()
     }
 }

@@ -36,6 +36,7 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
@@ -129,10 +130,12 @@ internal fun MachinePill(state: ClientState, onClick: () -> Unit, showRoute: Boo
     val c = Tf.colors
     val status = machineStatus(state)
     val route = state.activeRoute?.takeIf { state.connection == ConnectionStatus.Connected }
+    val updates = currentMachineUpdateCount(state)
+    Box {
     Surface(onClick = onClick, shape = RoundedCornerShape(20.dp), color = c.s2, contentColor = c.text,
         modifier = Modifier.focusRing(RoundedCornerShape(20.dp)).handPointer().semantics {
             contentDescription = "Switch machine"
-            stateDescription = listOfNotNull(state.environment?.name ?: "No machine", status.label, route?.let { "via ${routeKindLabel(it.kind)}" }).joinToString(", ")
+            stateDescription = listOfNotNull(state.environment?.name ?: "No machine", status.label, route?.let { "via ${routeKindLabel(it.kind)}" }, if (updates > 0) "updates available" else null).joinToString(", ")
         }) {
         Row(Modifier.height(40.dp).padding(start = 14.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             StatusDot(status.color(c))
@@ -141,6 +144,8 @@ internal fun MachinePill(state: ClientState, onClick: () -> Unit, showRoute: Boo
             if (route != null && showRoute) Icon(routeKindIcon(route.kind), null, Modifier.size(14.dp), tint = c.muted)
             Icon(TfIcons.ChevronDown, null, Modifier.size(18.dp))
         }
+    }
+    if (updates > 0) UpdateDot(c.bg, Modifier.align(Alignment.TopEnd).offset(x = 2.dp, y = (-2).dp).clearAndSetSemantics {})
     }
 }
 

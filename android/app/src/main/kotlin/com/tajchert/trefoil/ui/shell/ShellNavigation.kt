@@ -44,7 +44,10 @@ import com.tajchert.trefoil.core.model.SavedEnvironment
 import com.tajchert.trefoil.ui.InterFamily
 import com.tajchert.trefoil.ui.LocalVoiceDictation
 import com.tajchert.trefoil.ui.MachineStatusIndicator
+import com.tajchert.trefoil.ui.CurrentMachineUpdateDialog
 import com.tajchert.trefoil.ui.McpSettingsMenuItem
+import com.tajchert.trefoil.ui.UpdateDot
+import com.tajchert.trefoil.ui.currentMachineUpdateCount
 import com.tajchert.trefoil.ui.ShellActions
 import com.tajchert.trefoil.ui.ShellMenuItems
 import com.tajchert.trefoil.ui.Tf
@@ -203,13 +206,15 @@ private fun MachineSwitcher(model: ShellNavModel) {
     val active = model.destination == ShellDestination.Machines
     val fontScale = LocalDensity.current.fontScale
     var open by remember { mutableStateOf(false) }
+    var showUpdates by remember { mutableStateOf(false) }
+    val updates = currentMachineUpdateCount(model.state)
     // Ctrl+Shift+M opens this menu (the rail is the only place it lives); not again while it is open.
     RegisterShortcut(ShortcutId.MachineSwitcher, enabled = !open) { open = true }
     Box {
         TfTooltip(tooltipWithShortcut("${environment.name} · ${status.label}", ShortcutId.MachineSwitcher)) {
             Column(Modifier.width(72.dp).heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp))
                 .focusRing().handPointer().clickable(role = Role.Button, onClickLabel = "Switch machine") { open = true }
-                .semantics(mergeDescendants = true) { contentDescription = environment.name; stateDescription = status.label }
+                .semantics(mergeDescendants = true) { contentDescription = environment.name; stateDescription = if (updates > 0) "${status.label}, updates available" else status.label }
                 .padding(vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(Modifier.size(44.dp)) {
                     val shape = RoundedCornerShape(12.dp)
@@ -220,22 +225,29 @@ private fun MachineSwitcher(model: ShellNavModel) {
                     Box(Modifier.align(Alignment.BottomEnd).size(14.dp).background(c.rail, CircleShape), contentAlignment = Alignment.Center) {
                         MachineStatusIndicator(status, size = 8.dp)
                     }
+                    if (updates > 0) UpdateDot(c.rail, Modifier.align(Alignment.TopEnd).clearAndSetSemantics {})
                 }
                 if (fontScale < 2f) Text(environment.name.trim(), Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp), fontFamily = InterFamily, fontWeight = FontWeight.SemiBold,
                     fontSize = 11.sp, lineHeight = 13.sp, color = c.text, textAlign = TextAlign.Center, maxLines = if (fontScale >= 1.5f) 1 else 2, overflow = TextOverflow.Ellipsis)
             }
         }
         DropdownMenu(open, { open = false }, Modifier.width(280.dp), offset = DpOffset(76.dp, 0.dp)) {
-            MachineMenuItems(model) { open = false }
+            MachineMenuItems(model, { showUpdates = true }) { open = false }
         }
+        if (showUpdates) CurrentMachineUpdateDialog(model.state) { showUpdates = false }
     }
 }
 
 /** Saved machines (status, name, check on the current one), then Manage machines and Connect machine. Shared by the rail menu and the drawer. */
 @Composable
-internal fun ColumnScope.MachineMenuItems(model: ShellNavModel, close: () -> Unit) {
+internal fun ColumnScope.MachineMenuItems(model: ShellNavModel, onUpdates: () -> Unit, close: () -> Unit) {
     val state = model.state
     val c = Tf.colors
+    if (currentMachineUpdateCount(state) > 0) {
+        DropdownMenuItem(text = { Text("Updates available…", color = c.blue) }, leadingIcon = { Icon(TfIcons.Refresh, null, Modifier.size(20.dp), tint = c.blue) },
+            onClick = { close(); onUpdates() })
+        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+    }
     val active = state.environment
     val machines = if (active != null && model.saved.none { it.id == active.id }) listOf(active) + model.saved else model.saved
     machines.forEach { environment ->
@@ -277,6 +289,7 @@ private fun AppMenuButton(model: ShellNavModel) {
 internal fun ShellDrawerSheet(model: ShellNavModel, drawerState: DrawerState, close: () -> Unit) {
     val c = Tf.colors
     val entries = model.entries
+    var showUpdates by remember { mutableStateOf(false) }
     ModalDrawerSheet(drawerState, Modifier.width(300.dp).semantics { paneTitle = "Navigation" }, drawerContainerColor = c.sheet, drawerContentColor = c.text) {
         Column(Modifier.fillMaxHeight().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 12.dp)) {
             Row(Modifier.padding(start = 16.dp, top = 8.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -302,7 +315,8 @@ internal fun ShellDrawerSheet(model: ShellNavModel, drawerState: DrawerState, cl
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = c.line)
             Text("Machines", style = TrefoilType.meta, color = c.muted, modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp).semantics { heading() })
-            MachineMenuItems(model, close)
+            MachineMenuItems(model, { showUpdates = true }, close)
+            if (showUpdates) CurrentMachineUpdateDialog(model.state) { showUpdates = false }
             McpSettingsMenuItem(model.state, close)
             LocalVoiceDictation.current?.let { voice ->
                 DropdownMenuItem(text = { Text("Voice input…") }, leadingIcon = { Icon(TfIcons.Mic, null, Modifier.size(20.dp)) },

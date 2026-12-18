@@ -1067,7 +1067,11 @@ class TrefoilViewModel internal constructor(
     /** The MCP servers screen; each switch is a counted mutation, sent once. */
     val mcpSettings = McpSettingsController(viewModelScope, client, track = { block -> mutationsInFlight.tracked { block() } })
     /** "Update T3 Code" on the connected machine; the install is a counted mutation, sent once, and the machine is nudged back while it restarts. */
-    val serverUpdate = ServerUpdateController(viewModelScope, client, track = { block -> mutationsInFlight.tracked { block() } }, nudgeReconnect = ::nudgeReconnectForUpdate)
+    val serverUpdate = ServerUpdateController(viewModelScope, client, track = { block -> mutationsInFlight.tracked { block() } }, nudgeReconnect = ::nudgeReconnectForUpdate,
+        autoCheckStore = object : ServerUpdateAutoCheckStore {
+            override fun lastCheck(environmentId: String) = prefs.getLong("server_update_auto_check_$environmentId", -1L).takeIf { it >= 0 }
+            override fun recordCheck(environmentId: String, at: Long) { prefs.edit().putLong("server_update_auto_check_$environmentId", at).apply() }
+        })
     /** "Update" for the agents (Codex, Claude, ...) on the connected machine; each request is a counted mutation, sent once. */
     val providerUpdate = ProviderUpdateController(viewModelScope, client, track = { block -> mutationsInFlight.tracked { block() } })
 

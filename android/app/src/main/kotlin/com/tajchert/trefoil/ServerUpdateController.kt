@@ -44,7 +44,14 @@ data class ServerUpdateViewState(val update: ServerUpdateState = ServerUpdateSta
 internal const val SERVER_UPDATE_RESUME_LIMIT_MS = 32 * 60 * 1000L
 internal const val SERVER_UPDATE_NUDGE_INTERVAL_MS = 1_000L
 private const val BASELINE_TIMEOUT_MS = 3_000L
+internal const val SERVER_UPDATE_AUTO_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
 internal const val SERVER_UPDATE_LAUNCHER_MESSAGE = "The service launcher resumed without committing the requested server version."
+
+/** When the automatic read-only release check last ran for a machine (wall-clock millis), kept per environment id. */
+interface ServerUpdateAutoCheckStore {
+    fun lastCheck(environmentId: String): Long?
+    fun recordCheck(environmentId: String, at: Long)
+}
 
 /**
  * Checks for and installs a T3 Code update on the connected machine. The install request is sent once through [track]
@@ -60,6 +67,10 @@ class ServerUpdateController(
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
     private val resumeLimitMillis: Long = SERVER_UPDATE_RESUME_LIMIT_MS,
     private val nudgeIntervalMillis: Long = SERVER_UPDATE_NUDGE_INTERVAL_MS,
+    /** Null turns the automatic check off. */
+    private val autoCheckStore: ServerUpdateAutoCheckStore? = null,
+    private val wallClock: () -> Long = { System.currentTimeMillis() },
+    private val autoCheckIntervalMillis: Long = SERVER_UPDATE_AUTO_CHECK_INTERVAL_MS,
 ) {
     private val _state = MutableStateFlow(ServerUpdateViewState())
     val state: StateFlow<ServerUpdateViewState> = _state.asStateFlow()
@@ -76,6 +87,7 @@ class ServerUpdateController(
         }
     }.stateIn(scope, SharingStarted.Eagerly, client.serverMaintenance.value)
     private var checking: Job? = null
+    private var autoChecking: Job? = null
     private var resuming: Job? = null
     /** The machine whose install request is in flight or being resumed; a second one never starts beside it. */
     private var updating: String? = null
@@ -88,12 +100,36 @@ class ServerUpdateController(
                 if (id != null && id != shown && _state.value.update !is ServerUpdateState.Running) reset()
             }
         }
+        if (autoCheckStore != null) scope.launch {
+            // Only when a machine's capabilities appear while it is connected, and the card is idle; the 6 h throttle covers the rest.
+            combine(client.serverMaintenance, client.state.map { s -> s.environment?.id?.takeIf { s.connection == ConnectionStatus.Connected } }.distinctUntilChanged(),
+                _state.map { it.update == ServerUpdateState.Idle }.distinctUntilChanged()) { live, connected, idle ->
+                live?.takeIf { it.environmentId == connected && idle && it.updatesManagedBy == null }
+            }.distinctUntilChanged().collect { found -> if (found != null) autoCheck(found.environmentId, autoCheckStore) }
+        }
+    }
+
+    /** A silent, read-only look for a newer release: only a result with a target is shown; a failure or "up to date" leaves the card as it was. */
+    private fun autoCheck(environmentId: String, store: ServerUpdateAutoCheckStore) {
+        if (updating != null || autoChecking?.isActive == true || _state.value.update != ServerUpdateState.Idle) return
+        val at = wallClock()
+        val last = store.lastCheck(environmentId)
+        if (last != null && at - last in 0 until autoCheckIntervalMillis) return
+        store.recordCheck(environmentId, at)
+        autoChecking = scope.launch {
+            val check = try { client.checkServerRelease(environmentId) } catch (error: CancellationException) { throw error } catch (_: Exception) { return@launch }
+            if (check.targetVersion == null) return@launch
+            _state.update {
+                if (it.update == ServerUpdateState.Idle && updating == null && client.state.value.environment?.id == environmentId) ServerUpdateViewState(ServerUpdateState.Checked(environmentId, check)) else it
+            }
+        }
     }
 
     /** Read-only lookup of the newest release. Never starts an update. */
     fun check() {
         val environmentId = liveEnvironmentId() ?: return
         if (updating != null || _state.value.update is ServerUpdateState.Checking) return
+        autoChecking?.cancel()
         _state.value = ServerUpdateViewState(ServerUpdateState.Checking(environmentId))
         checking = scope.launch {
             val result = try { ServerUpdateState.Checked(environmentId, client.checkServerRelease(environmentId)) }

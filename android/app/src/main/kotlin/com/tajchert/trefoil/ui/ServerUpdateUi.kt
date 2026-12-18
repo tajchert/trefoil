@@ -7,6 +7,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -45,6 +46,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import com.tajchert.trefoil.AgentUpdateRow
 import com.tajchert.trefoil.ServerUpdateViewState
+import com.tajchert.trefoil.core.model.ClientState
+import com.tajchert.trefoil.core.model.ConnectionStatus
 import com.tajchert.trefoil.core.model.SavedEnvironment
 import com.tajchert.trefoil.core.model.ServerMaintenance
 import com.tajchert.trefoil.core.model.ServerSelfUpdateKind
@@ -223,3 +226,43 @@ internal fun ServerUpdateMenuItem(agents: Boolean = false, open: () -> Unit) {
 
 /** The card or menu entry shows for [environmentId]: its capabilities are read, or kept through a running update's restart. */
 internal fun ServerUpdateUi.appliesTo(environmentId: String): Boolean = maintenance?.environmentId == environmentId
+
+/**
+ * How many things can be updated on [environmentId], for the dot on the current machine: T3 Code when a check found a target version and updates
+ * are not managed by someone else, plus each agent row that is behind. Zero unless the machine is the connected one.
+ */
+internal fun updatesAvailableCount(environmentId: String?, connected: Boolean, server: ServerUpdateUi?, agentRows: List<AgentUpdateRow>): Int {
+    if (environmentId == null || !connected) return 0
+    val checked = server?.view?.update as? ServerUpdateState.Checked
+    val serverUpdate = checked != null && checked.environmentId == environmentId && checked.check.targetVersion != null &&
+        server.maintenance?.environmentId == environmentId && server.maintenance.updatesManagedBy == null
+    return (if (serverUpdate) 1 else 0) + agentRows.count { it.behind }
+}
+
+/** [updatesAvailableCount] for the connected machine in [state], read from the app's update controllers. */
+@Composable
+internal fun currentMachineUpdateCount(state: ClientState): Int {
+    val server = LocalServerUpdate.current
+    val agents = LocalProviderUpdate.current
+    val id = state.environment?.id
+    val connected = state.connection == ConnectionStatus.Connected
+    val rows = if (id != null && connected) agents?.rowsFor(id, state.providers).orEmpty() else emptyList()
+    return updatesAvailableCount(id, connected, server, rows)
+}
+
+/** The blue badge dot of "updates available", ringed with [ring] (the surface behind it) so it reads on top of an avatar or pill. */
+@Composable
+internal fun UpdateDot(ring: androidx.compose.ui.graphics.Color, modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 10.dp) {
+    Box(modifier.size(size + 4.dp).background(ring, androidx.compose.foundation.shape.CircleShape).padding(2.dp).background(Tf.colors.blue, androidx.compose.foundation.shape.CircleShape))
+}
+
+/** The sheet behind "Updates available…": the update cards of the current machine, with the arguments the Machines card passes. */
+@Composable
+internal fun CurrentMachineUpdateDialog(state: ClientState, onClose: () -> Unit) {
+    val environment = state.environment ?: return
+    val server = LocalServerUpdate.current?.takeIf { it.appliesTo(environment.id) }
+    val agents = LocalProviderUpdate.current
+    val rows = agents?.rowsFor(environment.id, state.providers).orEmpty()
+    if (server == null && rows.isEmpty()) return
+    ServerUpdateDialog(environment, state.connection == ConnectionStatus.Connected && state.shellLive, server, agents?.takeIf { rows.isNotEmpty() }, rows, state.canManageProviders, onClose)
+}
