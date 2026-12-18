@@ -60,7 +60,6 @@ class T3ClientTest {
    val requested = CompletableDeferred<Unit>()
    server.enqueue(json(descriptor))
    server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}"""))
-   server.enqueue(json("""{"ticket":"fixture-ticket"}"""))
    server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
      override fun onMessage(webSocket: WebSocket, text: String) { if (text.contains("subscribeServerConfig")) requested.complete(Unit) }
      override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null) }
@@ -80,7 +79,6 @@ class T3ClientTest {
    val client = T3Client(scope, requestTimeoutMillis = 100)
    server.enqueue(json(descriptor))
    server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}"""))
-   server.enqueue(json("""{"ticket":"fixture-ticket"}"""))
    server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
      override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null) }
    }))
@@ -170,7 +168,7 @@ class T3ClientTest {
      }
    }
    try {
-     server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(json("""{"ticket":"ticket"}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
+     server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
      client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
      withTimeout(5000) { client.state.first { it.canWrite } }; client.selectThread("t")
      val socket = websocket.await(); val stream = threadStream.await()
@@ -213,7 +211,7 @@ class T3ClientTest {
      }
    }
    try {
-     server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(json("""{"ticket":"ticket"}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
+     server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
      client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
      withTimeout(5000) { client.state.first { it.canWrite } }; client.selectThread("t")
      val socket = websocket.await(); val stream = threadStream.await()
@@ -255,7 +253,7 @@ class T3ClientTest {
      }
    }
    try {
-     server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(json("""{"ticket":"ticket"}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
+     server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
      client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
      withTimeout(5000) { client.state.first { it.canWrite } }; client.selectThread("t")
      val socket = websocket.await(); val stream = threadStream.await()
@@ -297,7 +295,7 @@ class T3ClientTest {
    fun enqueueConnect() {
      server.enqueue(json(descriptor))
      server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:read","orchestration:operate"]}"""))
-     server.enqueue(json("""{"ticket":"ticket-secret"}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
+     server.enqueue(MockResponse().withWebSocketUpgrade(listener))
    }
    try {
      enqueueConnect()
@@ -341,8 +339,11 @@ class T3ClientTest {
      assertEquals(3, mutations.size)
      assertTrue(synchronized(acks) { acks.size >= 2 })
      val requests = (1..8).mapNotNull { server.takeRequest(1, TimeUnit.SECONDS) }
-     assertTrue(requests.any { it.path?.startsWith("/ws?wsTicket=ticket-secret&orchestrationProtocol=2") == true })
-     assertTrue(requests.filter { it.path?.contains("websocket-ticket") == true }.all { it.getHeader("Authorization") == "Bearer bearer-secret" })
+     // A bearer session presents its token on the upgrade itself: no ticket round trip, no ticket in the URL.
+     val upgrades = requests.filter { it.path?.startsWith("/ws?") == true }
+     assertTrue(upgrades.isNotEmpty())
+     assertTrue(upgrades.all { it.path!!.startsWith("/ws?orchestrationProtocol=2") && it.getHeader("Authorization") == "Bearer bearer-secret" })
+     assertTrue(requests.none { it.path?.contains("websocket-ticket") == true })
      client.forgetEnvironment()
      assertNull(client.state.value.environment)
      assertFalse(client.state.value.canWrite)
@@ -371,7 +372,7 @@ class T3ClientTest {
      }
    }
    try {
-     server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(json("""{"ticket":"ticket"}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
+     server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
      client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
      withTimeout(5000) { client.state.first { it.canWrite } }
      check(client)
@@ -432,7 +433,7 @@ class T3ClientTest {
      }
    }
    try {
-     server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(json("""{"ticket":"ticket"}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
+     server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
      client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
      withTimeout(5000) { client.state.first { it.canWrite } }
      assertNull(withTimeout(5000) { shellAfterSequences.receive() })
@@ -469,7 +470,7 @@ class T3ClientTest {
      expectResumeOnly.set(true)
      threadGroupsEnabled.set(false)
      client.disconnect()
-     server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(json("""{"ticket":"ticket"}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
+     server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
      client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
      withTimeout(5000) { client.state.first { it.canWrite && it.threads.any { t -> t.title == "Two patched" } } }
      assertEquals(12L, withTimeout(5000) { shellAfterSequences.receive() })
@@ -493,7 +494,7 @@ class T3ClientTest {
        var blankedBeforeConfig: List<ThreadGroup?>? = null
        restoredClient.beforeConnectPublished = { blankedBeforeConfig = restoredClient.state.value.threads.map { it.group } }
        threadGroupsEnabled.set(true)
-       server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(json("""{"ticket":"ticket"}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
+       server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
        restoredClient.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
        withTimeout(5000) { restoredClient.state.first { it.canWrite && it.threadGroupsEnabled } }
        assertEquals(listOf<ThreadGroup?>(null, null, null), blankedBeforeConfig)

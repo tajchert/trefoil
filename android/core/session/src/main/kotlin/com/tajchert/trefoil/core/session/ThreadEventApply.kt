@@ -366,6 +366,8 @@ internal class ThreadLiveApply {
     var latestLocalTurnOrdinal: Long? = null; private set
     /** A local apply failed (or the sequence is unknown): only the refetch can repair the projection. */
     var stale = true; private set
+    /** Text deltas of this stream that failed to apply locally, each forcing a refetch (T3 `deltaResyncs`). */
+    var textDeltaResyncs = 0; private set
     private var fetching = false
     private val pending = ArrayList<JsonObject>()
     private var lost = false
@@ -409,7 +411,11 @@ internal class ThreadLiveApply {
         if (seq == null || known == null || stale) { stale = true; return Outcome.Refetch }
         val next = apply(item, projection, partial)
         val nextWindow = window?.let { apply(item, it, true) }
-        if (next == null || window != null && nextWindow == null) { stale = true; return Outcome.Refetch }
+        if (next == null || window != null && nextWindow == null) {
+            stale = true
+            if (item.string("kind") == "text-delta") textDeltaResyncs++
+            return Outcome.Refetch
+        }
         sequence = seq
         // T3 raises the partial timeline's watermark as turn items arrive.
         val event = item["event"] as? JsonObject

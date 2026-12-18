@@ -99,6 +99,16 @@ internal fun streamProviders(event: JsonObject, previous: List<JsonObject>): Lis
     }
 }
 
+/**
+ * [providers] without the check times a status refresh moves on its own (T3 `serverProviderCheckStamps`: the provider's,
+ * its usage limits' and its version advisory's `checkedAt`), for telling a refresh apart from a catalog change.
+ */
+internal fun withoutCheckTimes(providers: List<JsonObject>): List<JsonObject> = providers.map { provider ->
+    fun JsonObject.stripped() = JsonObject(this - "checkedAt")
+    val nested = listOf("usageLimits", "versionAdvisory").mapNotNull { key -> (provider[key] as? JsonObject)?.let { key to it.stripped() } }
+    JsonObject(provider - "checkedAt" + nested)
+}
+
 /** The model catalog of [providers]: models of each provider not explicitly disabled, with its runtime modes. */
 internal fun catalogModels(providers: List<JsonObject>): List<ModelOption> =
     providers.filter { (it["enabled"] as? JsonPrimitive)?.booleanOrNull != false }.flatMap { provider ->

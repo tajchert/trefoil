@@ -169,6 +169,30 @@ class ThreadHistorySessionTest {
         }
     }
 
+    @Test fun secondFailedTextDeltaResubscribesWithoutTextDeltas() = runBlocking<Unit> {
+        Fixture().use { f ->
+            f.open()
+            assertEquals(JsonPrimitive(true), f.subscribePayload!!["acceptTextDeltas"])
+            val (ws, id) = f.threadSocket!!
+            val body = Fixture.bounded("c-1")
+            // T3 dd264fcb MAX_TEXT_DELTA_RESYNCS: each round is a sequenced snapshot, a streaming item and a delta that does not fit.
+            for ((round, base) in listOf(42, 50).withIndex()) {
+                val before = f.boundedRequests.get()
+                Fixture.chunk(ws, id, buildJsonObject {
+                    put("kind", "snapshot"); put("snapshotSequence", base); put("latestLocalTurnOrdinal", 5); put("projection", body.obj("projection"))
+                    put("historyCursor", "c-1"); put("hasMoreHistory", true)
+                }.toString())
+                val streaming = """{"id":"item-5","type":"assistant_message","threadId":"${Fixture.THREAD}","runId":null,"nodeId":null,"messageId":"message-5","text":"Hel","ordinal":6,"status":"running","streaming":true}"""
+                Fixture.chunk(ws, id, """{"kind":"event","sequence":${base + 1},"event":{"type":"turn-item.updated","threadId":"${Fixture.THREAD}","occurredAt":"2026-01-02T00:00:00Z","payload":$streaming}}""")
+                Fixture.chunk(ws, id, """{"kind":"text-delta","sequence":${base + 2},"target":"turn-item","id":"item-5","offset":99,"chunk":"?","occurredAt":"2026-01-02T00:00:02Z"}""")
+                if (round == 0) withTimeout(5000) { while (f.boundedRequests.get() == before) delay(10) }
+                if (round == 0) assertEquals("One failed delta keeps text deltas on", JsonPrimitive(true), f.subscribePayload!!["acceptTextDeltas"])
+            }
+            withTimeout(5000) { while (f.subscribePayload!!["acceptTextDeltas"] != JsonPrimitive(false)) delay(10) }
+            assertEquals(Fixture.THREAD, f.subscribePayload!!.string("threadId"))
+        }
+    }
+
     @Test fun pageRequestCarriesTheProtocolHeaderAuthorizationAndEncodedCursor() = runBlocking<Unit> {
         Fixture(snapshotCursor = "c/1 +=&x?").use { f ->
             f.open()

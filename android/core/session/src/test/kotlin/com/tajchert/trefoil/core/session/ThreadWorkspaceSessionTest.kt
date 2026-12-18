@@ -21,6 +21,8 @@ class ThreadWorkspaceSessionTest {
         val row = threadSummary(json("""{"id":"thread:import:a","projectId":"p","title":"T","worktreePath":"/wt","lastError":"boom",
             "linkOrigin":{"sessionId":"s","label":"Laptop","access":"operate"},"delegatedFrom":{"environmentId":"e","threadId":"pt","title":"Parent"}}"""))
         assertEquals("/wt", row.worktreePath)
+        // A worktree path is sent back exactly as reported: edge spaces are part of the path, never trimmed.
+        assertEquals(" /wt dir ", threadSummary(json("""{"id":"t","projectId":"p","title":"T","worktreePath":" /wt dir "}""")).worktreePath)
         assertEquals("boom", row.lastError)
         assertEquals(ThreadLinkOrigin("Laptop", "operate", adopted = false), row.linkOrigin)
         assertEquals(ThreadDelegatedFrom("e", "pt", "Parent"), row.delegatedFrom)

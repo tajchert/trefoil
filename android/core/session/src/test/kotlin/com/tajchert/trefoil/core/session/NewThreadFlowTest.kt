@@ -81,7 +81,6 @@ class NewThreadFlowTest {
     fun enqueueConnect() {
       server.enqueue(json(descriptor))
       server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:read","orchestration:operate"]}"""))
-      server.enqueue(json("""{"ticket":"fixture-ticket"}"""))
       server.enqueue(MockResponse().withWebSocketUpgrade(listener))
     }
     enqueueConnect()
@@ -515,7 +514,6 @@ class NewThreadFlowTest {
     val requested = CompletableDeferred<Unit>()
     server.enqueue(json(descriptor))
     server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}"""))
-    server.enqueue(json("""{"ticket":"fixture-ticket"}"""))
     server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
       override fun onMessage(webSocket: WebSocket, text: String) { if (text.contains("subscribeServerConfig")) requested.complete(Unit) }
       override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null) }

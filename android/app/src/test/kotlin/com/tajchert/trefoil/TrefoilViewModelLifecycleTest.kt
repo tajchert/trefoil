@@ -75,7 +75,7 @@ class TrefoilViewModelLifecycleTest {
             receive(frame)
         }
     }
-    private fun setPongAge(age: Long) =T3Client::class.java.getDeclaredField("pongAt").apply { isAccessible = true }.setLong(client, System.currentTimeMillis() - age)
+    private fun setPongAge(age: Long) = listOf("pongAt", "frameAt").forEach { T3Client::class.java.getDeclaredField(it).apply { isAccessible = true }.setLong(client, System.currentTimeMillis() - age) }
 
     @Test fun aSecondQueueTapDuringAnInFlightOperationSendsNothing() {
         T3Client::class.java.getDeclaredField("authorized").apply { isAccessible = true }.setBoolean(client, true)

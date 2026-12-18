@@ -338,14 +338,14 @@ class RouteConnectTest {
         // A tunnel refusal stays a reachability failure while a direct route was only silent.
         assertEquals(ConnectFailure.Unreachable, failure(environment(silent.url), listOf(silent.route(RouteKind.Lan), stranger.route(RouteKind.Tunnel))))
         // The session check passed and a later step failed.
-        val noTicket = Host().also { host ->
+        val noSocket = Host().also { host ->
             val base = host.server.dispatcher
             host.server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse =
-                    if (request.path.orEmpty().startsWith("/api/auth/websocket-ticket")) json("oops", 500) else base.dispatch(request)
+                    if (request.path.orEmpty().startsWith("/ws?")) json("oops", 500) else base.dispatch(request)
             }
         }
-        assertEquals(ConnectFailure.AfterSession, failure(environment(noTicket.url), listOf(noTicket.route(RouteKind.Lan))))
+        assertEquals(ConnectFailure.AfterSession, failure(environment(noSocket.url), listOf(noSocket.route(RouteKind.Lan))))
     }
 
     @Test fun singleRouteConnectKeepsClassifiedPairedRoute() = runBlocking {

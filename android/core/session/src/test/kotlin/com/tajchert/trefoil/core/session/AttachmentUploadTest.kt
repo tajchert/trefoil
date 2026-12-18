@@ -151,7 +151,6 @@ class AttachmentUploadTest {
         server.start()
         queue.enqueueResponse(json(descriptor))
         queue.enqueueResponse(json("""{"authenticated":true,"permissions":["orchestration:read","orchestration:operate"]}"""))
-        queue.enqueueResponse(json("""{"ticket":"fixture-ticket"}"""))
         queue.enqueueResponse(MockResponse().withWebSocketUpgrade(listener))
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val client = T3Client(scope, requestTimeoutMillis = 10_000)

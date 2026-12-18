@@ -73,6 +73,8 @@ private const val CLIENT_ACTIVITY_ID_KEY = "client_activity_id"
 internal val AUTO_RECONNECT_BACKOFF_MS = listOf(2_000L, 5_000L, 15_000L)
 /** After a default-network change, the live connection must answer a ping within this or it is dropped and reconnected. */
 internal const val LINK_CHECK_TIMEOUT_MS = 4_000L
+/** On resume, a retained socket silent for longer than this is probed ([TrefoilClient.verifyResumedLink]); one that just spoke is alive. */
+internal const val RESUME_PROBE_AFTER_MS = 2_000L
 /** Most dismissed prompt suggestion keys kept in memory; the oldest go first. */
 internal const val MAX_DISMISSED_SUGGESTIONS = 200
 
@@ -446,6 +448,8 @@ class TrefoilViewModel internal constructor(
             vaultMutex.withLock {
                 _environments.value = withContext(Dispatchers.IO) { environmentWrites.load() }
                 vaultRead = true
+                // The first proof otherwise opens the keystore inside the first connect; warm it alongside.
+                if (_environments.value.any { it.tokenType == AccessTokenType.DPoP }) viewModelScope.launch(Dispatchers.IO) { runCatching { DeviceDpopKey.loadOrCreate() } }
                 hostKeys = withContext(Dispatchers.IO) { vault.readHostKeys() }
             }
         } catch (e: CancellationException) { throw e }
@@ -1458,7 +1462,11 @@ class TrefoilViewModel internal constructor(
         if (target != null && _sshLogin.value == null && !reconnectInFlight && !signInRejected(target.id) &&
             (state.value.connection != ConnectionStatus.Connected || state.value.environment?.id != target.id ||
                 (client.millisSinceLastPong()?.let { it > RETAINED_CONNECTION_FRESHNESS_MS } != false))) connect(target)
-        else if (environment != null && !reconnectInFlight && state.value.environment?.id == environment.id) refreshRetainedShell()
+        else if (environment != null && !reconnectInFlight && state.value.environment?.id == environment.id) {
+            refreshRetainedShell()
+            // A socket the device slept through answers nothing: find out within a second, not at the next heartbeat.
+            if (state.value.connection == ConnectionStatus.Connected && (client.millisSinceLastPong() ?: 0L) > RESUME_PROBE_AFTER_MS) verifyLink(resumed = true)
+        }
         // Set after any connect above (which clears notices), so the user learns why a page in their browser stopped
         // loading; once, and only while the machine it is about is the one shown. A loss published after this point is
         // announced by the stoppedNotices collector.
@@ -1668,13 +1676,14 @@ class TrefoilViewModel internal constructor(
     }
 
     /** A failed check fails the connection inside the client; [connectionDropped] then reconnects through the plan. */
-    private fun verifyLink() {
+    private fun verifyLink(resumed: Boolean = false) {
         val epoch = connectionEpoch
         networkChangeEpoch = epoch
         linkCheckJob?.cancel()
         linkCheckJob = viewModelScope.launch {
             // A pong keeps this connection and its route; a later drop waits the normal backoff.
-            if (client.verifyLink(LINK_CHECK_TIMEOUT_MS) && networkChangeEpoch == epoch) networkChangeEpoch = null
+            val answered = if (resumed) client.verifyResumedLink(LINK_CHECK_TIMEOUT_MS) else client.verifyLink(LINK_CHECK_TIMEOUT_MS)
+            if (answered && networkChangeEpoch == epoch) networkChangeEpoch = null
         }
     }
 

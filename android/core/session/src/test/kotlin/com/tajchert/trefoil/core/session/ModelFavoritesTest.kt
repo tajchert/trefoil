@@ -198,4 +198,31 @@ class ModelFavoritesTest {
             assertEquals(ConnectionStatus.Connected, f.client.state.value.connection)
         }
     }
+
+    @Test fun providerUpdatesThatOnlyMoveCheckTimesKeepTheCatalogInstance() = runBlocking {
+        Fixture().use { f ->
+            f.connect()
+            val (ws, id) = withTimeout(5000) { f.configStream.receive() }
+            suspend fun event(json: String) { Fixture.chunk(ws, id, json); withTimeout(5000) { while (f.acks.receive() != id) {} } }
+            fun providers(checkedAt: String, name: String = "Opus") = """{"version":1,"type":"providerStatuses","payload":{"providers":[{"instanceId":"claude","driver":"claudeAgent","enabled":true,"checkedAt":"$checkedAt","models":[{"slug":"opus","name":"$name"}]}]}}"""
+            event(providers("2026-12-18T10:00:00Z"))
+            val models = f.client.state.value.models; val instances = f.client.state.value.providers
+            assertEquals(listOf("opus"), models.map { it.model })
+            // T3 9e33bae4: a status refresh that only moves check stamps changes nothing a reader sees.
+            event(providers("2026-12-18T10:05:00Z"))
+            assertSame(models, f.client.state.value.models)
+            assertSame(instances, f.client.state.value.providers)
+            // A real catalog change still rebuilds it.
+            event(providers("2026-12-18T10:06:00Z", name = "Opus 5.5"))
+            assertEquals(listOf("Opus 5.5"), f.client.state.value.models.map { it.label })
+        }
+    }
+
+    @Test fun withoutCheckTimesStripsOnlyCheckStamps() {
+        val provider = Json.parseToJsonElement("""{"instanceId":"a","checkedAt":"t1","usageLimits":{"checkedAt":"t1","windows":[1]},"versionAdvisory":{"checkedAt":"t1","latest":"2"},"models":[]}""").jsonObject
+        val stripped = withoutCheckTimes(listOf(provider)).single()
+        assertNull(stripped["checkedAt"]); assertNull(stripped.obj("usageLimits")["checkedAt"]); assertNull(stripped.obj("versionAdvisory")["checkedAt"])
+        assertEquals("2", stripped.obj("versionAdvisory").string("latest"))
+        assertEquals(stripped, withoutCheckTimes(listOf(Json.parseToJsonElement(provider.toString().replace("t1", "t2")).jsonObject)).single())
+    }
 }

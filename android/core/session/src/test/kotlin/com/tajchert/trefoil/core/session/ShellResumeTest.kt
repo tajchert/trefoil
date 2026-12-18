@@ -145,7 +145,7 @@ class ShellResumeTest {
         @Volatile var environmentId = "env"
         @Volatile var serverVersion: String? = "1.2.3"
         @Volatile var sessionDown = false
-        /** When set, the WebSocket ticket request waits for it: the connect is in progress and has not planned the shell. */
+        /** When set, the WebSocket upgrade waits for it: the connect is in progress and has not planned the shell. */
         @Volatile var ticketHold: java.util.concurrent.CountDownLatch? = null
         /** When false, first-config requests (`subscribeServerConfig`, or `server.getConfig`) wait in [heldConfigs] for [answerConfig]. */
         @Volatile var answerConfigs = true
@@ -162,11 +162,8 @@ class ShellResumeTest {
                     request.path == "/.well-known/t3/environment" -> json("""{"environmentId":"$environmentId","orchestrationProtocolVersion":2}""")
                     request.path == "/api/auth/session" && sessionDown -> MockResponse().setResponseCode(503)
                     request.path == "/api/auth/session" -> json("""{"authenticated":true,"permissions":["orchestration:read","orchestration:operate"]}""")
-                    request.path.orEmpty().startsWith("/api/auth/websocket-ticket") -> {
-                        ticketHold?.await(10, java.util.concurrent.TimeUnit.SECONDS)
-                        json("""{"ticket":"fixture"}""")
-                    }
-                    request.path.orEmpty().startsWith("/ws?") -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                    request.path.orEmpty().startsWith("/api/auth/websocket-ticket") -> json("""{"ticket":"fixture"}""")
+                    request.path.orEmpty().startsWith("/ws?") -> MockResponse().also { ticketHold?.await(10, java.util.concurrent.TimeUnit.SECONDS) }.withWebSocketUpgrade(object : WebSocketListener() {
                         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null) }
                         override fun onMessage(webSocket: WebSocket, text: String) {
                             val frame = EffectRpc.decode(text).single()
@@ -842,7 +839,7 @@ class ShellResumeTest {
             f.log.clear()
             f.ticketHold = java.util.concurrent.CountDownLatch(1)
             val connecting = async { f.client.connect(f.environment()) }
-            withTimeout(5000) { while (f.log.none { it.startsWith("/api/auth/websocket-ticket") }) delay(5) }
+            withTimeout(5000) { while (f.log.none { it == "/ws" }) delay(5) }
             assertEquals(ConnectionStatus.Connecting, f.client.state.value.connection)
             assertTrue("The connect did not wait for the read, and still takes its rows", f.client.restoreShell(cached))
             assertEquals(2, f.client.state.value.threads.size)

@@ -36,6 +36,17 @@ internal const val SILENT_SOCKET_CHECK_AFTER_MS = 500L
 private const val SILENT_SOCKET_RECHECK_MS = 1_000L
 /** T3 `REMOTE_SILENT_SOCKET_AFTER`: off the LAN one lost packet can stall a live socket for a second. */
 internal const val REMOTE_SILENT_SOCKET_AFTER_MS = 2_500L
+/** T3 `RESUME_REPLACEMENT_AFTER`: a resumed socket silent this long after its ping is checked against the host. */
+internal const val RESUME_REPLACEMENT_AFTER_MS = 150L
+/** T3 `RESUME_HOST_CHECK_EVERY` / `RESUME_HOST_CHECKS`: host checks after a resume, spaced while the radio wakes up. */
+internal const val RESUME_HOST_CHECK_EVERY_MS = 300L
+internal const val RESUME_HOST_CHECKS = 3
+/** T3 `RESUME_HOST_CHECK_LIMIT`: one resume host check. */
+private const val RESUME_HOST_CHECK_LIMIT_MS = 1_000L
+/** T3 `MAX_TEXT_DELTA_RESYNCS`: text deltas that failed to apply this often for one thread stop being asked for. */
+internal const val MAX_TEXT_DELTA_RESYNCS = 2
+/** A refused pairing code on a host that can bind codes to another app's sign-in key (T3 `sessionKeyPairing`). */
+internal const val PAIRING_REFUSED_BINDABLE = "This pairing link was refused. It expired, was already used, or belongs to another app's sign-in (such as T3 Connect). Generate a new pairing link for this device."
 private const val UNSUPPORTED_PROTOCOL = "This environment does not support orchestration protocol 2"
 
 /** Local and Tailnet addresses answer fast or not at all; public HTTPS, the tunnel and SSH forwards get longer. */
@@ -220,6 +231,11 @@ class T3Client(
     private val tunnelAdmission = TunnelAdmission()
     private val tunnelHttp: OkHttpClient by lazy { tunnelClient(this.http, tunnelAdmission) }
     @Volatile private var pongAt = 0L
+    /**
+     * Threads of the live connection whose text deltas failed to apply [MAX_TEXT_DELTA_RESYNCS] times: their subscription
+     * asks for full events instead (T3 `acceptTextDeltas: deltaResyncs < MAX_TEXT_DELTA_RESYNCS`). Guarded by [lifecycleLock].
+     */
+    private val fullEventThreads = HashSet<String>()
     /** Arrival of the live connection's latest frame of any kind; a large snapshot in transit keeps it fresh. */
     @Volatile private var frameAt = 0L
     /** Counts pongs of the live connection, so [verifyLink] can wait for one newer than its ping. */
@@ -294,7 +310,7 @@ class T3Client(
     /** Mutations between their first local check and their outcome; see [isIdleForRouteSwitch]. */
     private val mutationsInFlight = java.util.concurrent.atomic.AtomicInteger()
     fun millisSinceLastPong(): Long? = synchronized(lifecycleLock) {
-        if (socket == null) null else (System.currentTimeMillis() - pongAt).coerceAtLeast(0)
+        if (socket == null) null else (System.currentTimeMillis() - maxOf(pongAt, frameAt)).coerceAtLeast(0)
     }
     private var refreshSignals: Channel<Unit>? = null
     private var refreshJob: Job? = null
@@ -529,11 +545,26 @@ class T3Client(
         if (requireProtocol && !supportsProtocol(it)) throw PairingException(UNSUPPORTED_PROTOCOL)
     }
     private fun supportsProtocol(descriptor: JsonObject) = (descriptor["orchestrationProtocolVersion"] as? JsonPrimitive)?.intOrNull == 2
-    override suspend fun pair(pairingUrl: String, name: String, allowInsecureHttp: Boolean): SavedEnvironment = try {
+    override suspend fun pair(pairingUrl: String, name: String, allowInsecureHttp: Boolean): SavedEnvironment {
+        // T3 3520bf5c: a host with `sessionKeyPairing` can bind a code to the key of the session that asked for it, and
+        // answers any other key exactly like an unknown code; the refusal then names that case too.
+        var bindableCodes = false
+        return try { pairWith(pairingUrl, name, allowInsecureHttp) { bindableCodes = it } }
+        catch (error: CancellationException) { throw error }
+        catch (error: PairingException) { throw error }
+        catch (error: HttpFailure) { throw PairingException(when {
+            (error.status == 401 || error.status == 403) && bindableCodes -> PAIRING_REFUSED_BINDABLE
+            error.status == 401 || error.status == 403 -> "Pairing token expired or was denied. Generate a new pairing link."
+            else -> "Pairing server returned HTTP ${error.status}. Check the server and try again."
+        }) }
+        catch (_: Exception) { throw PairingException("Pairing failed. Check the link, network, and server compatibility, then try again.") }
+    }
+    private suspend fun pairWith(pairingUrl: String, name: String, allowInsecureHttp: Boolean, bindable: (Boolean) -> Unit): SavedEnvironment {
         val target = parsePairingLink(pairingUrl)
         val base = url(target.baseUrl, allowInsecureHttp)
         val credential = target.token
         val info = descriptor(base)
+        bindable((info["capabilities"] as? JsonObject)?.get("sessionKeyPairing")?.let { it as? JsonPrimitive }?.takeUnless { it.isString }?.booleanOrNull == true)
         val form = FormBody.Builder().add("grant_type", "urn:ietf:params:oauth:grant-type:token-exchange")
             .add("subject_token", credential).add("subject_token_type", "urn:t3:params:oauth:token-type:environment-bootstrap")
             .add("requested_token_type", "urn:ietf:params:oauth:token-type:access_token")
@@ -558,12 +589,9 @@ class T3Client(
         }
         require(token.string("access_token").isNotBlank()) { "Server returned an empty access token" }
         val expiresAt = (token["expires_in"] as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull?.takeIf { it > 0 }?.let { System.currentTimeMillis() + (it * 1000).toLong() }
-        SavedEnvironment(info.string("environmentId").ifBlank { error("Missing environment identity") }, name.ifBlank { info.string("label") }, base.toString(), token.string("access_token"), allowInsecureHttp = allowInsecureHttp && base.scheme == "http" && isPrivateLanAddress(base.host),
+        return SavedEnvironment(info.string("environmentId").ifBlank { error("Missing environment identity") }, name.ifBlank { info.string("label") }, base.toString(), token.string("access_token"), allowInsecureHttp = allowInsecureHttp && base.scheme == "http" && isPrivateLanAddress(base.host),
             tokenType = tokenType, accessTokenExpiresAtMillis = expiresAt).also { tokens.forget(it.id) }
-    } catch (error: CancellationException) { throw error }
-    catch (error: PairingException) { throw error }
-    catch (error: HttpFailure) { throw PairingException(if (error.status == 401 || error.status == 403) "Pairing token expired or was denied. Generate a new pairing link." else "Pairing server returned HTTP ${error.status}. Check the server and try again.") }
-    catch (_: Exception) { throw PairingException("Pairing failed. Check the link, network, and server compatibility, then try again.") }
+    }
 
     /** Connects to `environment.baseUrl` as a single route (an SSH environment's ephemeral loopback is an `Ssh` route). */
     override suspend fun connect(environment: SavedEnvironment) {
@@ -715,6 +743,7 @@ class T3Client(
         val epoch = generation
         synchronized(lifecycleLock) {
             if (state.value.environment?.id != environment.id) usageCache.clear()
+            fullEventThreads.clear()
             forgetPullRequests { it != environment.id }
             turnDiffs.retainOnly(environment.id)
             val retained = environmentStates[environment.id] ?: ClientState()
@@ -743,54 +772,60 @@ class T3Client(
                 (session["permissions"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
                 (session["scopes"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty())
             val mayWriteSourceControl = permissions?.any { (it as? JsonPrimitive)?.contentOrNull == "source-control:write" } == true
-            val ticket = try { ticketRequest("/api/auth/websocket-ticket/rpc") } catch (error: HttpFailure) {
-                if (error.status != 404) throw error
-                ticketRequest("/api/auth/websocket-ticket")
-            }
-            require(ticket.string("ticket").isNotBlank()) { "Missing WebSocket ticket" }
             synchronized(lifecycleLock) { check(epoch == generation) { "Connection was cancelled" }; activeBase = base; chunkAcks = ChunkAcks(ackWindow); slimShell = slim }
             val socketBase = base.newBuilder().encodedPath("/ws").query(null).build()
-            // A DPoP session's RPC ticket is bound to the key; the upgrade cannot carry headers, so its proof (GET, the
-            // http(s) /ws URL, `ath` over the ticket) travels in the `dpop` query parameter.
-            val upgradeProof = if (environment.tokenType == AccessTokenType.DPoP) withContext(Dispatchers.IO) { authorizer.proof("GET", socketBase, ticket.string("ticket")) } else null
             // `frameParts` (T3 `socketFrameParts.ts`): the server splits a large frame into parts, each a frame of its own, so
             // a multi-MB snapshot keeps the socket visibly alive while it arrives. Old servers ignore it and send whole frames.
             // `ackWindow` only where the descriptor advertises `wsAckWindow`: a server without it would stall on batched Acks.
-            val endpoint = socketBase.newBuilder().addQueryParameter("wsTicket", ticket.string("ticket")).addQueryParameter("orchestrationProtocol", "2")
+            fun endpoint(ticket: String?, upgradeProof: String?) = socketBase.newBuilder()
+                .apply { if (ticket != null) addQueryParameter("wsTicket", ticket) }.addQueryParameter("orchestrationProtocol", "2")
                 .addQueryParameter(FramePartJoiner.QUERY_PARAM, "1")
                 .apply { if (ackWindow > 1) addQueryParameter(ChunkAcks.QUERY_PARAM, ackWindow.toString()) }
                 .apply { if (upgradeProof != null) addQueryParameter("dpop", upgradeProof) }.build()
-            val opened = CompletableDeferred<Unit>()
-            // This socket's parts; a new socket starts with a new joiner, and a superseded one drops what it held.
-            val parts = FramePartJoiner(maxFrameChars)
-            socket = http.newWebSocket(Request.Builder().url(endpoint).build(), object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) { synchronized(lifecycleLock) { if (epoch == generation) opened.complete(Unit) else webSocket.cancel() } }
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    synchronized(lifecycleLock) {
-                        if (epoch != generation) { parts.reset(); return }
-                        // Every part is a frame on the wire, so each one proves the socket alive (T3 counts socket messages).
-                        frameAt = System.currentTimeMillis(); awaitingReply = false; inboundFrames.update { it + 1 }
-                        try { val whole = parts.accept(text) ?: return; EffectRpc.decode(whole, maxFrameChars).forEach { if (epoch == generation) receive(it) } } catch (error: FrameTooLarge) { oversizedFrame(epoch, error) } catch (_: Exception) { fail(epoch, "Invalid server RPC response") }
-                    }
+            suspend fun ticketed(): Request {
+                val ticket = try { ticketRequest("/api/auth/websocket-ticket/rpc") } catch (error: HttpFailure) {
+                    if (error.status != 404) throw error
+                    ticketRequest("/api/auth/websocket-ticket")
                 }
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { opened.completeExceptionally(IllegalStateException("Connection failed")); fail(epoch, "Connection lost; any pending command outcome is uncertain. Reconnect to refresh.") }
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { fail(epoch, "Connection closed; reconnect to refresh") }
-                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null) }
-            })
-            withTimeout(connectionTimeoutMillis) { opened.await() }
+                require(ticket.string("ticket").isNotBlank()) { "Missing WebSocket ticket" }
+                // A DPoP session's RPC ticket is bound to the key; the upgrade cannot carry headers, so its proof (GET, the
+                // http(s) /ws URL, `ath` over the ticket) travels in the `dpop` query parameter.
+                val upgradeProof = if (environment.tokenType == AccessTokenType.DPoP) withContext(Dispatchers.IO) { authorizer.proof("GET", socketBase, ticket.string("ticket")) } else null
+                return Request.Builder().url(endpoint(ticket.string("ticket"), upgradeProof)).build()
+            }
+            // A bearer session presents its token on the upgrade itself (T3 `resolveDirectBearerWebSocketConnection`,
+            // server `authenticateWebSocketUpgrade` falling back to `authenticateRequest`), which saves the ticket round
+            // trip on every connect. Same verified origin as every other request; redirects are off, so the header never
+            // leaves it. A server that refuses it (401/403 on the upgrade, before any session exists) gets one ticketed retry.
+            val bearerUpgrade = environment.tokenType != AccessTokenType.DPoP
+            var request = if (bearerUpgrade) Request.Builder().url(endpoint(null, null)).header("Authorization", "Bearer ${environment.accessToken}").build() else ticketed()
+            val opened = openSocket(epoch, request, refusable = bearerUpgrade)
+            try { withTimeout(connectionTimeoutMillis) { opened.await() } } catch (_: UpgradeRefused) {
+                synchronized(lifecycleLock) { check(epoch == generation) { "Connection was cancelled" } }
+                request = ticketed()
+                withTimeout(connectionTimeoutMillis) { openSocket(epoch, request, refusable = false).await() }
+            }
             pongAt = System.currentTimeMillis()
             heartbeat = scope.launch {
-                // Frames counted when the last ping went out; null before the first. Counting frames instead of reading
-                // the clock keeps a device waking from doze from dropping a socket whose pong arrived before it slept.
+                // Pings go out only while the socket is idle (T3 f1f5c2b4: a frame of any kind already proves it alive).
+                // Counting frames instead of reading the clock keeps a device waking from doze from dropping a socket
+                // whose pong arrived before it slept. [framesAtPing] is the count when the outstanding ping went out.
+                var framesAtTick = inboundFrames.value
                 var framesAtPing: Long? = null
                 while (isActive && epoch == generation) {
                     delay(heartbeatIntervalMillis)
                     // A socket torn down between the delay and the ping must not crash the app scope.
                     synchronized(lifecycleLock) {
                         if (epoch != generation) return@launch
-                        if (framesAtPing == inboundFrames.value) { fail(epoch, "Connection timed out; any pending command outcome is uncertain. Reconnect to refresh."); return@launch }
-                        if (socket?.send(EffectRpc.signal("Ping").toString()) != true) { fail(epoch, "Connection lost; reconnect to refresh"); return@launch }
-                        framesAtPing = inboundFrames.value
+                        val frames = inboundFrames.value
+                        if (framesAtPing == frames) { fail(epoch, "Connection timed out; any pending command outcome is uncertain. Reconnect to refresh."); return@launch }
+                        framesAtPing = null
+                        val idle = frames == framesAtTick
+                        framesAtTick = frames
+                        if (idle) {
+                            if (socket?.send(EffectRpc.signal("Ping").toString()) != true) { fail(epoch, "Connection lost; reconnect to refresh"); return@launch }
+                            framesAtPing = frames
+                        }
                     }
                 }
             }
@@ -903,6 +938,47 @@ class T3Client(
             throw PairingException(message, kind)
         }
     }
+    /** The upgrade was refused with 401/403 before any session existed; the caller retries once with a ticket. */
+    private class UpgradeRefused : IllegalStateException("WebSocket upgrade refused")
+    /**
+     * Opens [request] as the live socket of [epoch]; the result completes once it is open. With [refusable], a 401/403
+     * answer to the upgrade completes it with [UpgradeRefused] instead of failing the connection.
+     */
+    private fun openSocket(epoch: Long, request: Request, refusable: Boolean): CompletableDeferred<Unit> {
+        val opened = CompletableDeferred<Unit>()
+        // This socket's parts; a new socket starts with a new joiner, and a superseded one drops what it held. Only the
+        // socket's reader thread touches it.
+        val parts = FramePartJoiner(maxFrameChars)
+        socket = http.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) { synchronized(lifecycleLock) { if (epoch == generation) opened.complete(Unit) else webSocket.cancel() } }
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (epoch != generation) { parts.reset(); return }
+                // Joined and parsed on the reader thread before the lock (T3 audit: a multi-MB snapshot parsed under the
+                // lock blocked every UI call for its whole decode); only counting and dispatch need the lock.
+                var frames: List<JsonObject>? = null
+                var failure: Exception? = null
+                val whole = try { parts.accept(text) } catch (error: Exception) { failure = error; null }
+                if (whole != null) try { frames = EffectRpc.decode(whole, maxFrameChars) } catch (error: Exception) { failure = error }
+                synchronized(lifecycleLock) {
+                    if (epoch != generation) { parts.reset(); return }
+                    // Every part is a frame on the wire, so each one proves the socket alive (T3 counts socket messages).
+                    frameAt = System.currentTimeMillis(); awaitingReply = false; inboundFrames.update { it + 1 }
+                    when (val error = failure) {
+                        is FrameTooLarge -> oversizedFrame(epoch, error)
+                        null -> try { frames?.forEach { if (epoch == generation) receive(it) } } catch (_: Exception) { fail(epoch, "Invalid server RPC response") }
+                        else -> fail(epoch, "Invalid server RPC response")
+                    }
+                }
+            }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (refusable && !opened.isCompleted && (response?.code == 401 || response?.code == 403)) { opened.completeExceptionally(UpgradeRefused()); return }
+                opened.completeExceptionally(IllegalStateException("Connection failed")); fail(epoch, "Connection lost; any pending command outcome is uncertain. Reconnect to refresh.")
+            }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { fail(epoch, "Connection closed; reconnect to refresh") }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null) }
+        })
+        return opened
+    }
 
     /**
      * The connection's first server config: the first `subscribeServerConfig` snapshot (T3 mobile's `initialConfig`),
@@ -979,9 +1055,14 @@ class T3Client(
     /** Publishes the catalog and provider instances of the config stream's [providers]. Caller holds [lifecycleLock]. */
     private fun applyConfigProviders(providers: List<JsonObject>) {
         if (providers == configProviders) return
+        // A provider status refresh that only moves check times (T3 9e33bae4 `serverProviderCheckStamps`) keeps the
+        // model catalog, and unchanged lists keep their instances, so nothing that reads them recomposes.
+        val catalogChanged = withoutCheckTimes(providers) != withoutCheckTimes(configProviders)
         configProviders = providers
-        val models = catalogModels(providers)
-        val instances = providerInstances(providers)
+        val current = state.value
+        val models = if (!catalogChanged) current.models else catalogModels(providers).takeUnless { it == current.models } ?: current.models
+        val instances = providerInstances(providers).takeUnless { it == current.providers } ?: current.providers
+        if (models === current.models && instances === current.providers) return
         update { it.copy(models = models, providers = instances,
             selectedModel = it.selectedModel?.let { selected -> models.firstOrNull { m -> m.instanceId == selected.instanceId && m.model == selected.model } ?: selected }) }
     }
@@ -1162,6 +1243,52 @@ class T3Client(
         }
         if (answered == true && epoch == generation) return true
         fail(epoch, lost)
+        return false
+    }
+
+    /**
+     * T3 resume (91b7eff5, dfa94efc), adapted to one socket: pings, and when no frame of any kind arrives within
+     * [RESUME_REPLACEMENT_AFTER_MS], evicts the idle pooled connections (a suspended process's pooled sockets are
+     * usually dead, and a reconnect over one would stall) and asks the host for its credential-free descriptor every
+     * [RESUME_HOST_CHECK_EVERY_MS], up to [RESUME_HOST_CHECKS] times. A host that answers while the socket stays silent
+     * means the socket died while the device slept: the connection fails now and the caller's reconnect replaces it,
+     * instead of waiting out [timeoutMillis]. Upstream races a replacement socket against the old one; this client keeps
+     * one socket, so the replacement starts right after the old one is declared dead.
+     */
+    override suspend fun verifyResumedLink(timeoutMillis: Long): Boolean {
+        val lost = "Connection stopped answering; any pending command outcome is uncertain. Reconnect to refresh."
+        data class Probe(val epoch: Long, val frames: Long, val base: HttpUrl?, val environmentId: String?)
+        val probe = synchronized(lifecycleLock) {
+            if (socket == null || state.value.connection != ConnectionStatus.Connected) return false
+            val epoch = generation; val frames = inboundFrames.value
+            if (socket?.send(EffectRpc.signal("Ping").toString()) != true) { fail(epoch, lost); return false }
+            Probe(epoch, frames, activeBase, state.value.environment?.id)
+        }
+        fun answered() = inboundFrames.value != probe.frames
+        suspend fun hostAnswers(base: HttpUrl, environmentId: String): Boolean = try {
+            withTimeoutOrNull(RESUME_HOST_CHECK_LIMIT_MS) { descriptor(base, RESUME_HOST_CHECK_LIMIT_MS, enqueued = true).string("environmentId") == environmentId } == true
+        } catch (error: CancellationException) { throw error } catch (_: Exception) { false }
+        val alive = withTimeoutOrNull(timeoutMillis) {
+            merge(
+                inboundFrames.filter { it != probe.frames }.map { true },
+                flow {
+                    delay(RESUME_REPLACEMENT_AFTER_MS)
+                    if (answered()) return@flow
+                    // Idle connections only: the live socket and calls in flight keep theirs.
+                    http.connectionPool.evictAll()
+                    if (probe.base == null || probe.environmentId == null) return@flow
+                    repeat(RESUME_HOST_CHECKS) { attempt ->
+                        if (attempt > 0) delay(RESUME_HOST_CHECK_EVERY_MS)
+                        if (hostAnswers(probe.base, probe.environmentId)) { emit(answered()); return@flow }
+                    }
+                },
+            ).first()
+        }
+        if (alive == true && probe.epoch == generation) return true
+        synchronized(lifecycleLock) {
+            if (answered()) return probe.epoch == generation
+            fail(probe.epoch, lost)
+        }
         return false
     }
 
@@ -1734,8 +1861,10 @@ class T3Client(
         }
         // The bounded snapshot opt-in sends the latest window with its history cursor instead of the whole transcript.
         // `acceptTextDeltas` (T3 #48441) streams text growth as `text-delta` items; servers that do not know it ignore it.
+        // A thread whose deltas keep failing to apply gets full events instead ([fullEventThreads]).
+        val textDeltas = threadId !in fullEventThreads
         threadSubscription = subscribe("orchestration.subscribeThread", buildJsonObject {
-            put("threadId", threadId); put("requestCompletionMarker", true); put("acceptBoundedSnapshot", true); put("acceptTextDeltas", true)
+            put("threadId", threadId); put("requestCompletionMarker", true); put("acceptBoundedSnapshot", true); put("acceptTextDeltas", textDeltas)
         }) { item ->
             if (generation == epoch && selection == threadGeneration && state.value.selectedThreadId == threadId) {
                 when (item.string("kind")) {
@@ -1750,13 +1879,32 @@ class T3Client(
                             if (!heldHistory.expanded) historyWindow = projection
                             writable()
                         }
-                        ThreadLiveApply.Outcome.Refetch -> { revision++; projectionRevision++; threadReady = false; writable(); signals.trySend(Unit) }
+                        ThreadLiveApply.Outcome.Refetch -> {
+                            revision++; projectionRevision++; threadReady = false; writable(); signals.trySend(Unit)
+                            if (textDeltas && live.textDeltaResyncs >= MAX_TEXT_DELTA_RESYNCS) fallBackToFullEvents(threadId, epoch, selection)
+                        }
                     }
                 }
             }
         }
         syncPromptSuggestion()
         syncHtmlPreviewTheme()
+    }
+    /**
+     * Resubscribes [threadId] without text deltas once they failed to apply [MAX_TEXT_DELTA_RESYNCS] times (T3 dd264fcb);
+     * outside the stream's own callback, and only while the same selection of the same connection is shown.
+     * Caller holds [lifecycleLock].
+     */
+    private fun fallBackToFullEvents(threadId: String, epoch: Long, selection: Long) {
+        if (!fullEventThreads.add(threadId)) return
+        scope.launch {
+            synchronized(lifecycleLock) {
+                if (epoch != generation || selection != threadGeneration || state.value.selectedThreadId != threadId) return@launch
+                threadSubscription?.let { streams.remove(it); runCatching { send(EffectRpc.signal("Interrupt", it)) } }
+                threadSubscription = null
+                selectThreadNow(threadId)
+            }
+        }
     }
     private fun showEmptySelection(threadId: String?) { update { projectionLive = false; it.copy(selectedThreadId = threadId, messages = emptyList(), requests = emptyList(), activities = emptyList(), runs = emptyList(), attempts = emptyList(), subagents = emptyList(), backgroundWork = emptyList(), queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, activeRunId = null, canWrite = false, selectedRuntimeMode = null, selectedModel = null, selectedModelOptions = emptyMap(), selectedProviderLocked = false, checkpoints = emptyList(), threadPullRequests = emptyList(), selectedThreadHandoff = null) }; publishHistory() }
     /** Drops the selection of a thread the synchronized shell no longer lists, without touching the connection. Caller holds [lifecycleLock]. */

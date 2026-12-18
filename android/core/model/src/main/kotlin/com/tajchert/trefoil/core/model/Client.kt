@@ -465,6 +465,12 @@ interface TrefoilClient {
     fun isIdleForRouteSwitch(): Boolean = false
     /** Pings the live connection: true when a pong arrives within [timeoutMillis]; otherwise the connection fails (its drop handling runs) and false. */
     suspend fun verifyLink(timeoutMillis: Long): Boolean = true
+    /**
+     * Fast check of a connection retained across a background pause: true once the socket answers. A socket silent for
+     * a short grace while its host answers over HTTP is dead (the device slept through its drop): the connection fails at
+     * once, so the reconnect starts without waiting for [timeoutMillis]. Same drop handling as [verifyLink].
+     */
+    suspend fun verifyResumedLink(timeoutMillis: Long): Boolean = verifyLink(timeoutMillis)
     suspend fun disconnect()
     suspend fun selectThread(threadId: String)
     /**

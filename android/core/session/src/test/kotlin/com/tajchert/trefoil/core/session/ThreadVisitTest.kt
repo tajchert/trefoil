@@ -80,7 +80,7 @@ class ThreadVisitTest {
       }
     }
     try {
-      server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(json("""{"ticket":"ticket"}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
+      server.enqueue(json(descriptor)); server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
       client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
       withTimeout(5000) { client.state.first { it.canWrite } }
       client.setThreadViewing(viewing)

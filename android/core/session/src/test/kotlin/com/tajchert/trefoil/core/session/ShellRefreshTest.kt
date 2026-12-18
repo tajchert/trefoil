@@ -49,7 +49,7 @@ class ShellRefreshTest {
         }
         server.enqueue(json(descriptor))
         server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:read","orchestration:operate"]}"""))
-        server.enqueue(json("""{"ticket":"ticket"}""")); server.enqueue(MockResponse().withWebSocketUpgrade(listener))
+        server.enqueue(MockResponse().withWebSocketUpgrade(listener))
         return Fixture(server, client, scope, requests) { ws }
     }
 
