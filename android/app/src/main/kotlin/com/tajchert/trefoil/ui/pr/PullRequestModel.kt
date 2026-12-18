@@ -14,6 +14,8 @@ import com.tajchert.trefoil.core.model.PrCheck
 import com.tajchert.trefoil.core.model.PrCheckStatus
 import com.tajchert.trefoil.core.model.PrChecksState
 import com.tajchert.trefoil.core.model.PrMergeMethod
+import com.tajchert.trefoil.core.model.PrMergeQueue
+import com.tajchert.trefoil.core.model.PrMergeQueueState
 import com.tajchert.trefoil.core.model.PrMergeability
 import com.tajchert.trefoil.core.model.PrPanelState
 import com.tajchert.trefoil.core.model.PrReviewDecision
@@ -327,4 +329,16 @@ internal fun appendDiffPage(base: DiffDocument?, page: DiffDocument): DiffDocume
         files = base.files + files, rows = base.rows + rows,
         truncated = base.truncated || page.truncated, rowCapHit = base.rowCapHit || page.rowCapHit,
     )
+}
+
+/** "Queued (#2, waiting)": the merge queue position and what it is waiting for (T3 Code's wording). */
+internal fun mergeQueueLabel(queue: PrMergeQueue): String {
+    val state = when (queue.state) {
+        PrMergeQueueState.Locked -> "locked"
+        PrMergeQueueState.Mergeable -> "ready to merge"
+        PrMergeQueueState.Queued -> "waiting"
+        PrMergeQueueState.Unmergeable -> "cannot merge"
+        PrMergeQueueState.AwaitingChecks -> "awaiting checks"
+    }
+    return "Queued (#${queue.position}, $state)"
 }

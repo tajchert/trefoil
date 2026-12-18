@@ -198,6 +198,8 @@ fun TrefoilApp(
     fileDownloadUi: FileDownloadUi = FileDownloadUi(),
     /** The workspace Files browser; null hides it (previews, tests). */
     workspaceFiles: com.tajchert.trefoil.ui.files.WorkspaceFilesCoordinator? = null,
+    /** The pull request list (search, paste a link); null hides it (previews, tests). */
+    pullRequestList: com.tajchert.trefoil.ui.pr.PullRequestListCoordinator? = null,
     sendFailed: Flow<Unit> = emptyFlow(),
     onThreadAction: (ThreadTarget, ThreadAction, String?) -> Unit = { _, _, _ -> },
     onLoadOlderThreads: (String?) -> Unit = {},
@@ -404,6 +406,7 @@ fun TrefoilApp(
         // Keyed by thread: another thread starts with the issue sheet closed.
         var showIssueLinks by rememberSaveable(state.selectedThreadId) { mutableStateOf(false) }
         var showFiles by rememberSaveable(state.selectedThreadId) { mutableStateOf(false) }
+        var showPullRequestList by rememberSaveable { mutableStateOf(false) }
         val selectedThread = state.threads.firstOrNull { it.id == state.selectedThreadId }
         val issueLinks = if (draft == null) selectedThread?.issues.orEmpty() else emptyList()
         val uriHandler = LocalUriHandler.current
@@ -454,6 +457,7 @@ fun TrefoilApp(
         }
         // Captured as a value, not the whole state: ShellActions stays equal across streaming deltas, so the list header skips them.
         val canReadUsage = state.canReadUsage
+        val pullRequestsOpenable = pullRequestList != null && connected && state.connection == ConnectionStatus.Connected && state.pullRequestsSupported
         val shell = ShellActions(
             onMachines = { navigate(ShellDestination.Machines); showThread = false },
             onConnectMachine = { adding = true },
@@ -461,6 +465,7 @@ fun TrefoilApp(
             onDevServers = if (portsAvailable) ({ navigate(ShellDestination.Servers) }) else null,
             // Offline the screen shows cached limits; only a connection that can read usage fetches (the effect above covers a later connect).
             onIssues = if (issuesAvailable) ({ issueDetailOpen = false; navigate(ShellDestination.Issues) }) else null,
+            onPullRequests = if (pullRequestsOpenable) ({ showPullRequestList = true }) else null,
             onUsage = if (connected) ({ usageTab = 0; navigate(ShellDestination.Usage); if (canReadUsage) onOpenUsage() }) else null,
             onDisconnect = if (connected) ({ onDisconnect(); navigate(ShellDestination.Machines); showThread = false }) else null,
             keepConnected = keepConnected,
@@ -766,7 +771,7 @@ fun TrefoilApp(
                     shortcutHost.bindings = bindings
                     shortcutHost.visible = { id -> registeredShortcutVisible(id, listHidden, transient) }
                     shortcutHost.modalOpen = {
-                        creating || adding || sshConnecting || sshLogin != null || sshHostKey != null || pairing || shortcutsOpen || showAgents || showFiles || (showIssueLinks && issueLinks.isNotEmpty()) ||
+                        creating || adding || sshConnecting || sshLogin != null || sshHostKey != null || pairing || shortcutsOpen || showAgents || showFiles || showPullRequestList || (showIssueLinks && issueLinks.isNotEmpty()) ||
                             (presentation.agentsSheet && roster != null) || (presentation.prSheet && hasPullRequests) || !drawerState.isClosed
                     }
                 }
@@ -1000,6 +1005,11 @@ fun TrefoilApp(
                         onAddToDraft = { mention -> fileInsert = com.tajchert.trefoil.ui.files.FileMentionInsert(filesEnvironment, filesThread.id, mention); showFiles = false },
                         onClose = { showFiles = false },
                     )
+                }
+                val listEnvironment = state.environment?.id
+                if (showPullRequestList && pullRequestList != null && listEnvironment != null) {
+                    val listController = remember(pullRequestList, listEnvironment) { pullRequestList.open(listEnvironment) }
+                    com.tajchert.trefoil.ui.pr.PullRequestListHost(controller = listController, state = state, ui = pullRequests, onClose = { showPullRequestList = false })
                 }
                 if (showIssueLinks && issueLinks.isNotEmpty()) ThreadIssueLinksSheet(issueLinks, onOpen = { showIssueLinks = false; openIssueDetail(it, canDock) }, onDismiss = { showIssueLinks = false },
                     onUnlink = if (state.connection == ConnectionStatus.Connected && state.canWriteThreads && state.issuesSupported) ({ link -> issues.onUnlinkIssue(link.key) }) else null,

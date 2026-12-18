@@ -22,6 +22,9 @@ import com.tajchert.trefoil.core.model.PrActionKind
 import com.tajchert.trefoil.core.model.PrActionOutcome
 import com.tajchert.trefoil.core.model.PrActor
 import com.tajchert.trefoil.core.model.PrAction
+import com.tajchert.trefoil.core.model.PrArtifact
+import com.tajchert.trefoil.core.model.PrMergeQueue
+import com.tajchert.trefoil.core.model.PrMergeQueueState
 import com.tajchert.trefoil.core.model.PrCheck
 import com.tajchert.trefoil.core.model.PrCheckStatus
 import com.tajchert.trefoil.core.model.PrChecksState
@@ -37,6 +40,8 @@ import com.tajchert.trefoil.core.model.PullRequestKey
 import com.tajchert.trefoil.core.model.ThreadPullRequest
 import com.tajchert.trefoil.ui.Tf
 import com.tajchert.trefoil.ui.pr.PrActionHandlers
+import com.tajchert.trefoil.ui.pr.PrArtifactsState
+import com.tajchert.trefoil.ui.pr.PrHtmlSource
 import com.tajchert.trefoil.ui.pr.PrFilesState
 import com.tajchert.trefoil.ui.pr.PrViewedState
 import com.tajchert.trefoil.ui.pr.PrPanelEnv
@@ -111,11 +116,12 @@ private fun PrContent(
     link: ThreadPullRequest, detail: PrDetail?, section: PrSection = PrSection.Overview, client: ClientState = PrFixtures.live, pending: PendingPrAction? = null,
     unavailable: PrUnavailableReason? = null, files: PrFilesState = PrFilesState(), others: List<ThreadPullRequest> = emptyList(), onClose: (() -> Unit)? = {},
     modifier: Modifier = Modifier, viewed: PrViewedState = PrViewedState(), hideViewed: Boolean = false, viewedListOpen: Boolean = false,
+    artifacts: PrArtifactsState = PrArtifactsState(),
 ) {
     val panel = PrFixtures.panel(PrFixtures.PrPanelStateInput(link, detail, pending, unavailable))
     val env = PrPanelEnv(
         live = client.connection == ConnectionStatus.Connected, nowMillis = PrFixtures.NOW, actions = prActionsModel(panel, client, link.key.number), files = files,
-        viewed = viewed, hideViewed = hideViewed, viewedListOpen = viewedListOpen,
+        viewed = viewed, hideViewed = hideViewed, viewedListOpen = viewedListOpen, artifacts = artifacts,
     )
     PullRequestPanelContent(
         link = link, panel = panel, env = env, section = section, onSection = {}, handlers = PrActionHandlers({ _, _ -> }, {}), onLoadMore = {}, onRetryFiles = {},
@@ -351,5 +357,46 @@ fun PullRequest_Chips_Light() {
                 PrFixtures.link(PrState.Closed, checks = PrChecksState.Failing),
             )) prChipModel(listOf(link))?.let { PullRequestChipContent(it, onClick = {}) }
         }
+    }
+}
+
+/* ---------- Merge queue and artifacts ---------- */
+
+/** A queued pull request: the Overview "Queue" row reads "Queued (#2, waiting)". */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 560)
+@Composable
+fun PullRequest_MergeQueue_Light() {
+    PrShot { PrContent(PrFixtures.link(), PrFixtures.detail().copy(mergeQueue = PrMergeQueue(PrMergeQueueState.Queued, 2))) }
+}
+
+private val artifactItems = listOf(
+    PrArtifact(1, "Design notes", "octo-demo", "abc1234def", "## Design notes\n\nThe greeting now **asks** for a name first."),
+    PrArtifact(2, "Coverage report", null, "abc1234def", null, htmlUpdatedAt = "2026-11-25T09:00:00Z"),
+    PrArtifact(3, "Build log", "ci-bot", null, null),
+)
+
+/** The Artifacts tab (shown only when the detail reports `capabilities.artifacts`): a markdown row open, an HTML row and a host-only row. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 640)
+@Composable
+fun PullRequest_Artifacts_Light() {
+    PrShot {
+        PrContent(
+            PrFixtures.link(), PrFixtures.detail().copy(artifactsSupported = true), section = PrSection.Artifacts,
+            artifacts = PrArtifactsState(supported = true, loaded = true, items = artifactItems, hasNextPage = true, expanded = setOf(1, 2), html = mapOf(2 to PrHtmlSource.Loaded("<h1>Coverage</h1>\n<p>92% lines</p>"))),
+        )
+    }
+}
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 480, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun PullRequest_ArtifactsError_Dark() {
+    PrShot(dark = true) {
+        PrContent(
+            PrFixtures.link(), PrFixtures.detail().copy(artifactsSupported = true), section = PrSection.Artifacts,
+            artifacts = PrArtifactsState(supported = true, loaded = false, error = "The machine did not answer."),
+        )
     }
 }

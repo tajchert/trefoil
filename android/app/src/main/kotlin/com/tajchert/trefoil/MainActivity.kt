@@ -280,6 +280,7 @@ class MainActivity : ComponentActivity() {
                     model.pullRequestBusy, model.pullRequestErrors, model::dismissPullRequestError,
                     loadFilesViewed = model::loadPullRequestFilesViewed, setFileViewed = model::setPullRequestFileViewed,
                     hideViewed = model.hideViewedFiles, onHideViewedChange = model::setHideViewedFiles,
+                    loadArtifacts = model::loadPullRequestArtifacts, loadHtmlArtifact = model::loadPullRequestHtmlArtifact,
                 )
             }
             val agentNotifications by model.agentNotifications.collectAsStateWithLifecycle()
@@ -395,6 +396,7 @@ class MainActivity : ComponentActivity() {
                 isScreenAccessCurrent = model.screenSessions::isCurrent,
                 fileDownloadUi = fileDownloadUi,
                 workspaceFiles = model.workspaceFiles,
+                pullRequestList = model.pullRequestList,
                 portBrowser = portBrowser,
                 onOpenPortInApp = model.portForwards::openInApp,
                 onOpenPortExternal = model.portForwards::openExternal,

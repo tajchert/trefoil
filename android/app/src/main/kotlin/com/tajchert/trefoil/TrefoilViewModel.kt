@@ -144,6 +144,7 @@ class TrefoilViewModel internal constructor(
     val fileDownloads = com.tajchert.trefoil.downloads.FileDownloadCoordinator(viewModelScope, client,
         com.tajchert.trefoil.downloads.MediaStoreDownloadStore(application))
     val workspaceFiles = com.tajchert.trefoil.ui.files.WorkspaceFilesCoordinator(viewModelScope, client)
+    val pullRequestList = com.tajchert.trefoil.ui.pr.PullRequestListCoordinator(viewModelScope, client)
     private val connector = SshTunnelConnector()
     private val vaultMutex = Mutex()
     private val connectionMutex = Mutex()
@@ -1280,6 +1281,8 @@ class TrefoilViewModel internal constructor(
     suspend fun refreshPullRequest(key: PullRequestKey) = client.refreshPullRequest(key)
     suspend fun loadPullRequestDiff(key: PullRequestKey, cursor: String?): PrDiffPage = client.loadPullRequestDiff(key, cursor)
     suspend fun loadPullRequestFilesViewed(key: PullRequestKey): PrFilesViewed = client.pullRequestFilesViewed(key)
+    suspend fun loadPullRequestArtifacts(key: PullRequestKey, page: Int, headSha: String?): PrArtifactsPage = client.pullRequestArtifacts(key, page, headSha)
+    suspend fun loadPullRequestHtmlArtifact(key: PullRequestKey, number: Int, updatedAt: String): String = client.pullRequestHtmlArtifact(key, number, updatedAt)
     /** Sent once on [viewModelScope]: closing the panel while a mark is in flight must not cancel it into an unknown outcome. */
     suspend fun setPullRequestFileViewed(key: PullRequestKey, path: String, viewed: Boolean) =
         viewModelScope.async { client.setPullRequestFileViewed(key, path, viewed) }.await()
