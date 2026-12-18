@@ -1,0 +1,68 @@
+# Perf measurement
+
+Three tools, cheapest first. Use the same one before and after a change, on the same machine or device.
+
+## 1. JVM timing tests (seconds, no device)
+
+`ThreadPresentationTimingTest` (`:core:session`, `threadPresentation`) and `UiTimingTest` (`:app`, `parseMarkdown`,
+`threadShelves`, `threadSections`) run on synthetic fixtures (`PreviewFixtures` in `app/src/previewFixtures`, a JSON
+projection builder in the session test). In the normal fast tier each is one smoke pass that checks the fixture shape. With
+`-Ptrefoil.perf=true` they warm up, run 30 iterations (200 for the tiny cases), print the median, p90 and min, and append
+them to `build/perf/session-timing.txt` and `build/perf/ui-timing.txt` of the module (delete those files first for a clean
+run). Perf runs are never cached or up to date.
+
+```sh
+cd android
+rm -f core/session/build/perf/*.txt app/build/perf/*.txt
+./gradlew :core:session:test --tests '*ThreadPresentationTimingTest' :app:testDebugUnitTest --tests '*UiTimingTest' -Ptrefoil.perf=true
+cat core/session/build/perf/session-timing.txt app/build/perf/ui-timing.txt
+```
+
+Baseline on the current code (Mac, JDK 21, warm JIT; the shape matters, not the absolute numbers):
+
+| Case | Median | p90 |
+| --- | --- | --- |
+| `threadPresentation`, 400 turns / 2400 items (800 messages, 1600 activities) | 6.1 ms | 14.2 ms |
+| `threadPresentation`, 20 turns / 120 items | 0.47 ms | 0.99 ms |
+| `parseMarkdown`, one 1.2 KB mixed reply | 0.048 ms | 0.067 ms |
+| `parseMarkdown`, 120 replies | 3.3 ms | 4.7 ms |
+| `parseMarkdown`, one 5.1 KB reply streamed in 573 deltas, whole text re-parsed per delta | 15.9 ms total | 26.3 ms |
+| `threadShelves`, 800 threads | 34 ms | 40 ms |
+| `threadSections`, 800 threads | 0.43 ms | 0.45 ms |
+
+Reading them: a streaming reply costs about 28 µs of parsing per delta here, but it grows with the reply length and runs on
+a phone CPU several times slower (and on Main). `threadShelves` over a large shell is the one big derivation (the audit's
+thread list O(N) rebuild).
+
+## 2. Fixture activity (visual and manual)
+
+`trefoil-preview://bench` opens `PresentationPreviewActivity` on a thread list. Tapping the first row opens a long
+transcript whose last reply keeps streaming synthetic deltas from a fixture, one `ClientState` copy per delta (like the real
+client), and restarts a fresh reply when done. No network, vault or client. Parameters: `threads` (80), `turns` (120),
+`intervalMs` (8), `chunk` (9 characters per delta). Available in debug builds and the `benchmarkRelease` /
+`nonMinifiedRelease` variants only:
+
+```sh
+adb shell am start -a android.intent.action.VIEW -d 'trefoil-preview://bench?turns=300&intervalMs=4' com.tajchert.trefoil
+```
+
+## 3. Macrobenchmarks (emulator or device)
+
+`:baselineprofile` has `FrameTimingBenchmarks` (thread list scroll, transcript scroll, streaming transcript, each with no
+compilation and with the baseline profile) and `StartupBenchmarks`. They drive the fixture above through uiautomator.
+They build the `benchmarkRelease` app (R8 on, release-like). Needs one running emulator or device; a physical device gives
+absolute numbers:
+
+```sh
+cd android
+./gradlew :baselineprofile:connectedBenchmarkReleaseAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.class=com.tajchert.trefoil.baselineprofile.FrameTimingBenchmarks
+```
+
+Compile check without a device: `./gradlew :baselineprofile:assembleBenchmarkRelease`. Compare `frameDurationCpuMs` and
+`frameOverrunMs` P50/P90/P99 from the JSON under `baselineprofile/build/outputs/connected_android_test_additional_output/`.
+Open the `.perfetto-trace` files for slices (`Recomposer`, `Choreographer#doFrame`). Regenerating the profile is described in
+[../BASELINE_PROFILE.md](../BASELINE_PROFILE.md).
+
+Limits: on droidsim these do not run (no instrumentation WebView, `InputManager.getInstance` missing); use an emulator or the
+Pixel 4 (wrap the run in `lockf -t 900 ~/.android/pixel4.lock`).

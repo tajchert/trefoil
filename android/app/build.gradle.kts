@@ -56,6 +56,11 @@ android {
 }
 // One screenshot run renders every preview in a single test JVM; Gradle's 512 MB default runs out of heap.
 tasks.withType<Test>().configureEach { if (name.contains("ScreenshotTest")) maxHeapSize = "2g" }
+// Offline fixtures (PresentationPreviewActivity, PreviewFixtures) for the debug variant and the two baseline-profile
+// variants, so macrobenchmarks can drive them against release-like code. The shipped release never gets them.
+androidComponents.onVariants { variant ->
+    if (variant.name in setOf("debug", "nonMinifiedRelease", "benchmarkRelease")) variant.sources.kotlin?.addStaticSourceDirectory("src/previewFixtures/kotlin")
+}
 dependencies {
     implementation(project(":core:model")); implementation(project(":core:session")); implementation(project(":core:ssh"))
     implementation(platform(libs.compose.bom))

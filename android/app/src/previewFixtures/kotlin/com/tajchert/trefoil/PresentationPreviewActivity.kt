@@ -1,14 +1,21 @@
 package com.tajchert.trefoil
 
+import android.net.Uri
 import android.os.Bundle
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import com.tajchert.trefoil.core.model.*
 import com.tajchert.trefoil.downloads.InlineImageLoader
@@ -16,9 +23,13 @@ import com.tajchert.trefoil.ui.*
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.time.Instant
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 
-/** Offline visual fixtures, available only in debug builds. Never opens a client or a vault. */
+/**
+ * Offline visual fixtures, available only in the debug and benchmark builds (source set `app/src/previewFixtures`). Never
+ * opens a client or a vault.
+ */
 class PresentationPreviewActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,6 +54,10 @@ class PresentationPreviewActivity : ComponentActivity() {
             ))
         setContent {
             TrefoilTheme {
+                if (intent?.data?.host == "bench") {
+                    BenchFixture(intent.data!!)
+                    return@TrefoilTheme
+                }
                 if (intent?.data?.host == "images") {
                     val image = RemoteFileReference(path = "/fixture/preview.png", fileName = "preview.png", mimeType = "image/png")
                     val loader = remember { InlineImageLoader(PreviewImageClient()) }
@@ -62,6 +77,54 @@ class PresentationPreviewActivity : ComponentActivity() {
                     else ThreadList(fixture.copy(selectedThreadId = null), { selected = true }, {})
                 }
             }
+        }
+    }
+}
+
+/**
+ * `trefoil-preview://bench`: the offline journey the macrobenchmarks and the baseline-profile generator drive
+ * (docs/reference/perf-measurement.md). Opens on a large thread list; selecting a row opens a long transcript whose last
+ * reply keeps streaming synthetic text deltas from a fixture, one `ClientState` copy per delta like the real client, and
+ * restarts a fresh reply when it finishes. Query parameters: `threads` (80), `turns` (120), `intervalMs` (8), `chunk` (9
+ * characters per delta). Never opens a client, vault or socket.
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun BenchFixture(uri: Uri) {
+    val threadCount = uri.getQueryParameter("threads")?.toIntOrNull()?.coerceIn(1, 1_000) ?: 80
+    val turns = uri.getQueryParameter("turns")?.toIntOrNull()?.coerceIn(1, 2_000) ?: 120
+    val intervalMs = uri.getQueryParameter("intervalMs")?.toLongOrNull()?.coerceIn(1, 1_000) ?: 8L
+    val chunk = uri.getQueryParameter("chunk")?.toIntOrNull()?.coerceIn(1, 200) ?: 9
+    val base = remember {
+        val (messages, activities) = PreviewFixtures.transcript(turns)
+        ClientState(connection = ConnectionStatus.Connected, projects = PreviewFixtures.projects, threads = PreviewFixtures.threads(threadCount),
+            canWrite = true, selectedThreadId = "bench-0", messages = messages, activities = activities)
+    }
+    var selected by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = selected) { selected = false }
+    Surface(Modifier.fillMaxSize().systemBarsPadding().semantics { testTagsAsResourceId = true }) {
+        if (!selected) {
+            Box(Modifier.fillMaxSize().testTag("bench-list")) { ThreadList(base.copy(selectedThreadId = null), { selected = true }, {}) }
+        } else {
+            var state by remember { mutableStateOf(base) }
+            LaunchedEffect(Unit) {
+                val deltas = PreviewFixtures.deltas(PreviewFixtures.streamingReply(), chunk)
+                val nextOrdinal = (base.messages.mapNotNull { it.ordinal } + base.activities.mapNotNull { it.ordinal }).max() + 1
+                var round = 0
+                while (true) {
+                    val text = StringBuilder()
+                    fun reply(streaming: Boolean) = ConversationMessage("live-$round", "assistant", text.toString(), streaming = streaming, runId = "run-live-$round", ordinal = nextOrdinal)
+                    for (delta in deltas) {
+                        text.append(delta)
+                        state = state.copy(messages = base.messages + reply(true), activeRunId = "run-live-$round")
+                        delay(intervalMs)
+                    }
+                    state = state.copy(messages = base.messages + reply(false), activeRunId = null)
+                    delay(1_000)
+                    round++
+                }
+            }
+            Box(Modifier.fillMaxSize().testTag("bench-transcript")) { Conversation(state, {}, {}, { _, _, _ -> }) }
         }
     }
 }
