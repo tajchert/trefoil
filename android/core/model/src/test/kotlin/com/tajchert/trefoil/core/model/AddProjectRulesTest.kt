@@ -112,6 +112,11 @@ class AddProjectRulesTest {
         assertEquals("o/r", R.cloneDisplayName(p.copy(repository = RepositoryInfo("github", "o/r", "u", "s"))))
         assertEquals("https://github.com/o/r.git", R.withoutCredentials("https://user:tok@github.com/o/r.git?x=1"))
         assertEquals("git@github.com:o/r.git", R.withoutCredentials("git@github.com:o/r.git"))
+        assertEquals("ssh://host/o/r.git", R.withoutCredentials("ssh://user:pass@host/o/r.git"))
+        assertEquals("git://host/o/r.git", R.withoutCredentials("git://tok@host/o/r.git"))
+        assertEquals("git+ssh://host/o/r", R.withoutCredentials("git+ssh://user:p@ss@host/o/r"))
+        assertEquals("Only an http(s) query carries a login", "ssh://host/o/r?x=1", R.withoutCredentials("ssh://u@host/o/r?x=1"))
+        assertEquals("file:///srv/a@b", R.withoutCredentials("file:///srv/a@b"))
     }
 
     @Test fun createAndCloneGatesFollowTheState() {

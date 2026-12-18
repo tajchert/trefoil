@@ -12,9 +12,11 @@ package com.tajchert.trefoil.core.model
  */
 object RepositoryKeys {
     private val URL_SCHEME = Regex("^(?:ssh|https?|git)://", RegexOption.IGNORE_CASE)
-    private val URL_PARTS = Regex("^[a-z][a-z0-9+.-]*://(?:[^/?#@]*@)?(\\[[^\\]/?#]*\\]|[^:/?#]*)(?::[0-9]*)?([^?#]*)")
+    private val URL_PARTS = Regex("^[a-z][a-z0-9+.-]*://(?:[^/?#]*@)?(\\[[^\\]/?#]*\\]|[^:/?#]*)(?::[0-9]*)?([^?#]*)")
     private val SCP = Regex("^(?:[^-@/\\\\:\\s][^/\\\\:\\s]*@)?(\\[[0-9a-f:.]+\\]|[^@:/\\\\\\s\\[\\]]+):/?((?:[^/\\s]| )+(?:/+(?:[^/\\s]| )+)+)$")
     private val ANY_URL = Regex("^([a-z][a-z0-9+.-]*)://(?:([^/?#]*)@)?([^?#]*)")
+    private val TRAILING_IPV4 = Regex("^(.*:)([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)$")
+    private val IPV6_PIECE = Regex("[0-9a-f]{1,4}")
     private val GIT_SUFFIX = Regex("\\.git$", RegexOption.IGNORE_CASE)
     private val GITLAB_ALT_SSH = Regex("^altssh\\.gitlab\\.com/(.+)$")
     private val BITBUCKET_SSH = Regex("^(?:alt)?ssh\\.bitbucket\\.org/([^/]+/[^/]+)$")
@@ -49,7 +51,7 @@ object RepositoryKeys {
         val normalized = lowerCaseRemote(value, keepSuffix = true)
         if (URL_SCHEME.containsMatchIn(normalized)) {
             val match = URL_PARTS.find(value.trim().lowercase()) ?: return null
-            val host = match.groupValues[1]
+            val host = canonicalHost(match.groupValues[1]) ?: return null
             val path = canonicalPath(match.groupValues[2].trimEnd('/'))
             val segments = path.split('/').filter { it.isNotEmpty() }
             return if (host.isNotEmpty() && segments.size > 1) host to drop(segments.joinToString("/")).trimEnd('/') else null
@@ -57,10 +59,36 @@ object RepositoryKeys {
         // A userless one-letter prefix is a Windows drive, not an SCP host.
         if (Regex("^[a-z]:", RegexOption.IGNORE_CASE).containsMatchIn(normalized)) return null
         val match = SCP.find(normalized) ?: return null
-        // An IPv6 host keeps its brackets, as the URL branch spells it.
-        val host = match.groupValues[1]
+        val host = canonicalHost(match.groupValues[1]) ?: return null
         val path = drop(canonicalPath(match.groupValues[2].replace(Regex("/+"), "/"))).trimEnd('/')
         return host to path
+    }
+
+    /**
+     * [host] as T3 spells it: a bracketed IPv6 address is written the one way WHATWG `URL.hostname` writes it (hex pieces,
+     * the first longest run of zeros as `::`), null when it is not an address. Other hosts stay as they are.
+     */
+    private fun canonicalHost(host: String): String? {
+        if (!host.startsWith('[')) return host
+        var address = host.removeSurrounding("[", "]")
+        TRAILING_IPV4.find(address)?.let { match ->
+            val octets = match.groupValues[2].split('.').map { octet -> octet.toIntOrNull()?.takeIf { it <= 255 && it.toString() == octet } ?: return null }
+            address = match.groupValues[1] + "%x:%x".format(octets[0] * 256 + octets[1], octets[2] * 256 + octets[3])
+        }
+        val sides = address.split("::").map { side -> if (side.isEmpty()) emptyList() else side.split(':') }
+        if (sides.size > 2) return null
+        val written = sides.flatten().map { piece -> piece.takeIf(IPV6_PIECE::matches)?.toInt(16) ?: return null }
+        val compressed = sides.size == 2
+        if (if (compressed) written.size > 7 else written.size != 8) return null
+        val pieces = if (compressed) sides[0].size.let { written.take(it) + List(8 - written.size) { 0 } + written.drop(it) } else written
+        var start = -1
+        var length = 1
+        for (i in pieces.indices) {
+            val run = pieces.drop(i).takeWhile { it == 0 }.size
+            if (run > length) { start = i; length = run }
+        }
+        fun hex(part: List<Int>) = part.joinToString(":") { it.toString(16) }
+        return if (start < 0) "[${hex(pieces)}]" else "[${hex(pieces.take(start))}::${hex(pieces.drop(start + length))}]"
     }
 
     /** T3 `canonicalRepositoryPath`: each segment decoded, lower-cased and re-escaped like `encodeURIComponent`. */
@@ -80,7 +108,7 @@ object RepositoryKeys {
         }
         // Azure takes a name as written, so its keys keep the `.git` other hosts drop.
         val host = key.substringBefore('/')
-        if (host == "dev.azure.com" || host.endsWith(".visualstudio.com")) return key
+        if (host == "dev.azure.com" || host.endsWith(".dev.azure.com") || host.endsWith(".visualstudio.com")) return key
         return null
     }
 

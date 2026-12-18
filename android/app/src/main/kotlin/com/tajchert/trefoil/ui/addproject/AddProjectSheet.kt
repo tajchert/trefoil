@@ -167,12 +167,12 @@ internal fun AddProjectError(text: String) {
     Text(text, Modifier.padding(horizontal = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }.testTag("add-project-error"), style = MaterialTheme.typography.bodySmall, color = Tf.colors.red)
 }
 
-/** The step's error and its one primary button; a settled flow only closes. */
+/** The step's error and its one button, primary unless [primary] says the step offers a better one; a settled flow only closes. */
 @Composable
-internal fun AddProjectSubmit(flow: AddProjectFlow, actions: AddProjectActions, label: String, busyLabel: String, enabled: Boolean, busy: Boolean, onSubmit: () -> Unit) {
+internal fun AddProjectSubmit(flow: AddProjectFlow, actions: AddProjectActions, label: String, busyLabel: String, enabled: Boolean, busy: Boolean, primary: Boolean = true, onSubmit: () -> Unit) {
     flow.error?.let { AddProjectError(it) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (flow.settled) AddProjectButton("Close", { actions.close(flow.id) }, enabled = true, primary = true)
-        else AddProjectButton(if (busy) busyLabel else label, onSubmit, enabled = enabled && !busy, primary = true, modifier = Modifier.testTag("add-project-submit"))
+        else AddProjectButton(if (busy) busyLabel else label, onSubmit, enabled = enabled && !busy, primary = primary, modifier = Modifier.testTag("add-project-submit"))
     }
 }

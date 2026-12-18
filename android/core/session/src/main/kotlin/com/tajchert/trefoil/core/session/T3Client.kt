@@ -577,7 +577,7 @@ class T3Client(
      */
     private class ServerRejected(val error: JsonObject? = null, val reason: RpcFailReason? = null) : IllegalStateException("Server rejected request; refresh before trying again")
     /** A local check stopped the command before anything was transmitted: nothing changed, so the session stays usable. */
-    private class CommandNotSent : IllegalStateException("The thread changed or went stale; the command was not sent")
+    private class CommandNotSent(message: String = "The thread changed or went stale; the command was not sent") : IllegalStateException(message)
     /** A success Exit whose value is not a dispatch receipt (`{sequence: non-negative integer}`): the outcome is uncertain. */
     private class MalformedReceipt : IllegalStateException("Server answered without a command receipt")
     /** Part of a stop was sent, but work remains that nothing this client may send can stop. */
@@ -3856,7 +3856,7 @@ class T3Client(
         refused: (String) -> IllegalStateException, reason: (JsonObject?) -> String? = { it?.string("message")?.trim()?.takeIf { text -> text.isNotEmpty() }?.take(300) },
         precheck: () -> Unit = {}): JsonElement = mutating {
         val epoch = synchronized(lifecycleLock) {
-            check(state.value.environment?.id == environmentId) { "Switch to that machine first" }
+            if (state.value.environment?.id != environmentId) throw CommandNotSent("Switch to that machine first")
             precheck()
             if (!threadWritable() || !state.value.canWriteThreads) throw CommandNotSent()
             generation

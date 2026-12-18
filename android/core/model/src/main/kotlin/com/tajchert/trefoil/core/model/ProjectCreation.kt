@@ -229,10 +229,13 @@ object AddProjectRules {
         return parts.joinToString(" · ")
     }
 
-    /** Drops `user:pass@` (and an https query) from a remote URL before it is shown or logged (T3 `withoutRemoteUrlCredentials`). */
+    /**
+     * Drops the userinfo of any `scheme://` remote URL, and an http(s) query, before it is shown or logged. T3
+     * `withoutRemoteUrlCredentials` covers only http(s); a password can be pasted into any scheme.
+     */
     fun withoutCredentials(url: String): String {
-        if (!Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(url)) return url
-        return url.replace(Regex("^(https?://)[^/?#]*@", RegexOption.IGNORE_CASE), "$1").replace(Regex("\\?[^#]*"), "")
+        val stripped = url.replace(Regex("^([a-z][a-z0-9+.-]*://)[^/?#]*@", RegexOption.IGNORE_CASE), "$1")
+        return if (Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(url)) stripped.replace(Regex("\\?[^#]*"), "") else stripped
     }
 
     private fun isWindowsAbsolutePath(value: String) = value.startsWith("\\\\") || WINDOWS_DRIVE.containsMatchIn(value)

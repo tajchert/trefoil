@@ -55,7 +55,7 @@ internal fun ProjectCloneBanner(state: ClientState, clone: ProjectCloneProgress,
             } else clone.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 6, overflow = TextOverflow.Ellipsis) }
             action?.error?.takeIf { action.phase == clone.phase }?.let { AddProjectError(it) }
             val actions = ui.actions
-            if (actions != null && environmentId != null && state.canCloneProjects) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (actions != null && environmentId != null && (state.canCloneProjects || state.canCreateProjects)) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (running) AddProjectButton("Cancel", { actions.cancelClone(environmentId, clone.projectId) }, enabled = state.canCloneProjects && !busy, primary = false)
                 else {
                     AddProjectButton("Retry", { actions.retryClone(environmentId, clone.projectId) }, enabled = state.canCloneProjects && !busy, primary = true)

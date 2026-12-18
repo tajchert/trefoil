@@ -174,8 +174,12 @@ private fun Banners(state: ClientState = state(), dark: Boolean = false) = Windo
 @PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 500, uiMode = DARK)
 @Composable fun AddProject_CloneBanner_Dark() = Banners(dark = true)
 
+/** Without source control only "Remove project" works. */
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 500)
+@Composable fun AddProject_CloneBanner_NoSourceControl_Light() = Banners(state().copy(canWriteSourceControl = false))
+
 @PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 400)
-@Composable fun AddProject_CloneBanner_NoControls_Light() = Banners(state().copy(canWriteSourceControl = false))
+@Composable fun AddProject_CloneBanner_NoControls_Light() = Banners(state().copy(canWriteThreads = false))
 
 // ---- New thread sheet ----
 

@@ -99,6 +99,70 @@ class AddProjectControllerTest {
         assertTrue(fake.clones.isEmpty())
     }
 
+    @Test fun cloneAnywayGoesOnToTheDestinationAndClonesDespiteTheDuplicate() = run { fake, c, _ ->
+        c.toDestination("git@github.com:Octo/Demo.git")
+        c.cloneAnyway("f")
+        val flow = c.state.value.flow!!
+        assertEquals(AddProjectStep.Destination, flow.step)
+        assertEquals("git@github.com:Octo/Demo.git", flow.remoteUrl)
+        assertNull(flow.alreadyAdded)
+        fake.arrival.complete(true)
+        c.clone("f", "/w/demo2")
+        c.until { it.added != null }
+        assertEquals(listOf("git@github.com:Octo/Demo.git"), fake.clones.toList())
+    }
+
+    @Test fun cloneAnywayAfterAProviderLookupKeepsTheRepositoryAndANewLookupAsksAgain() = run { fake, c, _ ->
+        val info = RepositoryInfo("github", "octo/demo", "https://github.com/octo/demo.git", "git@github.com:octo/demo.git")
+        fake.lookupAnswer = { info }
+        c.open(); c.chooseClone("f", "github")
+        c.lookup("f", "octo/demo")
+        c.until { it.flow?.alreadyAdded != null }
+        c.cloneAnyway("f")
+        val flow = c.state.value.flow!!
+        assertEquals(AddProjectStep.Destination, flow.step)
+        assertEquals(info, flow.repository)
+        assertEquals(info.url, flow.remoteUrl)
+        c.back("f")
+        c.lookup("f", "octo/demo")
+        assertEquals("p-demo", c.until { it.flow?.alreadyAdded != null }.flow!!.alreadyAdded?.projectId)
+    }
+
+    @Test fun cloneAnywayWorksForADuplicateThatArrivedBeforeClone() = run { fake, c, _ ->
+        fake.state.update { it.copy(projects = emptyList()) }
+        c.toDestination("https://github.com/octo/demo")
+        fake.state.update { it.copy(projects = listOf(demo)) }
+        c.clone("f", "/w/demo2")
+        c.cloneAnyway("f")
+        assertEquals(AddProjectStep.Destination, c.state.value.flow!!.step)
+        fake.arrival.complete(true)
+        c.clone("f", "/w/demo2")
+        c.until { it.added != null }
+        assertEquals(listOf("https://github.com/octo/demo"), fake.clones.toList())
+    }
+
+    @Test fun choosingAnotherSourceDropsTheDuplicate() = run { _, c, _ ->
+        c.toDestination("git@github.com:Octo/Demo.git")
+        c.back("f")
+        c.chooseClone("f", "github")
+        assertNull("the duplicate belongs to the other source's input", c.state.value.flow!!.alreadyAdded)
+    }
+
+    @Test fun resubmittingTheShownRepositoryAfterBackKeepsTheCredentials() = run { fake, c, _ ->
+        fake.state.update { it.copy(projects = emptyList()) }
+        listOf("https://user:secret@example.com/org/repo.git?token=t", "ssh://user:pass@example.com/org/repo.git").forEach { pasted ->
+            c.toDestination(pasted)
+            c.back("f")
+            c.lookup("f", c.state.value.flow!!.repositoryInput)
+            val flow = c.state.value.flow!!
+            assertFalse(flow.repositoryInput, "secret" in flow.repositoryInput || "pass" in flow.repositoryInput)
+            assertEquals(pasted, flow.remoteUrl)
+        }
+        c.back("f")
+        c.lookup("f", "https://example.com/org/other.git")
+        assertEquals("another URL replaces it", "https://example.com/org/other.git", c.state.value.flow!!.remoteUrl)
+    }
+
     @Test fun credentialsStayOutOfTheShownRepositoryButReachTheClone() = run { fake, c, _ ->
         fake.state.update { it.copy(projects = emptyList()) }
         c.toDestination("https://user:secret@example.com/org/repo.git")

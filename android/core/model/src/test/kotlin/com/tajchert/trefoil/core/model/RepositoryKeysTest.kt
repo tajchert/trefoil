@@ -49,6 +49,27 @@ class RepositoryKeysTest {
         assertEquals("[::1]/a/b", K.fromRemote("[::1]:a/b"))
     }
 
+    @Test fun anyDevAzureComSubdomainIsAzure() {
+        assertEquals("org.dev.azure.com/proj/_git/repo.git", K.fromRemote("https://org.dev.azure.com/proj/_git/repo.git"))
+        assertEquals("notdev.azure.com/a/b", K.fromRemote("https://notdev.azure.com/a/b.git"))
+    }
+
+    @Test fun userinfoEndsAtTheLastAt() {
+        assertEquals("github.com/octo/demo", K.fromRemote("https://user:p@ss@github.com/octo/demo.git"))
+        assertEquals("github.com/octo/demo", K.fromRemote("ssh://me@corp.example@github.com/octo/demo"))
+    }
+
+    @Test fun ipv6HostsAreSpelledOneWay() {
+        assertEquals("[::1]/a/b", K.fromRemote("[0:0:0:0:0:0:0:1]:a/b"))
+        assertEquals("[2001:db8::1]/a/b", K.fromRemote("git@[2001:0DB8:0:0:0:0:0:0001]:a/b"))
+        assertEquals("[2001:db8::1]/a/b", K.fromRemote("ssh://git@[2001:db8:0::1]:22/a/b"))
+        assertEquals("The first of equal zero runs is compressed", "[1::2:0:0:3:4]/a/b", K.fromRemote("[1:0:0:2:0:0:3:4]:a/b"))
+        assertEquals("A single zero group stays", "[1:0:2:3:4:5:6:7]/a/b", K.fromRemote("[1:0:2:3:4:5:6:7]:a/b"))
+        assertEquals("[::ffff:c0a8:1]/a/b", K.fromRemote("[::ffff:192.168.0.1]:a/b"))
+        listOf("[1:2]:a/b", "[1::2::3]:a/b", "[12345::]:a/b", "[:1::]:a/b", "[::1.2.3.256]:a/b", "ssh://[1:2]/a/b")
+            .forEach { assertNull(it, K.parse(it)) }
+    }
+
     @Test fun escapedNamesCompareEqual() {
         assertEquals(K.fromRemote("https://example.com/a/b%20(c)"), K.fromRemote("https://example.com/a/b%20%28c%29"))
         assertEquals("example.com/a/b%20(c)", K.fromRemote("https://example.com/a/B (c)"))

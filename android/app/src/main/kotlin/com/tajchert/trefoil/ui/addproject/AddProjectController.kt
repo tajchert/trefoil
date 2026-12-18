@@ -44,6 +44,8 @@ data class AddProjectFlow(
     val error: String? = null,
     /** The repository to clone is already a project of this environment: nothing is cloned, the sheet offers to open it. */
     val alreadyAdded: AlreadyAddedProject? = null,
+    /** The user chose to clone despite [alreadyAdded]; the next lookup asks again. */
+    val allowDuplicate: Boolean = false,
 )
 
 /** An existing project whose `repositoryIdentity.canonicalKey` matches the repository about to be cloned. */
@@ -83,6 +85,8 @@ interface AddProjectActions {
     fun clone(flowId: String, destination: String) {}
     /** Opens [AddProjectFlow.alreadyAdded] in a new-thread draft instead of cloning it again. */
     fun openAlreadyAdded(flowId: String) {}
+    /** Clones despite [AddProjectFlow.alreadyAdded]: a second checkout, or another repository with the same key. */
+    fun cloneAnyway(flowId: String) {}
     fun addFolder(flowId: String, path: String) {}
     fun createProject(flowId: String, name: String) {}
     fun consumeAdded() {}
@@ -177,7 +181,10 @@ class AddProjectController(
     override fun chooseClone(flowId: String, providerKind: String?) {
         if (!client.state.value.canCloneProjects) return
         enter(flowId) {
-            it.copy(step = AddProjectStep.Repository, providerKind = providerKind, repositoryInput = if (it.providerKind == providerKind) it.repositoryInput else "")
+            val same = it.providerKind == providerKind
+            // Another source starts empty: its input and the duplicate found for it belong to the previous one.
+            it.copy(step = AddProjectStep.Repository, providerKind = providerKind, repositoryInput = if (same) it.repositoryInput else "",
+                alreadyAdded = it.alreadyAdded.takeIf { _ -> same })
         }
     }
 
@@ -212,6 +219,11 @@ class AddProjectController(
         return current.projects.firstOrNull { !it.isScratch && it.repositoryKey?.trim()?.lowercase() == key }?.let { AlreadyAddedProject(it.id, it.title) }
     }
 
+    override fun cloneAnyway(flowId: String) = edit(flowId) {
+        if (it.step != AddProjectStep.Repository || it.alreadyAdded == null) it
+        else it.copy(step = AddProjectStep.Destination, alreadyAdded = null, allowDuplicate = true, browse = AddProjectBrowse(), error = null)
+    }
+
     override fun openAlreadyAdded(flowId: String) {
         val flow = flow(flowId)?.takeIf { !it.creating && !it.settled } ?: return
         val existing = flow.alreadyAdded ?: return
@@ -224,21 +236,22 @@ class AddProjectController(
         val value = input.trim()
         if (value.isEmpty()) return
         val kind = flow.providerKind
-        // The field keeps no credentials; the URL to clone keeps what the user pasted.
+        // The field keeps no credentials; the URL to clone keeps what the user pasted, also when the field is sent again.
         val shown = AddProjectRules.withoutCredentials(value)
         if (kind == null) {
-            val url = AddProjectRules.normalizePastedCloneUrl(value)
+            val url = flow.remoteUrl.takeIf { it.isNotEmpty() && value == AddProjectRules.withoutCredentials(it) }
+                ?: AddProjectRules.normalizePastedCloneUrl(value)
             val existing = alreadyAdded(flow.environmentId, url)
             edit(flowId) {
-                if (existing != null) it.copy(repositoryInput = shown, alreadyAdded = existing, error = null)
-                else it.copy(step = AddProjectStep.Destination, repositoryInput = shown, remoteUrl = url, repository = null, browse = AddProjectBrowse(), error = null, alreadyAdded = null)
+                val next = it.copy(repositoryInput = shown, remoteUrl = url, repository = null, error = null, alreadyAdded = existing, allowDuplicate = false)
+                if (existing != null) next else next.copy(step = AddProjectStep.Destination, browse = AddProjectBrowse())
             }
             return
         }
         AddProjectRules.repositoryInputError(kind, value)?.let { message -> edit(flowId) { it.copy(repositoryInput = shown, error = message) }; return }
         if (!client.state.value.canCloneProjects) { edit(flowId) { it.copy(error = ADD_PROJECT_UNAVAILABLE) }; return }
         lookupJob?.cancel()
-        edit(flowId) { it.copy(repositoryInput = shown, lookingUp = true, error = null, alreadyAdded = null) }
+        edit(flowId) { it.copy(repositoryInput = shown, lookingUp = true, error = null, alreadyAdded = null, allowDuplicate = false) }
         lookupJob = scope.launch {
             var message: String? = null
             val found = try { client.lookupRepository(flow.environmentId, kind, value) }
@@ -251,7 +264,7 @@ class AddProjectController(
                 when {
                     it.step != AddProjectStep.Repository || it.providerKind != kind -> it
                     found == null || url == null -> it.copy(lookingUp = false, error = message ?: "Could not look up the repository.")
-                    existing != null -> it.copy(lookingUp = false, alreadyAdded = existing)
+                    existing != null -> it.copy(lookingUp = false, repository = found, remoteUrl = url, alreadyAdded = existing)
                     else -> it.copy(step = AddProjectStep.Destination, lookingUp = false, repository = found, remoteUrl = url, browse = AddProjectBrowse())
                 }
             }
@@ -279,7 +292,7 @@ class AddProjectController(
         if (!validPath(flowId, path)) return
         if (!client.state.value.canCloneProjects) { edit(flowId) { it.copy(error = ADD_PROJECT_UNAVAILABLE) }; return }
         // A project for this repository may have arrived since the lookup: open it rather than clone it twice.
-        alreadyAdded(flow.environmentId, flow.remoteUrl)?.let { existing ->
+        alreadyAdded(flow.environmentId, flow.remoteUrl)?.takeUnless { flow.allowDuplicate }?.let { existing ->
             lookupJob?.cancel(); browseJob?.cancel()
             edit(flowId) { it.copy(step = AddProjectStep.Repository, alreadyAdded = existing, browse = AddProjectBrowse(), error = null) }
             return

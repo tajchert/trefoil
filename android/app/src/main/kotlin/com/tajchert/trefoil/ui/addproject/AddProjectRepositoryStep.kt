@@ -5,6 +5,8 @@ package com.tajchert.trefoil.ui.addproject
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -40,15 +42,23 @@ internal fun AddProjectRepositoryStep(state: ClientState, flow: AddProjectFlow, 
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Next),
         keyboardActions = KeyboardActions(onNext = { submit() }),
         modifier = Modifier.fillMaxWidth().testTag("add-project-repository").semantics { contentDescription = label })
-    flow.alreadyAdded?.let { AddProjectAlreadyAdded(it) { actions.openAlreadyAdded(flow.id) } }
-    AddProjectSubmit(flow, actions, if (kind == null) "Continue" else "Lookup repository", "Looking up…", enabled, flow.lookingUp) { submit() }
+    flow.alreadyAdded?.let { AddProjectAlreadyAdded(it, state.canCloneProjects, { actions.openAlreadyAdded(flow.id) }, { actions.cloneAnyway(flow.id) }) }
+    // "Open project" is the one primary button once the repository turns out to be added.
+    AddProjectSubmit(flow, actions, if (kind == null) "Continue" else "Lookup repository", "Looking up…", enabled, flow.lookingUp, primary = flow.alreadyAdded == null) { submit() }
 }
 
-/** The repository is already a project on this machine: nothing is cloned, the project opens instead. */
+/**
+ * The repository is already a project on this machine: opening it is the way on. Cloning anyway stays possible, for a second
+ * checkout or a fork that shares the repository key.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun AddProjectAlreadyAdded(project: AlreadyAddedProject, onOpen: () -> Unit) {
+internal fun AddProjectAlreadyAdded(project: AlreadyAddedProject, canClone: Boolean, onOpen: () -> Unit, onCloneAnyway: () -> Unit) {
     Column(Modifier.fillMaxWidth().testTag("add-project-already-added"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         AddProjectNote("Already added as ${project.title}")
-        AddProjectButton("Open project", onOpen, enabled = true, primary = true, modifier = Modifier.testTag("add-project-open-existing"))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AddProjectButton("Open project", onOpen, enabled = true, primary = true, modifier = Modifier.testTag("add-project-open-existing"))
+            AddProjectButton("Clone anyway", onCloneAnyway, enabled = canClone, primary = false, modifier = Modifier.testTag("add-project-clone-anyway"))
+        }
     }
 }

@@ -290,6 +290,25 @@ class ProjectCreationSessionTest {
         }
     }
 
+    @Test fun writesForAnotherMachineAreNotSent() = runBlocking<Unit> {
+        Fixture().use { f ->
+            f.connect()
+            val writes: List<Pair<String, suspend () -> Any>> = listOf(
+                "clone" to { f.client.startProjectClone("other", "https://github.com/octo/demo.git", "/d", "d", null) },
+                "createNew" to { f.client.createNewProject("other", "Demo") },
+                "cancel" to { f.client.cancelProjectClone("other", "p") },
+                "retry" to { f.client.retryProjectClone("other", "p") },
+                "remove" to { f.client.removeProject("other", "p") },
+            )
+            writes.forEach { (name, write) ->
+                val error = runCatching { write() }.exceptionOrNull()
+                assertTrue("$name: $error", error is ProjectCreationNotSent)
+            }
+            assertTrue(f.calls.none { it.first != "subscribeProjectClones" })
+            assertEquals(ConnectionStatus.Connected, f.client.state.value.connection)
+        }
+    }
+
     @Test fun localChecksRefuseBeforeSending() = runBlocking<Unit> {
         Fixture(capabilities = "", newProjectsRoot = null).use { f ->
             f.connect()

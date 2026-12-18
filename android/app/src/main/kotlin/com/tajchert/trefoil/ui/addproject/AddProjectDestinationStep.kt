@@ -42,7 +42,7 @@ internal fun AddProjectDestinationStep(state: ClientState, flow: AddProjectFlow,
     }
     Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.padding(horizontal = 4.dp)) {
         Text(flow.repository?.nameWithOwner ?: "Repository", style = MaterialTheme.typography.bodyMedium, color = c.text)
-        Text(flow.remoteUrl.withoutUrlCredentials(), style = TrefoilType.mono, color = c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(AddProjectRules.withoutCredentials(flow.remoteUrl), style = TrefoilType.mono, color = c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
     val enabled = state.canCloneProjects && path.text.isNotBlank() && !flow.creating && !flow.settled
     fun submit() { if (enabled) actions.clone(flow.id, path.text) }
@@ -138,7 +138,3 @@ internal fun pickedDirectory(directory: String, name: String, pinnedName: String
         else -> directory + name + separator + pinnedName
     }
 }
-
-/** Never show `user:password@` of a remote URL. */
-internal fun String.withoutUrlCredentials(): String = replace(Regex("^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*:[^/@]*@"), "$1")
-    .replace(Regex("^(https?://)[^/@]+@", RegexOption.IGNORE_CASE), "$1")
