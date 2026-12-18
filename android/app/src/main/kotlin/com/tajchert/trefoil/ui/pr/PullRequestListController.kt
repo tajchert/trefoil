@@ -43,7 +43,10 @@ internal data class PrListUiState(
     val query: PrListQuery = PrListQuery(),
     val entries: List<PrListEntry> = emptyList(),
     val providers: List<PrListProvider> = emptyList(),
+    /** One per project. */
     val errors: List<PrListProjectError> = emptyList(),
+    /** The first page's errors: those slices have no cursor, so no later page reads them again. */
+    val firstPageErrors: List<PrListProjectError> = emptyList(),
     val nextCursors: Map<String, String> = emptyMap(),
     val truncated: Boolean = false,
     val loading: Boolean = false,
@@ -114,6 +117,11 @@ internal class PullRequestListController(
     fun setSearch(text: String) {
         val typed = text.take(PR_LIST_MAX_SEARCH * 2)
         val link = parsePullRequestUrl(typed)
+        // Another link (or none) replaces the one being resolved.
+        if (link != _state.value.pastedLink) {
+            linkJob?.cancel()
+            _state.update { it.copy(openingLink = false) }
+        }
         _state.update { it.copy(text = typed, pastedLink = link, linkError = null) }
         val search = if (link != null) "" else typed.trim().take(PR_LIST_MAX_SEARCH)
         debounceJob?.cancel()
@@ -128,8 +136,14 @@ internal class PullRequestListController(
         val next = change(_state.value.query)
         if (next == _state.value.query && _state.value.loaded) return
         cancelLoad()
-        // Rows of the old query stay until the new answer; their cursors belong to the old query and must not be followed.
-        _state.update { it.copy(query = next, nextCursors = emptyMap(), loaded = false, loading = false, loadingMore = false, failure = null, failureMessage = null, moreFailure = null) }
+        // Nothing of the old query stays: its rows would be tappable under the new filters, and its cursors must not be followed.
+        _state.update {
+            if (next == it.query) it else it.copy(
+                query = next, entries = emptyList(), providers = emptyList(), errors = emptyList(), firstPageErrors = emptyList(),
+                nextCursors = emptyMap(), truncated = false, loaded = false, loading = false, loadingMore = false,
+                failure = null, failureMessage = null, moreFailure = null,
+            )
+        }
         if (isLive()) loadFirst() else goOffline()
     }
 
@@ -156,8 +170,14 @@ internal class PullRequestListController(
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (gen != generation) return@launch
-                val failure = (e as? PullRequestBrowseException)?.failure ?: PrBrowseFailure.Unavailable
-                _state.update { it.copy(loading = false, failure = failure, failureMessage = failureText(failure)) }
+                val rejection = e as? PullRequestBrowseException
+                val failure = rejection?.failure ?: PrBrowseFailure.Unavailable
+                _state.update { held ->
+                    val failed = held.copy(loading = false, failure = failure, failureMessage = failureText(failure))
+                    val partial = rejection?.listResult ?: return@update failed
+                    val errors = partial.errors.onePerProject()
+                    failed.copy(providers = partial.providers, errors = errors, firstPageErrors = errors)
+                }
             }
         }
     }
@@ -176,8 +196,13 @@ internal class PullRequestListController(
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (gen != generation) return@launch
-                val failure = (e as? PullRequestBrowseException)?.failure ?: PrBrowseFailure.Unavailable
-                _state.update { it.copy(loadingMore = false, moreFailure = failureText(failure)) }
+                val rejection = e as? PullRequestBrowseException
+                val failure = rejection?.failure ?: PrBrowseFailure.Unavailable
+                _state.update { held ->
+                    val failed = held.copy(loadingMore = false, moreFailure = failureText(failure))
+                    val partial = rejection?.listResult ?: return@update failed
+                    failed.copy(errors = (held.firstPageErrors + partial.errors).onePerProject())
+                }
             }
         }
     }
@@ -204,12 +229,14 @@ internal class PullRequestListController(
             try {
                 val key: PullRequestKey = client.resolvePullRequestLink(link)
                 ensureActive()
-                if (closed || !isLive()) return@launch
+                if (closed || !isLive() || _state.value.pastedLink != link) return@launch
                 _state.update { it.copy(openingLink = false, opened = ThreadPullRequest(key, pastedUrl(it, link), "link", null)) }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                val failure = (e as? PullRequestBrowseException)?.failure ?: PrBrowseFailure.Unavailable
-                _state.update { it.copy(openingLink = false, linkError = linkFailureText(failure)) }
+                if (_state.value.pastedLink != link) return@launch
+                val rejection = e as? PullRequestBrowseException
+                val failure = rejection?.failure ?: PrBrowseFailure.Unavailable
+                _state.update { it.copy(openingLink = false, linkError = linkFailureText(failure, link, rejection?.listResult)) }
             }
         }
     }
@@ -222,17 +249,22 @@ internal class PullRequestListController(
     }
 
     internal companion object {
-        fun applyFirst(held: PrListUiState, page: PrListPage): PrListUiState = held.copy(
-            entries = page.entries.sortedForList(), providers = page.providers, errors = page.errors, nextCursors = page.nextCursors,
-            truncated = page.truncated, loading = false, loadingMore = false, loaded = true, failure = null, failureMessage = null, moreFailure = null,
-        )
+        fun applyFirst(held: PrListUiState, page: PrListPage): PrListUiState {
+            val errors = page.errors.onePerProject()
+            return held.copy(
+                entries = page.entries.sortedForList(), providers = page.providers, errors = errors, firstPageErrors = errors,
+                nextCursors = page.nextCursors, truncated = page.truncated, loading = false, loadingMore = false, loaded = true,
+                failure = null, failureMessage = null, moreFailure = null,
+            )
+        }
 
         /** Appends [page] to the held rows (a row already held is replaced), sorts the whole list again, and follows its cursors. */
         fun applyMore(held: PrListUiState, page: PrListPage): PrListUiState {
             val byKey = LinkedHashMap<PullRequestKey, PrListEntry>()
             held.entries.forEach { byKey[it.key] = it }
             page.entries.forEach { byKey[it.key] = it }
-            val errors = (held.errors + page.errors).distinctBy { it.projectId to it.message }
+            // A continuation reads every failed slice again, so one that no longer reports an error has recovered.
+            val errors = (held.firstPageErrors + page.errors).onePerProject()
             return held.copy(
                 entries = byKey.values.toList().sortedForList(), errors = errors, nextCursors = page.nextCursors,
                 truncated = held.truncated || page.truncated, loadingMore = false, moreFailure = null,
@@ -249,17 +281,42 @@ internal class PullRequestListController(
             PrBrowseFailure.Unanswered -> "The machine did not answer. Try again."
         }
 
-        fun linkFailureText(failure: PrBrowseFailure): String = when (failure) {
-            PrBrowseFailure.NoProject -> "No project on this machine uses that code host."
-            else -> failureText(failure)
+        /** [page] is what the failed read answered: what the code host of [link] needs replaces or follows the general text. */
+        fun linkFailureText(failure: PrBrowseFailure, link: PrLink? = null, page: PrListPage? = null): String {
+            val general = when (failure) {
+                PrBrowseFailure.NoProject -> "No project on this machine uses that code host."
+                else -> failureText(failure)
+            }
+            val note = page?.providers?.firstOrNull { link != null && sameCodeHost(it.host, link.host) && it.detail != null }?.let(::providerNote)
+                ?: return general
+            return if (failure == PrBrowseFailure.NoProject) note else "$general $note"
         }
     }
 }
 
+/** A project may report one error per repository; the list shows the latest one per project. */
+internal fun List<PrListProjectError>.onePerProject(): List<PrListProjectError> = associateBy { it.projectId }.values.toList()
+
+/** "github.com: what it needs", the host's own setup text (`providers[].detail`); null when it names nothing. */
+internal fun providerNote(provider: PrListProvider): String? = provider.detail?.takeIf { it.isNotBlank() }?.let { "${provider.host}: ${it.take(200)}" }
+
+private fun sameCodeHost(first: String, second: String): Boolean =
+    first.substringBefore(':').equals(second.substringBefore(':'), ignoreCase = true)
+
 /**
- * Hands the UI a [PullRequestListController] for one machine. Created once with the view model scope and the client, like
- * the Files browser's coordinator.
+ * Hands the UI a [PullRequestListController] for one machine and keeps it until the list is closed, so its search, rows and
+ * opened pull request survive a rotation. Created once with the view model scope and the client.
  */
 class PullRequestListCoordinator(private val scope: CoroutineScope, private val client: TrefoilClient) {
-    internal fun open(environmentId: String): PullRequestListController = PullRequestListController(scope, client, environmentId)
+    private var held: PullRequestListController? = null
+
+    /** The open list of [environmentId]; another machine's list is closed and a fresh one starts. */
+    internal fun open(environmentId: String): PullRequestListController =
+        held?.takeIf { it.environmentId == environmentId }
+            ?: PullRequestListController(scope, client, environmentId).also { held?.close(); held = it }
+
+    fun close() {
+        held?.close()
+        held = null
+    }
 }

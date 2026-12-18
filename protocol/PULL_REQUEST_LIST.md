@@ -10,8 +10,11 @@ PR titles, bodies and artifact text are repository content and are never logged.
 
 Input (`PullRequestListInput`): `state` (`open|closed|merged|all`, required); optional `involvement` (`all|reviewing|authored`),
 `filters`, `projectId`, `projectIds` (max 100), `host`, `limit` (1..500), `cursors` (record of strings <= 4096), `query` (<= 200).
-Trefoil sends `state`, `involvement`, `limit`, `projectId` when one project is picked, `cursors` when continuing, and the trimmed
-`query` when searching.
+Trefoil sends `state`, `involvement`, `limit`, `projectId` when one project is picked, `cursors` when continuing, the trimmed
+`query` when searching, and `host` only to open a pasted link. `limit` applies per repository.
+
+When no host can answer, the request fails with `PullRequestUnavailableError` or `PullRequestOperationError` carrying the partial
+result as `listResult`. Trefoil shows its `providers[].detail` and `errors[]` under the failure and never logs them.
 
 Result (`PullRequestListResult`): `viewers`, `providers[]` (`host`, `kind`, `searchesOnHost`, `actions?`, `projectCount`,
 `projectIds?`, `configured`, `detail`), `entries[]`, `errors[]` (`projectId`, `projectTitle`, `message`, `reason?`), `truncated`,
@@ -22,8 +25,9 @@ Unknown fields are ignored; an entry without identity, a positive number, a titl
 
 - **Paging**: send the previous `nextCursors` back untouched; an empty `nextCursors` is the last page. Rows from later pages are
   appended and the whole list is re-sorted (newest `updatedAt` first, then host, repository, number descending).
-- **Per-project errors** are shown beside the rows; the other projects still list. A request-level failure keeps the rows already
-  shown.
+- **Per-project errors** are shown beside the rows, one per project; the other projects still list. A slice that fails on a later
+  page keeps its cursor and is read again, so its error goes when it succeeds; a first-page failure has no cursor and stays until
+  a refresh. A failed refresh keeps the rows already shown; a new filter or search drops them.
 - **Search**: `query` is sent as typed (trimmed, 200 characters). A pasted pull request link is never sent as a search: it is
   opened (below).
 
@@ -31,13 +35,16 @@ Unknown fields are ignored; an entry without identity, a positive number, a titl
 
 `parsePullRequestUrl` (core/model) reads GitHub `/o/r/pull/N`, GitLab `/g/.../r/-/merge_requests/N`, Bitbucket
 `/w/r/pull-requests/N` and Forgejo `/o/r/pulls/N` links (http/https, optional tab suffix, query and fragment) into
-`{host, repository, number}`; the host keeps a non-default port. Azure DevOps links and bare `#N` are not recognised (upstream
+`{host, repository, number}`; the host keeps a non-default port and is shown on the "Open pull request" row. A `user@`
+authority, a `.`/`..` segment or a number that is not ASCII digits is not a link. Azure DevOps links and bare `#N` are not recognised (upstream
 resolves those against each project's repository identity, which Trefoil's project model does not carry), and fall through
 to a normal search.
 
-The link has no project, so `resolvePullRequestLink` sends `pullRequests.list {state: open, limit: 1}` and takes the first
-`providers[].projectIds` entry whose `host` matches (case-insensitive, with or without a port), else the project of any listed entry
-on that host. That project lends its credentials (upstream `lendHostProject`). The panel then reads `pullRequests.detail
+The link has no project, so `resolvePullRequestLink` sends `pullRequests.list {state: all, host, limit: 1}` and takes the project
+of the listed entry of the same repository, else the first `providers[].projectIds` of that host (upstream fills it only for hosts
+it had to refine, so plain github.com projects are found through entries), else any entry's, else that of a project that failed to
+list (only when every provider is that host). Hosts compare case-insensitively, with or without a port. That project lends its
+credentials (upstream `lendHostProject`). The panel then reads `pullRequests.detail
 {projectId, host, repository, number}`; a repository the host cannot read shows the usual "Pull request not found". No match
 means no project on the server uses the host.
 
@@ -52,6 +59,8 @@ Result: `{items: [{number, name, author|null, commitSha|null, markdown|null, htm
 - An item with `markdown` expands to its rendered markdown; an item with `htmlUpdatedAt` expands to its HTML **source** (read with
   `html: {number, updatedAt}`, which returns `items: []` and the `html` string for the matching revision, absent when the revision
   changed); any other item opens `<pull request url>/<number>` in the browser.
+- The server looks the HTML up only on the requested `page`, so the request carries the page and `headSha` the item was listed with.
+- Trefoil keeps at most 20k characters of HTML source and 40k of each markdown, and says when either was cut.
 - Trefoil never renders HTML artifacts in a WebView: source only, no script execution.
 
 ## Merge queue

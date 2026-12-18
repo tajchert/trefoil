@@ -4202,11 +4202,11 @@ class T3Client(
     override suspend fun pullRequestList(query: PrListQuery, cursors: Map<String, String>?, limit: Int): PrListPage =
         decodePrListPage(prBrowse(PR_LIST_TAG, prListPayload(query, cursors, limit)))
     override suspend fun resolvePullRequestLink(link: PrLink): PullRequestKey =
-        resolvePrLink(decodePrListPage(prBrowse(PR_LIST_TAG, prProvidersPayload())), link)
+        resolvePrLink(decodePrListPage(prBrowse(PR_LIST_TAG, prLinkPayload(link))), link)
     override suspend fun pullRequestArtifacts(key: PullRequestKey, page: Int, headSha: String?): PrArtifactsPage =
         decodePrArtifactsPage(prBrowse(PR_ARTIFACTS_TAG, prArtifactsPayload(key, page, headSha)))
-    override suspend fun pullRequestHtmlArtifact(key: PullRequestKey, number: Int, updatedAt: String): String =
-        decodePrHtmlArtifact(prBrowse(PR_ARTIFACTS_TAG, prArtifactsPayload(key, 1, null, number to updatedAt)))
+    override suspend fun pullRequestHtmlArtifact(key: PullRequestKey, number: Int, updatedAt: String, page: Int, headSha: String?): String =
+        decodePrHtmlArtifact(prBrowse(PR_ARTIFACTS_TAG, prArtifactsPayload(key, page, headSha, number to updatedAt)))
     private suspend fun prBrowse(tag: String, payload: JsonObject): JsonElement {
         if (!state.value.pullRequestsSupported) throw PullRequestBrowseException(PrBrowseFailure.NotSupported, "This server does not offer pull requests")
         val environment = pullRequestEnvironment() ?: throw PullRequestBrowseException(PrBrowseFailure.Offline, "Connect to read pull requests")

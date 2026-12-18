@@ -10,6 +10,7 @@ import com.tajchert.trefoil.core.model.PrLink
 import com.tajchert.trefoil.core.model.PrListEntry
 import com.tajchert.trefoil.core.model.PrListPage
 import com.tajchert.trefoil.core.model.PrListProjectError
+import com.tajchert.trefoil.core.model.PrListProvider
 import com.tajchert.trefoil.core.model.PrListQuery
 import com.tajchert.trefoil.core.model.PrListState
 import com.tajchert.trefoil.core.model.PrMergeQueue
@@ -23,6 +24,8 @@ import com.tajchert.trefoil.core.model.TrefoilClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -60,16 +63,21 @@ class PullRequestListControllerTest {
         var gate: CompletableDeferred<Unit>? = null
         var resolved: PullRequestKey? = PullRequestKey("p1", "github.com", "acme/app", 7)
         var resolveFailure: PrBrowseFailure? = null
+        /** The partial list result a failure carries. */
+        var failureResult: PrListPage? = null
+        var resolveGate: CompletableDeferred<Unit>? = null
         val links = mutableListOf<PrLink>()
         override suspend fun pullRequestList(query: PrListQuery, cursors: Map<String, String>?, limit: Int): PrListPage {
             queries += query; cursorsAsked += cursors
             gate?.await()
-            failure?.let { throw PullRequestBrowseException(it, "x") }
+            failure?.let { throw PullRequestBrowseException(it, "x", failureResult) }
             return pages(query, cursors)
         }
         override suspend fun resolvePullRequestLink(link: PrLink): PullRequestKey {
             links += link
-            resolveFailure?.let { throw PullRequestBrowseException(it, "x") }
+            // Answers even after the caller gave up, as a late reply would.
+            withContext(NonCancellable) { resolveGate?.await() }
+            resolveFailure?.let { throw PullRequestBrowseException(it, "x", failureResult) }
             return resolved!!
         }
         override suspend fun pair(pairingUrl: String, name: String, allowInsecureHttp: Boolean): SavedEnvironment = error("unused")
@@ -150,6 +158,110 @@ class PullRequestListControllerTest {
         assertEquals(listOf("Broken"), c.state.value.errors.map { it.projectTitle })
         assertTrue(c.state.value.truncated)
         assertNull(c.state.value.failure)
+    }
+
+    @Test fun aProjectReportsOneErrorAndLosesItWhenALaterPageReadsIt() {
+        val fake = Fake()
+        var more = 0
+        fun error(project: String, message: String) = PrListProjectError(project, project, message)
+        fake.pages = { _, cursors ->
+            when {
+                cursors == null -> page(entry(1, "2026-02-01T00:00:00Z"), next = mapOf("github.com" to "c2"), errors = listOf(error("p2", "first repo"), error("p2", "second repo")))
+                ++more == 1 -> page(next = mapOf("github.com" to "c2"), errors = listOf(error("p3", "timed out"), error("p2", "again")))
+                more == 2 -> page(next = mapOf("github.com" to "c2"), errors = listOf(error("p3", "timed out twice")))
+                else -> page(entry(2, "2026-01-01T00:00:00Z"))
+            }
+        }
+        val c = controller(fake)
+        c.start()
+        assertEquals(listOf("second repo"), c.state.value.errors.map { it.message })
+        c.loadMore()
+        assertEquals(listOf("p2" to "again", "p3" to "timed out"), c.state.value.errors.map { it.projectId to it.message })
+        c.loadMore()
+        // Unique per project (they key the rows); the first page's failed slice is never read again, so it stays.
+        assertEquals(listOf("p2" to "second repo", "p3" to "timed out twice"), c.state.value.errors.map { it.projectId to it.message })
+        c.loadMore()
+        assertEquals(listOf("p2"), c.state.value.errors.map { it.projectId })
+    }
+
+    @Test fun aNewQueryNeverShowsTheOldRows() {
+        val fake = Fake()
+        fake.pages = { _, _ -> page(entry(1, "2026-02-01T00:00:00Z"), errors = listOf(PrListProjectError("p2", "Broken", "x")), truncated = true) }
+        val c = controller(fake)
+        c.start()
+        fake.gate = CompletableDeferred()
+        c.setState(PrListState.Merged)
+        assertTrue(c.state.value.loading)
+        assertTrue(c.state.value.entries.isEmpty()); assertTrue(c.state.value.errors.isEmpty()); assertFalse(c.state.value.truncated)
+        fake.failure = PrBrowseFailure.Unanswered
+        fake.gate!!.complete(Unit)
+        assertTrue(c.state.value.entries.isEmpty())
+        assertEquals(PrBrowseFailure.Unanswered, c.state.value.failure)
+    }
+
+    @Test fun aFailedListKeepsWhatTheHostsSaid() {
+        val fake = Fake()
+        fake.failure = PrBrowseFailure.Unavailable
+        fake.failureResult = PrListPage(
+            emptyList(), listOf(PrListProvider("github.com", "github", emptyList(), false, "Run gh auth login")),
+            listOf(PrListProjectError("p1", "App", "not signed in")), false, emptyMap(),
+        )
+        val c = controller(fake)
+        c.start()
+        assertEquals(listOf("github.com: Run gh auth login"), c.state.value.providers.mapNotNull(::providerNote))
+        assertEquals(listOf("App"), c.state.value.errors.map { it.projectTitle })
+    }
+
+    @Test fun aFailedLinkSaysWhatItsHostNeeds() {
+        val fake = Fake()
+        fake.resolveFailure = PrBrowseFailure.Unavailable
+        fake.failureResult = PrListPage(
+            emptyList(),
+            listOf(PrListProvider("gitlab.com", "gitlab", emptyList(), false, "Run glab"), PrListProvider("github.com", "github", emptyList(), false, "Run gh auth login")),
+            emptyList(), false, emptyMap(),
+        )
+        val c = controller(fake)
+        c.start()
+        c.setSearch("https://github.com/acme/app/pull/7")
+        c.openPastedLink()
+        assertEquals("${PullRequestListController.failureText(PrBrowseFailure.Unavailable)} github.com: Run gh auth login", c.state.value.linkError)
+        fake.resolveFailure = PrBrowseFailure.NoProject
+        c.openPastedLink()
+        assertEquals("github.com: Run gh auth login", c.state.value.linkError)
+    }
+
+    @Test fun aLateAnswerForAReplacedLinkOpensNothing() {
+        val fake = Fake()
+        val c = controller(fake)
+        c.start()
+        fake.resolveGate = CompletableDeferred()
+        c.setSearch("https://github.com/acme/app/pull/7")
+        c.openPastedLink()
+        c.setSearch("https://github.com/acme/app/pull/8")
+        assertFalse(c.state.value.openingLink)
+        fake.resolveGate!!.complete(Unit)
+        assertNull(c.state.value.opened)
+        assertNull(c.state.value.linkError)
+    }
+
+    @Test fun theCoordinatorKeepsAListUntilItIsClosed() {
+        val fake = Fake()
+        val coordinator = PullRequestListCoordinator(CoroutineScope(Dispatchers.Unconfined), fake)
+        val first = coordinator.open("e1")
+        first.start()
+        assertTrue(first === coordinator.open("e1"))
+        assertTrue(first.isLive())
+        val other = coordinator.open("e2")
+        assertFalse(first.isLive())
+        coordinator.close()
+        assertFalse(other === coordinator.open("e2"))
+    }
+
+    @Test fun aPullRequestWithoutArtifactsNeverShowsThatTab() {
+        assertEquals(PrSection.Artifacts, shownSection("Artifacts", artifactsSupported = true))
+        assertEquals(PrSection.Overview, shownSection("Artifacts", artifactsSupported = false))
+        assertEquals(PrSection.Checks, shownSection("Checks", artifactsSupported = false))
+        assertEquals(PrSection.Overview, shownSection("Gone", artifactsSupported = true))
     }
 
     @Test fun aFailedFirstPageShowsAMessageWithoutServerText() {
@@ -269,7 +381,7 @@ class PullRequestListControllerTest {
 
     /* ---------- artifacts loader ---------- */
 
-    private fun TestScope.artifacts(supported: Boolean = true, load: suspend (Int) -> PrArtifactsPage, html: suspend (Int, String) -> String = { _, _ -> "<p>x</p>" }) =
+    private fun TestScope.artifacts(supported: Boolean = true, load: suspend (Int) -> PrArtifactsPage, html: suspend (Int, String, Int) -> String = { _, _, _ -> "<p>x</p>" }) =
         PrArtifactsLoader(CoroutineScope(StandardTestDispatcher(testScheduler)), supported, load, html)
 
     private val md = PrArtifact(1, "Plan", "ada", "abcdef123456", "# Plan")
@@ -306,13 +418,39 @@ class PullRequestListControllerTest {
 
     @Test fun anHtmlArtifactReadsItsSourceOnFirstOpenOnly() = runTest {
         var reads = 0
-        val l = artifacts(load = { PrArtifactsPage(listOf(htmlItem), false) }, html = { _, _ -> reads++; "<h1>Hi</h1>" })
+        val l = artifacts(load = { PrArtifactsPage(listOf(htmlItem), false) }, html = { _, _, _ -> reads++; "<h1>Hi</h1>" })
         l.ensure(); advanceUntilIdle()
         l.toggle(htmlItem); advanceUntilIdle()
         assertEquals(PrHtmlSource.Loaded("<h1>Hi</h1>"), l.state.html[2])
         l.toggle(htmlItem); l.toggle(htmlItem); advanceUntilIdle()
         assertEquals(1, reads)
         assertTrue(2 in l.state.expanded)
+    }
+
+    @Test fun anHtmlArtifactIsReadFromThePageItIsListedOn() = runTest {
+        val pages = mutableListOf<Int>()
+        val l = artifacts(load = { PrArtifactsPage(listOf(htmlItem), it == 1) }, html = { _, _, page -> pages += page; "<p>x</p>" })
+        l.ensure(); advanceUntilIdle()
+        l.goTo(2); advanceUntilIdle()
+        l.toggle(htmlItem); advanceUntilIdle()
+        assertEquals(listOf(2), pages)
+    }
+
+    @Test fun aFailedNextPageKeepsTheShownOneAndRetriesTheSameNumber() = runTest {
+        val asked = mutableListOf<Int>()
+        var fail = false
+        val l = artifacts(load = { asked += it; if (fail) throw PullRequestBrowseException(PrBrowseFailure.Unanswered, "No answer.") else PrArtifactsPage(listOf(if (it == 1) md else plain), true) })
+        l.ensure(); advanceUntilIdle()
+        l.toggle(md)
+        fail = true
+        l.goTo(2); advanceUntilIdle()
+        assertEquals(1, l.state.page); assertEquals(listOf(md), l.state.items); assertEquals("No answer.", l.state.error)
+        assertTrue(1 in l.state.expanded)
+        fail = false
+        l.retry(); advanceUntilIdle()
+        assertEquals(listOf(1, 2, 2), asked)
+        assertEquals(2, l.state.page); assertEquals(listOf(plain), l.state.items); assertNull(l.state.error)
+        assertTrue(l.state.expanded.isEmpty())
     }
 
     @Test fun aRowWithNothingToShowDoesNotExpand() = runTest {

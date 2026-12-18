@@ -124,6 +124,55 @@ class PullRequestListWireTest {
         assertEquals(PrBrowseFailure.NoProject, failureOf { resolvePrLink(page, PrLink("gitlab.example.test", "g/r", 1)) })
     }
 
+    @Test fun theLinkLookupListsEveryStateOfThePastedHost() {
+        val payload = prLinkPayload(PrLink("github.com", "o/r", 3))
+        assertEquals("github.com", payload["host"]!!.jsonPrimitive.content)
+        assertEquals("all", payload["state"]!!.jsonPrimitive.content)
+        assertEquals(1, payload["limit"]!!.jsonPrimitive.int)
+        assertFalse(payload.containsKey("query"))
+    }
+
+    @Test fun aPlainGithubProjectIsFoundByItsEntriesPreferringThePastedRepository() {
+        // github.com providers carry no `projectIds`.
+        val page = decodePrListPage(json("""{"providers":[{"host":"github.com","configured":true}],"entries":[
+            {"projectId":"p-other","host":"github.com","repository":"o/other","number":1,"title":"a","state":"merged","updatedAt":"2026-02-02T00:00:00Z"},
+            {"projectId":"p-mine","host":"github.com","repository":"o/mine","number":2,"title":"b","state":"closed","updatedAt":"2026-01-01T00:00:00Z"}]}"""))
+        assertEquals("p-mine", resolvePrLink(page, PrLink("github.com", "O/Mine", 9)).projectId)
+        assertEquals("p-other", resolvePrLink(page, PrLink("github.com", "o/unknown", 9)).projectId)
+    }
+
+    @Test fun aProjectThatFailedToListStillLendsItselfWhenTheListIsOfTheHostOnly() {
+        val failed = """"errors":[{"projectId":"p1","projectTitle":"App","message":"rate limited"}]"""
+        val hostOnly = decodePrListPage(json("""{"providers":[{"host":"github.com"}],"entries":[],$failed}"""))
+        assertEquals("p1", resolvePrLink(hostOnly, PrLink("github.com", "o/r", 1)).projectId)
+        // A server that ignored `host`: the error may belong to another host.
+        val mixed = decodePrListPage(json("""{"providers":[{"host":"github.com"},{"host":"gitlab.com"}],"entries":[],$failed}"""))
+        val refused = runCatching { resolvePrLink(mixed, PrLink("github.com", "o/r", 1)) }.exceptionOrNull() as PullRequestBrowseException
+        assertEquals(PrBrowseFailure.NoProject, refused.failure)
+        assertEquals(mixed, refused.listResult)
+    }
+
+    @Test fun aRejectedListKeepsItsPartialResultOutOfTheMessage() {
+        val refused = prBrowseRejection(PrRpcFailure(PR_LIST_TAG, json("""{"_tag":"PullRequestUnavailableError","reason":"cli-unauthenticated","listResult":{
+            "providers":[{"host":"github.com","configured":false,"detail":"Run gh auth login"}],"entries":[],
+            "errors":[{"projectId":"p1","projectTitle":"App","message":"o/secret could not be read"}]}}""")))
+        assertEquals("Run gh auth login", refused.listResult?.providers?.single()?.detail)
+        assertEquals(listOf("p1"), refused.listResult?.errors?.map { it.projectId })
+        assertFalse(refused.message!!.contains("gh auth") || refused.message!!.contains("secret"))
+        assertNull(prBrowseRejection(PrRpcFailure(PR_LIST_TAG, json("""{"_tag":"PullRequestUnavailableError","reason":"cli-missing"}"""))).listResult)
+    }
+
+    @Test fun oversizedArtifactTextIsCutAtDecode() {
+        val long = "x".repeat(PR_ARTIFACT_MARKDOWN_LIMIT + 50)
+        val items = decodePrArtifactsPage(json("""{"items":[{"number":1,"name":"big","markdown":"$long"},{"number":2,"name":"small","markdown":"ok"}]}""")).items
+        assertEquals(PR_ARTIFACT_MARKDOWN_LIMIT, items[0].markdown!!.length)
+        assertTrue(items[0].markdownTruncated)
+        assertFalse(items[1].markdownTruncated)
+        // One character past the shown limit stays, so the reader can say the source was cut.
+        val html = "y".repeat(PR_ARTIFACT_SOURCE_LIMIT * 3)
+        assertEquals(PR_ARTIFACT_SOURCE_LIMIT + 1, decodePrHtmlArtifact(json("""{"html":"$html"}""")).length)
+    }
+
     @Test fun rejectionsMapToFriendlyTypedFailuresWithoutHostText() {
         fun rejection(body: String) = prBrowseRejection(PrRpcFailure("pullRequests.list", json(body)))
         assertEquals(PrBrowseFailure.Unavailable, rejection("""{"_tag":"PullRequestUnavailableError","reason":"cli-missing","message":"/Users/x/secret"}""").failure)

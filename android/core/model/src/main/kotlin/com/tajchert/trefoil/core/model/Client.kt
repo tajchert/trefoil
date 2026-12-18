@@ -750,8 +750,11 @@ interface TrefoilClient {
     /** One page (from 1) of `pullRequests.artifacts`; only for a PR whose detail reports [PrDetail.artifactsSupported]. Read-only. */
     suspend fun pullRequestArtifacts(key: PullRequestKey, page: Int, headSha: String?): PrArtifactsPage =
         throw PullRequestBrowseException(PrBrowseFailure.NotSupported, "Pull request artifacts are unavailable")
-    /** The HTML source of one artifact (`pullRequests.artifacts {html}`); [updatedAt] is the item's `htmlUpdatedAt`. Read-only. */
-    suspend fun pullRequestHtmlArtifact(key: PullRequestKey, number: Int, updatedAt: String): String =
+    /**
+     * The HTML source of one artifact (`pullRequests.artifacts {html}`), cut after [PR_ARTIFACT_SOURCE_LIMIT]. [updatedAt] is
+     * the item's `htmlUpdatedAt`; the server only searches the artifact [page] (and [headSha]) the item was listed on. Read-only.
+     */
+    suspend fun pullRequestHtmlArtifact(key: PullRequestKey, number: Int, updatedAt: String, page: Int, headSha: String?): String =
         throw PullRequestBrowseException(PrBrowseFailure.NotSupported, "Pull request artifacts are unavailable")
     /**
      * One `issues.list` page across the environment's projects; [cursors] continues the scopes they name.

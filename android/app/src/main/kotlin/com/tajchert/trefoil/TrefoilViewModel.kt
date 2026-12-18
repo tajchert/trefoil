@@ -1282,7 +1282,8 @@ class TrefoilViewModel internal constructor(
     suspend fun loadPullRequestDiff(key: PullRequestKey, cursor: String?): PrDiffPage = client.loadPullRequestDiff(key, cursor)
     suspend fun loadPullRequestFilesViewed(key: PullRequestKey): PrFilesViewed = client.pullRequestFilesViewed(key)
     suspend fun loadPullRequestArtifacts(key: PullRequestKey, page: Int, headSha: String?): PrArtifactsPage = client.pullRequestArtifacts(key, page, headSha)
-    suspend fun loadPullRequestHtmlArtifact(key: PullRequestKey, number: Int, updatedAt: String): String = client.pullRequestHtmlArtifact(key, number, updatedAt)
+    suspend fun loadPullRequestHtmlArtifact(key: PullRequestKey, number: Int, updatedAt: String, page: Int, headSha: String?): String =
+        client.pullRequestHtmlArtifact(key, number, updatedAt, page, headSha)
     /** Sent once on [viewModelScope]: closing the panel while a mark is in flight must not cancel it into an unknown outcome. */
     suspend fun setPullRequestFileViewed(key: PullRequestKey, path: String, viewed: Boolean) =
         viewModelScope.async { client.setPullRequestFileViewed(key, path, viewed) }.await()

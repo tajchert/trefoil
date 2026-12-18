@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -31,7 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -46,6 +47,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.tajchert.trefoil.core.model.ClientState
 import com.tajchert.trefoil.core.model.PrBrowseFailure
 import com.tajchert.trefoil.core.model.PrInvolvement
+import com.tajchert.trefoil.core.model.PrLink
 import com.tajchert.trefoil.core.model.PrListEntry
 import com.tajchert.trefoil.core.model.PrListState
 import com.tajchert.trefoil.core.model.Project
@@ -69,10 +71,8 @@ internal fun PullRequestListHost(
     ui: PullRequestUi,
     onClose: () -> Unit,
 ) {
-    DisposableEffect(controller) {
-        controller.start()
-        onDispose { controller.close() }
-    }
+    // Not closed on dispose: a rotation recreates this host, and the coordinator keeps the controller until the user closes it.
+    LaunchedEffect(controller) { controller.start() }
     val list by controller.state.collectAsState()
     val opened = list.opened
     Dialog(onDismissRequest = { if (opened != null) controller.closeOpened() else onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -124,12 +124,16 @@ internal fun ColumnScope.PullRequestListScreen(
     FilterRows(list, projects, onState, onInvolvement, onProject)
     val link = list.pastedLink
     if (link != null) {
-        OpenLinkRow(link.repository, link.number, list.openingLink, connected, onOpenLink)
+        OpenLinkRow(link, list.openingLink, connected, onOpenLink)
         list.linkError?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = TrefoilType.meta, color = c.red) }
     }
     val failure = list.failure
     when {
-        failure != null && list.entries.isEmpty() -> FailureBody(list.failureMessage ?: PullRequestListController.failureText(failure), failure, connected, onRefresh)
+        failure != null && list.entries.isEmpty() -> FailureBody(
+            list.failureMessage ?: PullRequestListController.failureText(failure), failure, connected, onRefresh,
+            // Why no host answered, when the server said.
+            notes = list.providers.mapNotNull(::providerNote) + list.errors.map { "${it.projectTitle}: ${it.message.take(160)}" },
+        )
         !list.loaded && list.entries.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp, color = c.muted) }
         list.loaded && list.entries.isEmpty() && list.errors.isEmpty() -> EmptyBody(list)
         else -> RowsList(list, onOpen, onLoadMore, onRetryMore, failure, connected, onRefresh)
@@ -150,6 +154,7 @@ private fun RowsList(
                 if (failure != PrBrowseFailure.Offline && failure != PrBrowseFailure.NotSupported) TextButton(onClick = onRefresh, enabled = connected) { Text("Retry", color = c.accent) }
             }
         }
+        if (list.loading) item("loading") { LoadingRow() }
         // One project failing never hides the others' rows.
         items(list.errors, key = { "error-" + it.projectId }) { error ->
             Notice("${error.projectTitle}: ${error.message.take(160)}")
@@ -204,14 +209,18 @@ internal fun listAgeLabel(updatedAt: String, nowMillis: Long): String? =
     runCatching { java.time.Instant.parse(updatedAt).toEpochMilli() }.getOrNull()?.let { agoLabel(it, nowMillis) }
 
 @Composable
-private fun OpenLinkRow(repository: String, number: Int, opening: Boolean, connected: Boolean, onOpen: () -> Unit) {
+private fun OpenLinkRow(link: PrLink, opening: Boolean, connected: Boolean, onOpen: () -> Unit) {
     val c = Tf.colors
     Row(
         Modifier.fillMaxWidth().heightIn(min = 52.dp).background(c.s2).clickable(enabled = connected && !opening, onClick = onOpen).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Icon(TfIcons.Link, null, Modifier.size(20.dp), tint = c.accent)
-        Text("Open pull request #$number in $repository", Modifier.weight(1f), style = TrefoilType.preview, color = c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f)) {
+            Text("Open pull request #${link.number} in ${link.repository}", style = TrefoilType.preview, color = c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // The host on its own line, so a look-alike link shows where it really points.
+            Text(link.host, style = TrefoilType.meta, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         if (opening) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = c.muted)
     }
 }
@@ -269,10 +278,11 @@ private fun SearchField(text: String, onText: (String) -> Unit) {
 }
 
 @Composable
-private fun FailureBody(message: String, failure: PrBrowseFailure, connected: Boolean, onRetry: () -> Unit) {
+private fun FailureBody(message: String, failure: PrBrowseFailure, connected: Boolean, onRetry: () -> Unit, notes: List<String>) {
     val c = Tf.colors
-    Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Text(message, style = TrefoilType.preview, color = c.muted)
+        notes.take(8).forEach { Text(it, Modifier.padding(top = 8.dp), style = TrefoilType.meta, color = c.muted) }
         if (failure != PrBrowseFailure.Offline && failure != PrBrowseFailure.NotSupported && failure != PrBrowseFailure.NoProject) {
             TextButton(onClick = onRetry, enabled = connected) { Text("Retry", color = c.accent) }
         }

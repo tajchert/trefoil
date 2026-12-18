@@ -108,12 +108,16 @@ class PullRequestUi(
     val onHideViewedChange: (Boolean) -> Unit = {},
     /** `pullRequests.artifacts`: one page (from 1); used only when the detail reports `capabilities.artifacts`. */
     val loadArtifacts: suspend (PullRequestKey, Int, String?) -> PrArtifactsPage = { _, _, _ -> error("Pull request artifacts are unavailable") },
-    /** The HTML source of one artifact (`pullRequests.artifacts {html}`). */
-    val loadHtmlArtifact: suspend (PullRequestKey, Int, String) -> String = { _, _, _ -> error("Pull request artifacts are unavailable") },
+    /** The HTML source of one artifact (`pullRequests.artifacts {html}`): number, `htmlUpdatedAt`, its page and the head SHA. */
+    val loadHtmlArtifact: suspend (PullRequestKey, Int, String, Int, String?) -> String = { _, _, _, _, _ -> error("Pull request artifacts are unavailable") },
 )
 
 /** Sections of the panel, saved by name. */
 internal enum class PrSection(val label: String) { Overview("Overview"), Checks("Checks"), Files("Files"), Artifacts("Artifacts"), Actions("Actions") }
+
+/** The saved section is shared by every link, so a pull request without artifacts shows its overview instead of that tab. */
+internal fun shownSection(saved: String, artifactsSupported: Boolean): PrSection =
+    PrSection.entries.firstOrNull { it.name == saved && (it != PrSection.Artifacts || artifactsSupported) } ?: PrSection.Overview
 
 /** Everything the stateless panel needs besides the link and the panel state. */
 @Immutable
@@ -184,13 +188,16 @@ internal fun PullRequestPanel(
     val loadArtifacts = rememberUpdatedState(ui.loadArtifacts)
     val loadHtmlArtifact = rememberUpdatedState(ui.loadHtmlArtifact)
     val artifactsLoader = remember(environmentId, key, headSha, artifactsSupported) {
-        PrArtifactsLoader(scope, artifactsSupported, { page -> loadArtifacts.value(key, page, headSha) }, { number, updatedAt -> loadHtmlArtifact.value(key, number, updatedAt) })
+        PrArtifactsLoader(
+            scope, artifactsSupported, { page -> loadArtifacts.value(key, page, headSha) },
+            { number, updatedAt, page -> loadHtmlArtifact.value(key, number, updatedAt, page, headSha) },
+        )
     }
     DisposableEffect(artifactsLoader) { onDispose { artifactsLoader.cancel() } }
     val hideViewedPref by ui.hideViewed.collectAsStateWithLifecycle()
     val hideViewed = viewedSupported && hideViewedPref
     var section by rememberSaveable { mutableStateOf(PrSection.Overview.name) }
-    val current = PrSection.entries.firstOrNull { it.name == section } ?: PrSection.Overview
+    val current = shownSection(section, artifactsSupported)
     val wantsFiles = current == PrSection.Files && panel.detail?.canViewDiff == true
     LaunchedEffect(loader, wantsFiles, live) { if (wantsFiles && live) loader.ensure() }
     LaunchedEffect(viewedLoader, wantsFiles, live) { if (wantsFiles && live) viewedLoader.ensure() }

@@ -1009,7 +1009,7 @@ fun TrefoilApp(
                 val listEnvironment = state.environment?.id
                 if (showPullRequestList && pullRequestList != null && listEnvironment != null) {
                     val listController = remember(pullRequestList, listEnvironment) { pullRequestList.open(listEnvironment) }
-                    com.tajchert.trefoil.ui.pr.PullRequestListHost(controller = listController, state = state, ui = pullRequests, onClose = { showPullRequestList = false })
+                    com.tajchert.trefoil.ui.pr.PullRequestListHost(controller = listController, state = state, ui = pullRequests, onClose = { pullRequestList.close(); showPullRequestList = false })
                 }
                 if (showIssueLinks && issueLinks.isNotEmpty()) ThreadIssueLinksSheet(issueLinks, onOpen = { showIssueLinks = false; openIssueDetail(it, canDock) }, onDismiss = { showIssueLinks = false },
                     onUnlink = if (state.connection == ConnectionStatus.Connected && state.canWriteThreads && state.issuesSupported) ({ link -> issues.onUnlinkIssue(link.key) }) else null,

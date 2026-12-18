@@ -15,6 +15,7 @@ import com.tajchert.trefoil.core.model.PrChecksState
 import com.tajchert.trefoil.core.model.PrLink
 import com.tajchert.trefoil.core.model.PrListEntry
 import com.tajchert.trefoil.core.model.PrListProjectError
+import com.tajchert.trefoil.core.model.PrListProvider
 import com.tajchert.trefoil.core.model.PrListQuery
 import com.tajchert.trefoil.core.model.PrListState
 import com.tajchert.trefoil.core.model.PrMergeability
@@ -110,6 +111,20 @@ fun PullRequestList_LinkError_Light() {
 @Composable
 fun PullRequestList_Empty_Light() {
     ListShot(PrListUiState(query = PrListQuery(state = PrListState.Merged, search = "nothing"), text = "nothing", loaded = true))
+}
+
+/** No host could answer: what each one needs sits under the message. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 480)
+@Composable
+fun PullRequestList_Unavailable_Light() {
+    ListShot(
+        PrListUiState(
+            failure = PrBrowseFailure.Unavailable, failureMessage = PullRequestListController.failureText(PrBrowseFailure.Unavailable),
+            providers = listOf(PrListProvider("github.com", "github", emptyList(), false, "Run `gh auth login` on this machine.")),
+            errors = listOf(PrListProjectError("project-1", "Greeter", "demo/greeter could not be read.")),
+        ),
+    )
 }
 
 @PreviewTest

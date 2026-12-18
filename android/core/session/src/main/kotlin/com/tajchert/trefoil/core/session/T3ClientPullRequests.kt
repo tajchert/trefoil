@@ -1,5 +1,7 @@
 package com.tajchert.trefoil.core.session
 
+import com.tajchert.trefoil.core.model.PR_ARTIFACT_MARKDOWN_LIMIT
+import com.tajchert.trefoil.core.model.PR_ARTIFACT_SOURCE_LIMIT
 import com.tajchert.trefoil.core.model.PrArtifact
 import com.tajchert.trefoil.core.model.PrArtifactsPage
 import com.tajchert.trefoil.core.model.PrBrowseFailure
@@ -55,8 +57,12 @@ internal fun prListPayload(query: PrListQuery, cursors: Map<String, String>?, li
     query.search.trim().take(PR_LIST_QUERY_MAX).takeIf { it.isNotEmpty() }?.let { put("query", it) }
 }
 
-/** The input that finds the projects on a code host: the cheapest list there is (one open pull request). */
-internal fun prProvidersPayload(): JsonObject = prListPayload(PrListQuery(state = PrListState.Open), cursors = null, limit = 1)
+/**
+ * The input that finds a project for a pasted [link]: the cheapest list on its host. `state: all`, so a repository whose pull
+ * requests are all closed still answers with an entry, and `limit` 1 is per repository.
+ */
+internal fun prLinkPayload(link: PrLink): JsonObject =
+    JsonObject(prListPayload(PrListQuery(state = PrListState.All), cursors = null, limit = 1) + ("host" to JsonPrimitive(link.host)))
 
 /** `pullRequests.artifacts` input: the PR ref plus `page`, `headSha`, or the `html {number, updatedAt}` request. */
 internal fun prArtifactsPayload(key: PullRequestKey, page: Int, headSha: String?, html: Pair<Int, String>? = null): JsonObject = buildJsonObject {
@@ -134,12 +140,14 @@ internal fun decodePrArtifactsPage(reply: JsonElement): PrArtifactsPage {
     val root = reply as? JsonObject ?: throw PullRequestBrowseException(PrBrowseFailure.Unavailable, "The server sent unreadable artifacts")
     val items = root.items("items").mapNotNull { item ->
         val number = item.prCount("number")?.takeIf { it > 0 } ?: return@mapNotNull null
+        val markdown = item.str("markdown")
         PrArtifact(
             number = number,
             name = item.str("name")?.takeIf { it.isNotBlank() } ?: "Artifact $number",
             author = item.str("author")?.takeIf { it.isNotBlank() },
             commitSha = item.str("commitSha")?.takeIf { it.isNotBlank() },
-            markdown = item.str("markdown"),
+            markdown = markdown?.clip(PR_ARTIFACT_MARKDOWN_LIMIT),
+            markdownTruncated = markdown != null && markdown.length > PR_ARTIFACT_MARKDOWN_LIMIT,
             htmlUpdatedAt = item.str("htmlUpdatedAt")?.takeIf { it.isNotBlank() },
         )
     }
@@ -148,34 +156,43 @@ internal fun decodePrArtifactsPage(reply: JsonElement): PrArtifactsPage {
 
 /** `PullRequestArtifacts.html` of a `html {number, updatedAt}` request; absent means the artifact changed or is gone. */
 internal fun decodePrHtmlArtifact(reply: JsonElement): String =
-    (reply as? JsonObject)?.str("html") ?: throw PullRequestBrowseException(PrBrowseFailure.NotFound, "That artifact changed; reload the list")
+    (reply as? JsonObject)?.str("html")?.clip(PR_ARTIFACT_SOURCE_LIMIT + 1) ?: throw PullRequestBrowseException(PrBrowseFailure.NotFound, "That artifact changed; reload the list")
 
 /**
- * The project to read a pasted [link] through: the first project of a provider on the link's host
- * (`providers[].projectIds`), else the project of any listed entry on that host. The host matches case-insensitively,
- * with or without a port.
+ * The project to read a pasted [link] through, from the list of its host: the project of an entry of the same repository,
+ * else the first of a provider on the host (`providers[].projectIds`, only set for some hosts), else that of any entry on
+ * the host, else that of a project that failed to list (the panel then shows why). Hosts match case-insensitively, with or
+ * without a port.
  */
 internal fun resolvePrLink(page: PrListPage, link: PrLink): PullRequestKey {
     val host = link.host.lowercase()
     val bare = host.substringBefore(':')
     fun same(candidate: String?): Boolean = candidate != null && candidate.lowercase().let { it == host || it.substringBefore(':') == bare }
-    val projectId = page.providers.firstOrNull { same(it.host) && it.projectIds.isNotEmpty() }?.projectIds?.first()
-        ?: page.entries.firstOrNull { same(it.key.host) }?.key?.projectId
-        ?: throw PullRequestBrowseException(PrBrowseFailure.NoProject, "No project on this server uses ${link.host}")
+    val onHost = page.entries.filter { same(it.key.host) }
+    // `errors[]` names no host: it only counts when the server honoured the `host` filter.
+    val hostOnly = page.providers.isNotEmpty() && page.providers.all { same(it.host) }
+    val projectId = onHost.firstOrNull { it.key.repository.equals(link.repository, ignoreCase = true) }?.key?.projectId
+        ?: page.providers.firstOrNull { same(it.host) && it.projectIds.isNotEmpty() }?.projectIds?.first()
+        ?: onHost.firstOrNull()?.key?.projectId
+        ?: page.errors.firstOrNull()?.projectId?.takeIf { hostOnly }
+        ?: throw PullRequestBrowseException(PrBrowseFailure.NoProject, "No project on this server uses ${link.host}", page)
     return PullRequestKey(projectId, link.host, link.repository, link.number)
 }
 
 /** A typed server `Fail` as a [PullRequestBrowseException]; the server's own text (it names repositories) is dropped. */
-internal fun prBrowseRejection(failure: PrRpcFailure): PullRequestBrowseException = when {
-    failure.errorTag == PullRequestReads.UNAVAILABLE_TAG ->
-        PullRequestBrowseException(PrBrowseFailure.Unavailable, PullRequestReads.unavailableMessage(PrUnavailableReason.fromWire(failure.body.str("reason"))))
-    failure.errorTag == "EnvironmentAuthorizationError" ->
-        PullRequestBrowseException(PrBrowseFailure.Rejected, "This machine does not allow reading pull requests")
-    failure.errorTag == PullRequestReads.OPERATION_TAG && failure.body.str("reason") == "not-found" ->
-        PullRequestBrowseException(PrBrowseFailure.NotFound, "Pull request not found")
-    failure.errorTag == PullRequestReads.OPERATION_TAG ->
-        PullRequestBrowseException(PrBrowseFailure.Rejected, "The code host refused this request")
-    else -> PullRequestBrowseException(PrBrowseFailure.Rejected, "The server refused this request")
+internal fun prBrowseRejection(failure: PrRpcFailure): PullRequestBrowseException {
+    // A list that no host could answer still says why, per host and project (`PullRequestUnavailableError.listResult`).
+    val listResult = (failure.body["listResult"] as? JsonObject)?.let(::decodePrListPage)
+    fun failed(kind: PrBrowseFailure, message: String) = PullRequestBrowseException(kind, message, listResult)
+    return when {
+        failure.errorTag == PullRequestReads.UNAVAILABLE_TAG ->
+            failed(PrBrowseFailure.Unavailable, PullRequestReads.unavailableMessage(PrUnavailableReason.fromWire(failure.body.str("reason"))))
+        failure.errorTag == "EnvironmentAuthorizationError" -> failed(PrBrowseFailure.Rejected, "This machine does not allow reading pull requests")
+        failure.errorTag == PullRequestReads.OPERATION_TAG && failure.body.str("reason") == "not-found" ->
+            failed(PrBrowseFailure.NotFound, "Pull request not found")
+        failure.errorTag == PullRequestReads.OPERATION_TAG -> failed(PrBrowseFailure.Rejected, "The code host refused this request")
+        else -> failed(PrBrowseFailure.Rejected, "The server refused this request")
+    }
 }
 
 /** Runs one read through [transport]; every failure becomes a [PullRequestBrowseException] and nothing is retried. */
@@ -193,6 +210,9 @@ internal suspend fun prBrowseRead(transport: PullRequestTransport, tag: String, 
         throw PullRequestBrowseException(PrBrowseFailure.Unanswered, "The server did not answer; try again")
     }
 }
+
+/** At most [limit] characters. */
+private fun String.clip(limit: Int): String = if (length <= limit) this else take(limit)
 
 private fun JsonObject.prFlag(key: String): Boolean? = (get(key) as? JsonPrimitive)?.takeUnless { it is kotlinx.serialization.json.JsonNull }?.booleanOrNull
 private fun JsonObject.prCount(key: String): Int? = (get(key) as? JsonPrimitive)?.takeUnless { it is kotlinx.serialization.json.JsonNull || it.isString }?.intOrNull

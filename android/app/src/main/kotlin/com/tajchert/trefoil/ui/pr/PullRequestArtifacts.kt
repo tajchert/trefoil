@@ -31,6 +31,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.tajchert.trefoil.core.model.PR_ARTIFACT_MARKDOWN_LIMIT
+import com.tajchert.trefoil.core.model.PR_ARTIFACT_SOURCE_LIMIT
 import com.tajchert.trefoil.core.model.PrArtifact
 import com.tajchert.trefoil.core.model.PrArtifactsPage
 import com.tajchert.trefoil.core.model.PullRequestBrowseException
@@ -49,8 +51,6 @@ import kotlinx.coroutines.launch
  */
 
 internal const val PR_ARTIFACTS_FALLBACK_ERROR = "Could not load the artifacts."
-/** HTML source past this many characters is cut for display. */
-internal const val PR_ARTIFACT_SOURCE_LIMIT = 20_000
 
 internal sealed interface PrHtmlSource {
     data object Loading : PrHtmlSource
@@ -58,7 +58,7 @@ internal sealed interface PrHtmlSource {
     data class Failed(val message: String) : PrHtmlSource
 }
 
-/** One page of artifacts of one pull request, the expanded rows and the HTML sources read so far. */
+/** One page of artifacts of one pull request, the expanded rows and the HTML sources read so far. [page] is the one shown. */
 internal data class PrArtifactsState(
     val supported: Boolean = false,
     val page: Int = 1,
@@ -83,11 +83,13 @@ internal class PrArtifactsLoader(
     private val scope: CoroutineScope,
     supported: Boolean,
     private val load: suspend (page: Int) -> PrArtifactsPage,
-    private val loadHtml: suspend (number: Int, updatedAt: String) -> String,
+    private val loadHtml: suspend (number: Int, updatedAt: String, page: Int) -> String,
 ) {
     var state by mutableStateOf(PrArtifactsState(supported = supported))
         private set
     private var job: Job? = null
+    /** The page last asked for: what [retry] reads again. */
+    private var requested = 1
     private val htmlJobs = HashMap<Int, Job>()
 
     /** Loads the first page once; later calls are no-ops while a page is loaded or loading. */
@@ -96,16 +98,18 @@ internal class PrArtifactsLoader(
         goTo(1)
     }
 
+    /** Reads [page]; the shown page, its rows and its page number stay as they are until the read succeeds. */
     fun goTo(page: Int) {
         if (!state.supported || page < 1) return
         job?.cancel()
-        htmlJobs.values.forEach { it.cancel() }
-        htmlJobs.clear()
-        state = state.copy(loading = true, error = null, page = page, expanded = emptySet(), html = emptyMap())
+        requested = page
+        state = state.copy(loading = true, error = null)
         job = scope.launch {
             try {
                 val result = load(page)
-                state = state.copy(items = result.items, hasNextPage = result.hasNextPage, loaded = true, loading = false)
+                htmlJobs.values.forEach { it.cancel() }
+                htmlJobs.clear()
+                state = state.copy(page = page, items = result.items, hasNextPage = result.hasNextPage, loaded = true, loading = false, expanded = emptySet(), html = emptyMap())
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -114,7 +118,7 @@ internal class PrArtifactsLoader(
         }
     }
 
-    fun retry() = goTo(state.page)
+    fun retry() = goTo(requested)
 
     /** Opens or closes an expandable row; an HTML row reads its source on first open. */
     fun toggle(item: PrArtifact) {
@@ -124,9 +128,10 @@ internal class PrArtifactsLoader(
         val updatedAt = item.htmlUpdatedAt ?: return
         if (opening && state.html[item.number] !is PrHtmlSource.Loaded && htmlJobs[item.number]?.isActive != true) {
             state = state.copy(html = state.html + (item.number to PrHtmlSource.Loading))
+            val page = state.page
             htmlJobs[item.number] = scope.launch {
                 val result = try {
-                    PrHtmlSource.Loaded(loadHtml(item.number, updatedAt))
+                    PrHtmlSource.Loaded(loadHtml(item.number, updatedAt, page))
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
@@ -171,7 +176,10 @@ internal fun PullRequestArtifacts(
             Text("Page ${state.page}", Modifier.weight(1f), style = TrefoilType.meta, color = c.muted, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             TextButton(onClick = { onPage(state.page + 1) }, enabled = live && state.hasNextPage && !state.loading) { Text("Next", color = if (live && state.hasNextPage) c.accent else c.muted) }
         }
-        if (state.loaded && state.error != null) Text(state.error, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = TrefoilType.meta, color = c.red)
+        if (state.loaded && state.error != null) Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(state.error, Modifier.weight(1f), style = TrefoilType.meta, color = c.red)
+            if (live) TextButton(onClick = onRetry) { Text("Retry", color = c.accent) }
+        }
     }
 }
 
@@ -201,7 +209,10 @@ private fun ArtifactRow(item: PrArtifact, expanded: Boolean, source: PrHtmlSourc
     }
     if (expanded) Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
         when {
-            item.markdown != null -> MarkdownContent(item.markdown!!)
+            item.markdown != null -> {
+                MarkdownContent(item.markdown!!)
+                if (item.markdownTruncated) Text("Showing the first ${PR_ARTIFACT_MARKDOWN_LIMIT / 1000}k characters.", style = TrefoilType.meta, color = c.muted)
+            }
             source == null || source is PrHtmlSource.Loading -> Text("Loading…", style = TrefoilType.meta, color = c.muted)
             source is PrHtmlSource.Failed -> Text(source.message, style = TrefoilType.meta, color = c.red)
             source is PrHtmlSource.Loaded -> {

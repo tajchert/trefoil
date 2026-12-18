@@ -28,4 +28,13 @@ class PullRequestLinkTest {
             "https://github.com/o/r/pull/1 extra", "javascript:alert(1)", "https://",
         )) assertNull(text, parsePullRequestUrl(text))
     }
+
+    @Test fun lookAlikeAuthoritiesOddDigitsAndDotSegmentsAreRejected() {
+        for (text in listOf(
+            "https://github.com@evil.example/o/r/pull/1", "https://user:pw@github.com/o/r/pull/1",
+            "https://github.com/o/r/pull/+5", "https://github.com/o/r/pull/-5", "https://github.com/o/r/pull/\u0665",
+            "https://github.com/o/../pull/1", "https://github.com/o/r/pull/1/..", "https://github.com/o/%2e%2e/pull/1",
+            "https://gitlab.com/g/./r/-/merge_requests/1",
+        )) assertNull(text, parsePullRequestUrl(text))
+    }
 }
