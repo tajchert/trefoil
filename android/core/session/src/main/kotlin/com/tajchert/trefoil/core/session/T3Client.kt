@@ -19,6 +19,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -28,6 +29,8 @@ internal const val ROUTE_HEAD_START_MS = 500L
 private const val LINK_STATE_TIMEOUT_MS = 5_000L
 /** Shortest gap between two bounded-window refetches of the selected thread while its events stream in. */
 internal const val THREAD_REFRESH_INTERVAL_MS = 400L
+/** Two display frames at 60 Hz: a streamed burst repaints at most this often (T3 d090ef318ba coalesces per frame). */
+internal const val PRESENTATION_FRAME_MS = 32L
 /** T3 `UNANSWERED_REQUEST_CHECK_EVERY`: a request no frame has followed for this long checks the socket ([probeStalledSocket]). */
 internal const val UNANSWERED_REQUEST_MS = 1_000L
 /** T3 `SILENT_SOCKET_CHECK_AFTER`: a socket probe still unanswered this long asks the host over HTTP. */
@@ -133,6 +136,10 @@ class T3Client(
     private val providerCatalogTimeoutMillis: Long = COMMAND_CATALOG_TIMEOUT_MS,
     /** Shortest gap between the starts of two refetches of the selected thread's window during an event burst. */
     private val threadRefreshIntervalMillis: Long = THREAD_REFRESH_INTERVAL_MS,
+    /** One frame of a live burst: applied stream items show together at most this often (see [presenter]). */
+    presentationFrameMillis: Long = PRESENTATION_FRAME_MS,
+    /** Where a live burst's presentation is derived, off [lifecycleLock]. */
+    presentationContext: CoroutineContext = Dispatchers.Default,
 ) : TrefoilClient {
     private val clientActivityId = clientActivityId?.takeIf(::clientActivityIdValid)
     private val authorizer = tokens.authorizer
@@ -368,6 +375,19 @@ class T3Client(
     private val turnDiffs = TurnDiffCache()
     /** Whether [projection] came from the selected thread's own stream since it was selected, not from [threadProjections]. */
     private var projectionLive = false
+    /** The projection the shown rows were derived from, with them; base of the text-only patch. Guarded by [lifecycleLock]. */
+    private var presented: CachedThread? = null
+    /** Rows streamed text grew since [presented]; see [TextDeltaTargets]. Guarded by [lifecycleLock]. */
+    private val textTargets = TextDeltaTargets()
+    /**
+     * Shows stream items the selected thread's subscription applied to [projection], one frame at a time: a burst of deltas
+     * is derived once, off [lifecycleLock], and a text-only burst re-derives just its rows ([patchTextPresentation]). Every
+     * publish re-checks the connection, the selection and the thread, so a stale frame is dropped; a direct [showProjection]
+     * cancels the frame under way. Paused while the app is in the background ([setAppForeground]): [projection] keeps
+     * following the stream, notifications read only the shell, and the newest state is derived once on return.
+     */
+    private val presenter = FramePresenter(scope, lifecycleLock, presentationFrameMillis, presentationContext,
+        capture = ::captureFrame, derive = ::deriveFrame, publish = ::publishFrame)
     /** The shell rows plus the slim shell's on-demand rows ([shellExtras]), as [visibleShellThreads] shows them. */
     private fun shownShellThreads(threads: List<ThreadSummary>, groupsEnabled: Boolean = threadGroupsEnabled): List<ThreadSummary> =
         visibleShellThreads(shellExtras.merge(threads), groupsEnabled)
@@ -752,7 +772,7 @@ class T3Client(
             if (shellExtrasEnvironment != environment.id) { shellExtras.clear(); familiesRead.clear(); shellExtrasEnvironment = environment.id }
             slimShell = false
             threadGroupsEnabled = false
-            projection = JsonObject(emptyMap())
+            clearProjection()
             // The inspector's stream ended with the old connection; a reconnect to the same environment keeps its stale rows.
             val staleInspector = state.value.inspector?.takeIf { state.value.environment?.id == environment.id }?.copy(ready = false)
             update { retained.copy(inspector = staleInspector, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, canManageProviders = false, usageAccessAnswers = null, environment = environment, connection = ConnectionStatus.Connecting, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = null, settlementUndo = null, threadActionsConfigured = false, activeRoute = null,
@@ -1817,7 +1837,7 @@ class T3Client(
             if (cached != null) { applyCachedThread(cached, threadId); return@synchronized }
             // While the connection comes up, the connect subscribes the selection (see above); offline, there is nothing to show.
             check(state.value.connection == ConnectionStatus.Connecting || state.value.connection == ConnectionStatus.Reconnecting) { "Connect to load this thread" }
-            if (state.value.selectedThreadId != threadId) { projection = JsonObject(emptyMap()); showEmptySelection(threadId) }
+            if (state.value.selectedThreadId != threadId) { clearProjection(); showEmptySelection(threadId) }
             return@synchronized
         }
         if (state.value.selectedThreadId == threadId && (threadSubscription != null || deferredThread == threadId)) return@synchronized
@@ -1831,7 +1851,7 @@ class T3Client(
         visits.reset(threadId); visitTimer?.cancel()
         // A new subscription (switch or reconnect) starts again from its snapshot, without older rows.
         resetHistory()
-        projection = JsonObject(emptyMap())
+        clearProjection()
         val cached = state.value.environment?.id?.let { threadProjections[it to threadId] }
         if (cached != null) applyCachedThread(cached, threadId)
         else if (state.value.selectedThreadId == threadId) update { it.copy(canWrite = false, canRead = false) }
@@ -1891,7 +1911,7 @@ class T3Client(
                         ThreadLiveApply.Outcome.Skip -> Unit
                         is ThreadLiveApply.Outcome.Applied -> {
                             if (heldHistory.expanded) historyWindow = outcome.window
-                            applyProjection(outcome.projection)
+                            applyStreamed(outcome.projection, item)
                             if (!heldHistory.expanded) historyWindow = projection
                             writable()
                         }
@@ -1931,7 +1951,7 @@ class T3Client(
         stopHtmlPreviewTheme()
         inspector.close()
         refreshSignals?.close(); refreshJob?.cancel(); visits.reset(null); visitTimer?.cancel(); visitTimer = null
-        projection = JsonObject(emptyMap())
+        clearProjection()
         resetScreens(interrupt = true)
         resetHistory()
         showEmptySelection(null)
@@ -2142,6 +2162,8 @@ class T3Client(
     override fun setAppForeground(foreground: Boolean) = synchronized(lifecycleLock) {
         if (appForeground == foreground) return@synchronized
         appForeground = foreground
+        // In the background the open thread keeps applying its stream but derives no rows; the newest are derived on return.
+        presenter.pause(!foreground)
         scheduleActivityReports()
     }
 
@@ -2480,50 +2502,62 @@ class T3Client(
         if (deltas.isEmpty()) return true
         val envId = state.value.environment?.id
         var sequence: Long? = envId?.let(shellResume::sequence)
-        var projects = state.value.projects
-        var threads = rawShellThreads
+        // Rows change in place (one copy and one id index per batch), not by a filter-and-append per delta; the UI orders them.
+        val projectEdits = ShellRowEdits(state.value.projects) { it.id }
+        val threadEdits = ShellRowEdits(rawShellThreads) { it.id }
         val applied = mutableListOf<JsonObject>()
         var olderCountsStale = false
+        // A held row that unsettles, settles below the cut or changes project moves the counts too (T3 `olderSettledCountKey`).
+        val olderCut = state.value.olderSettled?.beforeMillis
+        fun countsMoved(old: ThreadSummary, new: ThreadSummary) {
+            if (olderCut != null && !olderCountsStale && olderSettledCountEntry(old, olderCut) != olderSettledCountEntry(new, olderCut)) olderCountsStale = true
+        }
         for (delta in deltas) {
             val deltaSeq = (delta["sequence"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull?.takeIf { it >= 0 }
             if (deltaSeq != null && sequence != null && deltaSeq <= sequence) continue
             when (delta.string("kind")) {
                 "cursor" -> Unit
-                "project.updated" -> { val value = project(delta.obj("project")); projects = projects.filterNot { it.id == value.id } + value }
-                "project.removed" -> projects = projects.filterNot { it.id == delta.string("projectId") }
+                "project.updated" -> projectEdits.upsert(project(delta.obj("project")))
+                "project.removed" -> { val projectId = delta.string("projectId"); projectEdits.removeIf { it.id == projectId } }
                 "thread.updated" -> {
                     val value = threadSummary(delta.obj("thread"), archived = delta.string("location") == "archive")
-                    if (threads.none { it.id == value.id }) olderCountsStale = true
-                    threads = threads.filterNot { it.id == value.id } + value
+                    val replaced = threadEdits.upsert(value)
+                    if (replaced == null) olderCountsStale = true else countsMoved(replaced, value)
                 }
                 "thread.patched" -> {
                     val threadId = delta.string("threadId")
                     if (delta.string("location") == "active") {
-                        val index = threads.indexOfFirst { it.id == threadId && !it.archived }
-                        if (index < 0) return false
-                        val existing = threads[index]
-                        val patched = applyThreadSummaryPatch(existing, delta.obj("patch"))
-                        if (patched !== existing) threads = threads.toMutableList().apply { set(index, patched) }
+                        val existing = threadEdits.single(threadId)?.takeIf { !it.archived }
+                        if (existing != null) {
+                            val patched = applyThreadSummaryPatch(existing, delta.obj("patch"))
+                            if (patched !== existing) { threadEdits.replace(threadId, patched); countsMoved(existing, patched) }
+                        } else {
+                            // Absent, or listed beside its archived row: the active row is patched where it is.
+                            val rows = threadEdits.result
+                            val index = rows.indexOfFirst { it.id == threadId && !it.archived }
+                            if (index < 0) return false
+                            val patched = applyThreadSummaryPatch(rows[index], delta.obj("patch"))
+                            if (patched !== rows[index]) { threadEdits.setAt(index, patched); countsMoved(rows[index], patched) }
+                        }
                     } else {
-                        threads = threads.filterNot { it.id == threadId }
+                        threadEdits.removeIf { it.id == threadId }
                         shellExtras.removed(threadId, deltaSeq); olderCountsStale = true
                     }
                 }
                 // Archive moves send `thread.removed` for the old location; it must not drop the row now in the other one.
                 "thread.removed" -> {
                     val archived = when (delta.string("location")) { "archive" -> true; "active" -> false; else -> null }
-                    threads = threads.filterNot { it.id == delta.string("threadId") && (archived == null || (it.archived || it.archivedAt != null) == archived) }
-                    if (archived != true) shellExtras.removed(delta.string("threadId"), deltaSeq)
+                    val threadId = delta.string("threadId")
+                    threadEdits.removeIf { it.id == threadId && (archived == null || (it.archived || it.archivedAt != null) == archived) }
+                    if (archived != true) shellExtras.removed(threadId, deltaSeq)
                     olderCountsStale = true
                 }
             }
             sequence = if (deltaSeq != null && sequence != null) maxOf(deltaSeq, sequence) else if (deltaSeq == null) null else sequence
             applied += delta
         }
-        // A held row that unsettles, settles below the cut or changes project moves the counts too (T3 `olderSettledCountKey`).
-        state.value.olderSettled?.takeIf { !olderCountsStale && threads !== rawShellThreads }?.let { older ->
-            if (olderSettledCountKey(threads, older.beforeMillis) != olderSettledCountKey(rawShellThreads, older.beforeMillis)) olderCountsStale = true
-        }
+        val projects = projectEdits.result
+        val threads = threadEdits.result
         if (projects !== state.value.projects || threads !== rawShellThreads || olderCountsStale) {
             rawShellThreads = threads
             update { it.copy(projects = projects, threads = shownShellThreads(threads)) }
@@ -2551,6 +2585,54 @@ class T3Client(
         showProjection(value, threadPresentation(value), threadId)
     }
     /**
+     * Takes [incoming] (one stream [item] applied to [projection]) as the selected thread's projection at once, so the next
+     * item applies to it, and leaves its rows to the next frame of [presenter]. Caller holds [lifecycleLock].
+     */
+    private fun applyStreamed(incoming: JsonObject, item: JsonObject) {
+        projectionRevision++; projectionLive = true
+        // A text delta only grows text, so it cannot drop fetched bodies; events may replace an item and are checked.
+        projection = if (item.string("kind") == "text-delta") incoming else retainHydratedActivities(incoming, projection)
+        textTargets.note(item)
+        presenter.request()
+    }
+    /** Clears the selected thread's projection and drops the frame under way. Caller holds [lifecycleLock]. */
+    private fun clearProjection() {
+        projection = JsonObject(emptyMap())
+        resetPresented(null)
+    }
+    /** [entry] is what the timeline shows now; any frame under way is stale. Caller holds [lifecycleLock]. */
+    private fun resetPresented(entry: CachedThread?) {
+        presented = entry; frameOpen = false; textTargets.take(); presenter.cancel()
+    }
+    /** A frame was captured and has not been published: its text targets are gone, so the next frame derives in full. */
+    private var frameOpen = false
+    /** What one frame derives: the selected thread's projection with the tokens its publish re-checks. */
+    private class Frame(val epoch: Long, val selection: Long, val threadId: String, val projectId: String, val projection: JsonObject,
+        val base: CachedThread?, val targets: TextDeltaTargets.Targets?)
+    /** A frame's rows; [lists] is null when only streamed text changed, which leaves the checkpoints and PR links as shown. */
+    private class FrameRows(val presentation: ThreadPresentation, val lists: ThreadLists?)
+    private class ThreadLists(val checkpoints: List<ThreadCheckpoint>, val pullRequests: List<ThreadPullRequest>)
+    private fun captureFrame(): Frame? {
+        val threadId = state.value.selectedThreadId ?: return null
+        if (frameOpen) textTargets.invalidate()
+        frameOpen = true
+        val projectId = projection.obj("thread").string("projectId").ifBlank { state.value.threads.firstOrNull { it.id == threadId }?.projectId.orEmpty() }
+        return Frame(generation, threadGeneration, threadId, projectId, projection, presented, textTargets.take())
+    }
+    private fun deriveFrame(frame: Frame): FrameRows {
+        val base = frame.base
+        // A burst of streaming text re-derives only the rows it grew; anything else derives the whole presentation.
+        val patched = if (base != null && frame.targets != null) patchTextPresentation(base.presentation, frame.projection, frame.targets) else null
+        if (patched != null) return FrameRows(patched, null)
+        return FrameRows(threadPresentation(frame.projection),
+            ThreadLists(threadCheckpoints(frame.projection), threadPullRequestLinks(frame.projection.obj("thread"), frame.projectId)))
+    }
+    private fun publishFrame(frame: Frame, rows: FrameRows) {
+        frameOpen = false
+        if (frame.epoch != generation || frame.selection != threadGeneration || state.value.selectedThreadId != frame.threadId) { presented = null; return }
+        showProjection(frame.projection, rows.presentation, frame.threadId, framed = true, lists = rows.lists)
+    }
+    /**
      * Repaints a recently viewed thread from memory: no JSON is parsed, so selecting it on the main thread costs a state
      * copy. Its rows are stale until the thread's own stream answers; the caller has already cleared `threadReady`, so writes
      * stay disabled until then. Caller holds [lifecycleLock].
@@ -2559,9 +2641,13 @@ class T3Client(
         projectionRevision++; projectionLive = false
         showProjection(cached.projection, cached.presentation, threadId)
     }
-    /** Publishes [value] (already derived into [derived]) as the selected thread and remembers both. Caller holds [lifecycleLock]. */
-    private fun showProjection(value: JsonObject, derived: ThreadPresentation, threadId: String?) {
-        projection = value
+    /**
+     * Publishes [value] (already derived into [derived]) as the selected thread and remembers both. A [framed] publish comes
+     * from [presenter]: [projection] may already be newer and stays; [lists] null keeps the shown checkpoints and PR links.
+     * Caller holds [lifecycleLock].
+     */
+    private fun showProjection(value: JsonObject, derived: ThreadPresentation, threadId: String?, framed: Boolean = false, lists: ThreadLists? = null) {
+        if (!framed) projection = value
         val current = state.value
         // Unchanged rows keep their instances, so the timeline skips them; on a switch nothing matches and [derived] is shown as is.
         val shown = if (current.selectedThreadId != threadId) derived else derived.copy(
@@ -2572,13 +2658,20 @@ class T3Client(
             backgroundWork = stableValue(current.backgroundWork, derived.backgroundWork), queuedMessages = stableValue(current.queuedMessages, derived.queuedMessages),
         )
         val environmentId = current.environment?.id
-        if (environmentId != null && threadId != null) threadProjections.put(environmentId to threadId, CachedThread(value, shown))
+        val entry = CachedThread(value, shown)
+        if (environmentId != null && threadId != null) threadProjections.put(environmentId to threadId, entry)
+        if (framed) presented = entry else resetPresented(entry)
         // Small lists read straight from the projection (a cached repaint parses them again); unchanged ones keep their instances.
         val sameThread = current.selectedThreadId == threadId
         val thread = value.obj("thread")
-        val projectId = thread.string("projectId").ifBlank { current.threads.firstOrNull { it.id == threadId }?.projectId.orEmpty() }
-        val checkpoints = threadCheckpoints(value).let { if (sameThread) stableValue(current.checkpoints, it) else it }
-        val pullRequests = threadPullRequestLinks(thread, projectId).let { if (sameThread) stableValue(current.threadPullRequests, it) else it }
+        val checkpoints: List<ThreadCheckpoint>
+        val pullRequests: List<ThreadPullRequest>
+        if (framed && lists == null) { checkpoints = current.checkpoints; pullRequests = current.threadPullRequests }
+        else {
+            val projectId = if (lists != null) "" else thread.string("projectId").ifBlank { current.threads.firstOrNull { it.id == threadId }?.projectId.orEmpty() }
+            checkpoints = (lists?.checkpoints ?: threadCheckpoints(value)).let { if (sameThread) stableValue(current.checkpoints, it) else it }
+            pullRequests = (lists?.pullRequests ?: threadPullRequestLinks(thread, projectId)).let { if (sameThread) stableValue(current.threadPullRequests, it) else it }
+        }
         // Steer and Stop are live facts: a projection repainted from memory offers neither, connected or not, until the
         // thread's own stream has answered (a later event only marks it stale, so a running turn keeps its Stop).
         val live = current.connection == ConnectionStatus.Connected && projectionLive
@@ -3862,7 +3955,7 @@ class T3Client(
         if (environmentId == state.value.environment?.id) {
             disconnectNow()
             rawShellThreads = emptyList()
-            projection = JsonObject(emptyMap())
+            clearProjection()
             mutable.value = ClientState()
         }
         environmentStates.remove(environmentId)
@@ -3883,7 +3976,7 @@ class T3Client(
         if (environmentId != state.value.environment?.id) return@synchronized
         disconnectNow()
         rawShellThreads = emptyList()
-        projection = JsonObject(emptyMap())
+        clearProjection()
         mutable.value = ClientState()
     }
 

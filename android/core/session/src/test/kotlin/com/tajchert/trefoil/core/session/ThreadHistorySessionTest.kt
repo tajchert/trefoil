@@ -169,6 +169,33 @@ class ThreadHistorySessionTest {
         }
     }
 
+    @Test fun backgroundKeepsApplyingTheStreamAndShowsItsRowsOnReturn() = runBlocking<Unit> {
+        Fixture().use { f ->
+            f.open()
+            f.client.setAppForeground(true)
+            val (ws, id) = f.threadSocket!!
+            val before = f.boundedRequests.get()
+            val body = Fixture.bounded("c-1")
+            Fixture.chunk(ws, id, buildJsonObject {
+                put("kind", "snapshot"); put("snapshotSequence", 42); put("latestLocalTurnOrdinal", 5); put("projection", body.obj("projection"))
+                put("historyCursor", "c-1"); put("hasMoreHistory", true)
+            }.toString())
+            val streaming = """{"id":"item-5","type":"assistant_message","threadId":"${Fixture.THREAD}","runId":null,"nodeId":null,"messageId":"message-5","text":"Hel","ordinal":6,"status":"running","streaming":true}"""
+            Fixture.chunk(ws, id, """{"kind":"event","sequence":43,"event":{"type":"turn-item.updated","threadId":"${Fixture.THREAD}","occurredAt":"2026-01-02T00:00:00Z","payload":$streaming}}""")
+            withTimeout(5000) { f.client.state.first { s -> s.messages.any { it.id == "message-5" && it.text == "Hel" } } }
+            f.client.setAppForeground(false)
+            // In the background each delta still applies (the next one's offset depends on it), but no rows are derived.
+            Fixture.chunk(ws, id, """{"kind":"text-delta","sequence":44,"target":"turn-item","id":"item-5","offset":3,"chunk":"lo","occurredAt":"2026-01-02T00:00:01Z"}""")
+            Fixture.chunk(ws, id, """{"kind":"text-delta","sequence":45,"target":"turn-item","id":"item-5","offset":5,"chunk":"!","occurredAt":"2026-01-02T00:00:02Z"}""")
+            delay(300)
+            assertEquals("Hel", f.client.state.value.messages.single { it.id == "message-5" }.text)
+            assertEquals("Applied locally, no refetch", before, f.boundedRequests.get())
+            f.client.setAppForeground(true)
+            withTimeout(5000) { f.client.state.first { s -> s.messages.any { it.id == "message-5" && it.text == "Hello!" } } }
+            assertEquals(before, f.boundedRequests.get())
+        }
+    }
+
     @Test fun secondFailedTextDeltaResubscribesWithoutTextDeltas() = runBlocking<Unit> {
         Fixture().use { f ->
             f.open()

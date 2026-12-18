@@ -34,6 +34,31 @@ Reading them: a streaming reply costs about 28 µs of parsing per delta here, bu
 a phone CPU several times slower (and on Main). `threadShelves` over a large shell is the one big derivation (the audit's
 thread list O(N) rebuild).
 
+### Live stream coalescing (`StreamingTimingTest`, `:core:session`)
+
+The selected thread's stream items now apply to the projection at once, but its rows are derived per frame (32 ms,
+`PRESENTATION_FRAME_MS`) off the client lock on `Dispatchers.Default`. A frame whose items were only streaming text deltas
+re-derives just the grown rows (`patchTextPresentation`; other rows keep their instances); anything else derives in full.
+While the app is in the background no frame runs; the newest one is derived on return. Shell deltas replace thread and
+project rows in place (`ShellRowEdits`) and compare only the changed rows' older-settled count entries.
+
+```sh
+./gradlew :core:session:test --tests '*StreamingTimingTest' -Ptrefoil.perf=true
+```
+
+Before/after on the same run (Mac, JDK 21; each "before" row is the old code path, timed in the same test):
+
+| Case | Before | After |
+| --- | --- | --- |
+| 50 message deltas on a 400-turn thread (apply + show) | 82 ms (full derive per delta, under the lock) | 2.4 ms (one patched frame, off the lock) |
+| One delta on a 400-turn thread (derive only) | 1.69 ms full | 0.42 ms patch |
+| One `thread.updated` on a 2000-thread shell | 1.0 ms (filter + append + two count-key sets) | 0.026 ms (in place) |
+
+A real burst spans several frames, so the after cost is one patch per 32 ms instead of one full derive per delta (often
+20+ per frame during fast streaming). The shell numbers cover the flush only; the UI still re-sorts the list it receives.
+`aCoalescedBurstEqualsApplyingItsItemsOneByOne` (`PresentationCoalescingTest`) checks that the patched frames equal a full
+derive over 40 random bursts.
+
 ## 2. Fixture activity (visual and manual)
 
 `trefoil-preview://bench` opens `PresentationPreviewActivity` on a thread list. Tapping the first row opens a long

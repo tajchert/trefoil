@@ -115,12 +115,15 @@ internal fun OlderSettledThreads.idle(): OlderSettledThreads =
  * the cut, with its project and whether it counts as older). A change re-reads the counts.
  */
 internal fun olderSettledCountKey(threads: List<ThreadSummary>, beforeMillis: Long): Set<Triple<String, String, Boolean>> =
-    threads.mapNotNullTo(HashSet()) { thread ->
-        if (thread.relationshipToParent == "subagent" || thread.sideChat || thread.workflowStep) return@mapNotNullTo null
-        val older = isOlderSettledThread(thread, beforeMillis)
-        val created = olderSettledMillis(thread.createdAt)
-        if (older || (created != null && created < beforeMillis)) Triple(thread.id, thread.projectId, older) else null
-    }
+    threads.mapNotNullTo(HashSet()) { olderSettledCountEntry(it, beforeMillis) }
+
+/** One row's part of [olderSettledCountKey]: a changed row moves the counts exactly when its entry changes. */
+internal fun olderSettledCountEntry(thread: ThreadSummary, beforeMillis: Long): Triple<String, String, Boolean>? {
+    if (thread.relationshipToParent == "subagent" || thread.sideChat || thread.workflowStep) return null
+    val older = isOlderSettledThread(thread, beforeMillis)
+    val created = olderSettledMillis(thread.createdAt)
+    return if (older || (created != null && created < beforeMillis)) Triple(thread.id, thread.projectId, older) else null
+}
 
 internal fun OlderSettledThreads.withStatus(projectId: String?, status: OlderSettledStatus): OlderSettledThreads {
     val current = pages[projectId] ?: OlderSettledPages(frontier(projectId))

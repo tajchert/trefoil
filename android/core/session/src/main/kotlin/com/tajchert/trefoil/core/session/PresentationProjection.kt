@@ -309,17 +309,22 @@ private fun pendingBackgroundWorkHoldsCompletion(tasks: List<JsonObject>): Boole
 internal fun presentationItems(projection: JsonObject): List<JsonObject> {
     if (projection["visibleTurnItems"] !is JsonArray) return projection.objects("turnItems")
     return projection.objects("visibleTurnItems")
-        .sortedBy { (it["position"] as? JsonPrimitive)?.intOrNull ?: Int.MAX_VALUE }
-        .mapNotNull { row ->
-            val item = row["item"] as? JsonObject ?: return@mapNotNull null
-            JsonObject(item + listOfNotNull(
-                row["position"]?.let { "ordinal" to it },
-                row["sourceThreadId"]?.let { "sourceThreadId" to it },
-                row["sourceItemId"]?.let { "sourceItemId" to it },
-                row["visibility"]?.let { "_trefoilVisibility" to it },
-                item["id"]?.let { "id" to it } ?: row["sourceItemId"]?.let { "id" to it },
-            ).toMap())
-        }
+        .sortedBy(::rowPosition)
+        .mapNotNull(::presentationItem)
+}
+
+internal fun rowPosition(row: JsonObject): Int = (row["position"] as? JsonPrimitive)?.intOrNull ?: Int.MAX_VALUE
+
+/** One `visibleTurnItems` row as [presentationItems] shows it; null for a row without an item. */
+internal fun presentationItem(row: JsonObject): JsonObject? {
+    val item = row["item"] as? JsonObject ?: return null
+    return JsonObject(item + listOfNotNull(
+        row["position"]?.let { "ordinal" to it },
+        row["sourceThreadId"]?.let { "sourceThreadId" to it },
+        row["sourceItemId"]?.let { "sourceItemId" to it },
+        row["visibility"]?.let { "_trefoilVisibility" to it },
+        item["id"]?.let { "id" to it } ?: row["sourceItemId"]?.let { "id" to it },
+    ).toMap())
 }
 
 private fun JsonObject.detailsLoaded() = (this["_trefoilDetailsLoaded"] as? JsonPrimitive)?.booleanOrNull == true
