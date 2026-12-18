@@ -189,6 +189,10 @@ data class ProviderInstance(
     val displayName: String? = null, val accentColor: String? = null, val enabled: Boolean = true,
     /** Server `ServerProvider.usageLimits`; null when the provider reports none. Last good value is kept by the server. */
     val usageLimits: ProviderUsageLimits? = null,
+    /** Server `ServerProvider.versionAdvisory`; null when absent. */
+    val versionAdvisory: ProviderVersionAdvisory? = null,
+    /** Server `ServerProvider.updateState`; null when absent. */
+    val updateState: ProviderUpdateState? = null,
 )
 /** [allowCustom] is T3 `allowCustomAnswer != false` (a typed answer is accepted); [minSelections] the fewest options a required multi-select needs. */
 data class Question(val id: String, val title: String, val options: List<String> = emptyList(), val multiple: Boolean = false, val required: Boolean = true, val allowCustom: Boolean = true, val minSelections: Int? = null)
@@ -496,6 +500,14 @@ interface TrefoilClient {
         targetDatabaseMigration: Int? = null,
         onStage: (ServerUpdateStage) -> Unit = {},
     ): ServerUpdateAccepted = throw ServerUpdateException("Server updates are unavailable")
+    /**
+     * Sends server.updateProvider {provider: driver, instanceId, targetVersion?} ONCE (agent CLI update, e.g. Codex, Claude).
+     * Requires the same maintain permission as a server update, a current Connected machine and a live shell. Returns when the
+     * server replied; the refreshed providers arrive through the normal provider catalog. Throws ServerUpdateException (refused,
+     * with the server's reason) or UncertainOutcomeException. Never replayed.
+     */
+    suspend fun updateProvider(environmentId: String, driver: String, instanceId: String, targetVersion: String? = null): Unit =
+        throw ServerUpdateException("Agent updates are unavailable")
     suspend fun pair(pairingUrl: String, name: String, allowInsecureHttp: Boolean = false): SavedEnvironment
     /** Connects to `environment.baseUrl` as a single route; sets [ClientState.activeRoute] to the classified paired route. */
     suspend fun connect(environment: SavedEnvironment)
