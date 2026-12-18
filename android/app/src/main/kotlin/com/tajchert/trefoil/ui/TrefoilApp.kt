@@ -25,6 +25,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.tajchert.trefoil.core.model.*
+import com.tajchert.trefoil.ui.addproject.AddProjectSheet
+import com.tajchert.trefoil.ui.addproject.ProjectAddUi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -234,6 +236,8 @@ fun TrefoilApp(
     sideChat: SideChatUi = SideChatUi(),
     handoff: HandoffUi = HandoffUi(),
     workspace: ThreadWorkspaceUi = ThreadWorkspaceUi(),
+    /** "Add project" from the new-thread sheet and clone progress; without actions both stay hidden (previews, tests). */
+    projectAdd: ProjectAddUi = ProjectAddUi(),
     portBrowser: PortBrowserState? = null,
     onOpenPortInApp: (Int) -> Unit = {},
     onOpenPortExternal: (Int) -> Unit = {},
@@ -781,7 +785,7 @@ fun TrefoilApp(
                     shortcutHost.bindings = bindings
                     shortcutHost.visible = { id -> registeredShortcutVisible(id, listHidden, transient) }
                     shortcutHost.modalOpen = {
-                        creating || adding || sshConnecting || sshLogin != null || sshHostKey != null || pairing || shortcutsOpen || swipeSettings || threadWriteReport != null || showAgents || showFiles || showPullRequestList || (showIssueLinks && issueLinks.isNotEmpty()) ||
+                        creating || projectAdd.state.flow != null || adding || sshConnecting || sshLogin != null || sshHostKey != null || pairing || shortcutsOpen || swipeSettings || threadWriteReport != null || showAgents || showFiles || showPullRequestList || (showIssueLinks && issueLinks.isNotEmpty()) ||
                             (presentation.agentsSheet && roster != null) || (presentation.prSheet && hasPullRequests) || !drawerState.isClosed
                     }
                 }
@@ -1072,12 +1076,21 @@ fun TrefoilApp(
         }
         // A share from another app: the sheet picks machine and project, fills that project's draft, then the new-thread sheet opens on it.
         IncomingShareHost(incomingShare, state, savedEnvironments, onConnect, composerDrafts) { projectId -> creatingProject = projectId; creating = true }
+        // A project added from the sheet is selected there (the sheet consumes it); with the sheet closed it opens on the project.
+        val addedProject = projectAdd.state.added
+        LaunchedEffect(addedProject) {
+            if (addedProject == null) return@LaunchedEffect
+            if (addedProject.environmentId != state.environment?.id) projectAdd.actions?.consumeAdded()
+            else if (!creating) { creatingProject = addedProject.projectId; creating = true }
+        }
         if (creating) NewThreadSheet(state, { creating = false; issues.onCancelStart() }, { newDraft, prompt ->
             seedPrompt = prompt.trim().takeIf { it.isNotEmpty() }
             onStartDraft(newDraft); creating = false; showThread = true
             // Started from an issue: leave the Issues destination for the new conversation.
             if (issueStart != null) navigate(ShellDestination.Threads)
-        }, composerDrafts, creatingProject, onSetModelFavorite, composerCommands)
+        }, composerDrafts, creatingProject, onSetModelFavorite, composerCommands, projectAdd)
+        // Composed after the new-thread sheet, so it sits on top of it.
+        AddProjectSheet(state, projectAdd)
     }
 }
 

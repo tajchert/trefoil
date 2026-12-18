@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.tajchert.trefoil.core.model.*
+import com.tajchert.trefoil.ui.addproject.AddProjectController
 import com.tajchert.trefoil.ui.ComposerSubmission
 import com.tajchert.trefoil.ui.SendOutcome
 import com.tajchert.trefoil.ui.SideChatResult
@@ -1035,6 +1036,7 @@ class TrefoilViewModel internal constructor(
     /** "Change project" (`threads.moveWorkspace`, project and scratch targets); each move is a counted mutation, sent once. */
     val workspaceMoves = WorkspaceMoveController(viewModelScope, client, track = { block -> mutationsInFlight.tracked { block() } }, notify = { _notice.value = it })
     /** Agent MCP server sign-in (`provider.mcpSignIn.*`) from `system_notice` rows; each step is a counted mutation, sent once. */
+    val addProject = AddProjectController(viewModelScope, client, track = { block -> mutationsInFlight.tracked { block() } }, notify = { _notice.value = it })
     val mcpSignIn = McpSignInController(viewModelScope, client, track = { block -> mutationsInFlight.tracked { block() } })
     /** The MCP servers screen; each switch is a counted mutation, sent once. */
     val mcpSettings = McpSettingsController(viewModelScope, client, track = { block -> mutationsInFlight.tracked { block() } })

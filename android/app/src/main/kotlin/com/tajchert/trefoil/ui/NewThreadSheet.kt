@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tajchert.trefoil.core.model.*
+import com.tajchert.trefoil.ui.addproject.*
 import com.tajchert.trefoil.core.session.ComposerDraft
 import com.tajchert.trefoil.core.session.ComposerDraftDiscard
 import com.tajchert.trefoil.core.session.ComposerDraftKey
@@ -149,13 +150,13 @@ internal const val RECENT_PROJECT_LIMIT = 5
  * hands the prompt to the conversation, which sends it through its normal composer path.
  */
 @Composable
-internal fun NewThreadSheet(state: ClientState, dismiss: () -> Unit, start: (ThreadDraft, String) -> Unit, composerDrafts: ComposerDraftUi = ComposerDraftUi(), openProjectId: String? = null, onSetModelFavorite: (ModelKey, Boolean) -> Unit = { _, _ -> }, commands: ComposerCommandsUi = ComposerCommandsUi()) {
+internal fun NewThreadSheet(state: ClientState, dismiss: () -> Unit, start: (ThreadDraft, String) -> Unit, composerDrafts: ComposerDraftUi = ComposerDraftUi(), openProjectId: String? = null, onSetModelFavorite: (ModelKey, Boolean) -> Unit = { _, _ -> }, commands: ComposerCommandsUi = ComposerCommandsUi(), projectAdd: ProjectAddUi = ProjectAddUi()) {
     // Today's bottom sheet below 600dp; a centred dialog above: 520dp in one column up to 839dp, 640x468dp in two panes from 840dp.
     val twoPane = windowSizeDp().width >= AdaptiveSpec.ExpandedMinWidth.dp
     TfAdaptiveSheet(
         onDismiss = dismiss, dialogMaxWidth = if (twoPane) AdaptiveSpec.DialogNewThreadWidth.dp else NEW_THREAD_MEDIUM_DIALOG_WIDTH,
         dialogMaxHeight = if (twoPane) NEW_THREAD_TWO_PANE_HEIGHT else Dp.Unspecified,
-    ) { NewThreadSheetContent(state, dismiss, start, composerDrafts = composerDrafts, openProjectId = openProjectId, onSetModelFavorite = onSetModelFavorite, commands = commands) }
+    ) { NewThreadSheetContent(state, dismiss, start, composerDrafts = composerDrafts, openProjectId = openProjectId, onSetModelFavorite = onSetModelFavorite, commands = commands, projectAdd = projectAdd) }
 }
 
 /** Dialog width from 600dp to 839dp windows (one column). From 840dp it is [AdaptiveSpec.DialogNewThreadWidth] in two panes. */
@@ -171,6 +172,8 @@ internal fun NewThreadSheetContent(
     composerDrafts: ComposerDraftUi = ComposerDraftUi(), openProjectId: String? = null, onSetModelFavorite: (ModelKey, Boolean) -> Unit = { _, _ -> },
     /** The provider commands and skills offered by `/` and `$` completion in the prompt; see [ComposerCommandMenu]. */
     commands: ComposerCommandsUi = ComposerCommandsUi(),
+    /** The "Add project" entry, its result and the clone banner; hidden without actions. */
+    projectAdd: ProjectAddUi = ProjectAddUi(),
 ) {
     val c = Tf.colors
     val environmentId = state.environment?.id
@@ -288,11 +291,20 @@ internal fun NewThreadSheetContent(
             projectId = id
         }
     }
+    // A project just added: select it, carrying the typed prompt over like any other pick.
+    val added = projectAdd.state.added?.takeIf { it.environmentId == environmentId }
+    LaunchedEffect(added, loaded, state.projects) {
+        if (added == null || !loaded || state.projects.none { it.id == added.projectId }) return@LaunchedEffect
+        pickProject(added.projectId)
+        collapsePicker()
+        projectAdd.actions?.consumeAdded()
+    }
     // Attachments live on the project's NewThread draft, like the prompt; uploads still running (or failed) hold Start.
     val attachments = LocalComposerAttachments.current
     val attachmentKey = environmentId?.let { env -> projectId.takeIf { it.isNotEmpty() }?.let { ComposerDraftKey.NewThread(env, it) } }
     val attachmentHold = attachments.sendHold(attachmentKey)
-    val canStart = state.canLaunchThreads && !state.busy && selectedProject != null && model != null && attachmentHold == null
+    val clone = selectedProject?.let { state.unfinishedClone(it.id) }
+    val canStart = state.canLaunchThreads && !state.busy && selectedProject != null && model != null && attachmentHold == null && clone == null
     // Ctrl/Meta+Enter starts the thread exactly as the Start button does, under the same rule, once: a held key or a second press does nothing.
     var startedByKey by remember { mutableStateOf(false) }
     // The field edits a TextFieldValue that follows the prompt (as the message box does), so the key handler can see an IME composition.
@@ -355,6 +367,9 @@ internal fun NewThreadSheetContent(
             TfIconButton(TfIcons.Close, "Close", dismiss, Modifier.size(48.dp), tint = c.text)
         }
     }
+    val addProjectEntry: @Composable () -> Unit = {
+        projectAdd.actions?.let { actions -> AddProjectEntry(state, actions::open) }
+    }
     val projectPicker: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().padding(start = 4.dp).heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("PROJECT", style = TrefoilType.section, color = c.muted, modifier = Modifier.weight(1f))
@@ -385,6 +400,7 @@ internal fun NewThreadSheetContent(
                         Text("Show all ${filtered.size} projects", style = TrefoilType.meta.copy(fontSize = 14.sp), color = c.accent, modifier = Modifier.weight(1f))
                         Icon(TfIcons.ChevronDown, null, Modifier.size(16.dp), tint = c.accent)
                     }
+                    addProjectEntry()
                 }
             }
         }
@@ -405,14 +421,17 @@ internal fun NewThreadSheetContent(
                 if (state.projects.isEmpty()) Text("No projects reported by this environment.", style = TrefoilType.preview, color = c.muted, modifier = Modifier.padding(start = 12.dp, top = 6.dp))
                 else if (filtered.isEmpty()) Text("No projects match \"${query.trim()}\".", style = TrefoilType.preview, color = c.muted, modifier = Modifier.padding(start = 12.dp, top = 6.dp))
                 filtered.forEach { project -> ProjectRow(project, project.id == projectId, activity[project.id]?.let { relativeThreadTime(java.time.Instant.ofEpochMilli(it).toString(), now) }) { pickProject(project.id) } }
+                addProjectEntry()
             }
         }
     }
 
     val editor: @Composable (Dp, Boolean) -> Unit = { top, collapsesPicker ->
         // The list sits above the field (inside the scrolling sheet, which already lifts above the keyboard), as in the conversation.
-        ComposerMenuPopover(menu, ::selectMenuItem, Modifier.padding(top = top, bottom = 6.dp))
-        Column(Modifier.padding(top = if (menu.shown) 0.dp else top).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(c.s1).border(1.dp, c.line, RoundedCornerShape(24.dp))) {
+        if (clone != null) ProjectCloneBanner(state, clone, selectedProject?.title.orEmpty(), projectAdd, Modifier.padding(top = top))
+        val gap = if (clone != null) 8.dp else top
+        ComposerMenuPopover(menu, ::selectMenuItem, Modifier.padding(top = gap, bottom = 6.dp))
+        Column(Modifier.padding(top = if (menu.shown) 0.dp else gap).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(c.s1).border(1.dp, c.line, RoundedCornerShape(24.dp))) {
             ComposerAttachmentChips(attachments.of(attachmentKey), { id -> attachmentKey?.let { attachments.onRemove(it, id) } }, { id -> attachmentKey?.let { attachments.onRetry(it, id) } })
             // Material's TextField taken apart (BasicTextField plus its DecorationBox, same look) so the prompt scrolls past 10 lines
             // with a drag and keeps the caret and dragged selection handles in view; see MultilineFieldScroll.
@@ -444,6 +463,7 @@ internal fun NewThreadSheetContent(
             val actionRowPadding = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp, top = 2.dp)
             DictationActionRow(dictationTarget, ::insertDictation, actionRowPadding, editable = promptEditable) { Row(Modifier.fillMaxWidth().then(actionRowPadding), verticalAlignment = Alignment.CenterVertically) {
                 if (attachmentHold != null) Text(attachmentHold, Modifier.weight(1f).padding(start = 8.dp).testTag("attachment-hold-notice"), style = TrefoilType.meta.copy(fontSize = 12.sp), color = c.amber)
+                else if (clone != null) Text(CLONE_HOLD, Modifier.weight(1f).padding(start = 8.dp).testTag("clone-hold-notice"), style = TrefoilType.meta.copy(fontSize = 12.sp), color = c.amber)
                 else Spacer(Modifier.weight(1f))
                 AttachButton(attachmentKey)
                 DictationMicButton(dictationTarget, enabled = promptEditable,
@@ -565,6 +585,30 @@ private fun SelectedProjectPill(project: Project, onClick: () -> Unit) {
         ProjectTile(project.title, size = 24.dp, key = project.id)
         Text(project.title, style = TrefoilType.meta.copy(fontSize = 14.sp), color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         Icon(TfIcons.ChevronDown, null, Modifier.size(14.dp), tint = c.muted)
+    }
+}
+
+/** "Add project" under the project list; says why when the connection cannot add one. */
+@Composable
+private fun AddProjectEntry(state: ClientState, onClick: () -> Unit) {
+    val c = Tf.colors
+    val enabled = state.canCreateProjects
+    val reason = when {
+        enabled -> null
+        !state.addProjectOnline -> "Offline or out of date. Changes wait for a live connection."
+        else -> "This connection cannot add projects."
+    }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp)).focusRing().handPointer(enabled)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick).semantics(mergeDescendants = true) {}.testTag("add-project-entry")
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(TfIcons.Plus, null, Modifier.size(18.dp), tint = if (enabled) c.accent else c.muted)
+        Column(Modifier.weight(1f)) {
+            Text("Add project", style = TrefoilType.meta.copy(fontSize = 14.sp), color = if (enabled) c.accent else c.muted)
+            reason?.let { Text(it, style = TrefoilType.meta, color = c.muted) }
+        }
     }
 }
 

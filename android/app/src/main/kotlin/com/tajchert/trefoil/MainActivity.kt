@@ -41,6 +41,7 @@ import com.tajchert.trefoil.ui.ComposerCommandsUi
 import com.tajchert.trefoil.ui.PromptSuggestionUi
 import com.tajchert.trefoil.ui.SideChatUi
 import com.tajchert.trefoil.ui.ThreadWorkspaceUi
+import com.tajchert.trefoil.ui.addproject.ProjectAddUi
 import com.tajchert.trefoil.ui.TrefoilApp
 import com.tajchert.trefoil.ui.LocalMcpSettings
 import com.tajchert.trefoil.ui.LocalMcpSignIn
@@ -317,6 +318,8 @@ class MainActivity : ComponentActivity() {
             val workspaceMissing by model.workspaceRecovery.state.collectAsStateWithLifecycle()
             val workspaceMoves by model.workspaceMoves.state.collectAsStateWithLifecycle()
             val canMoveWorkspace = workspaceMoves.allows(state)
+            val addProject by model.addProject.state.collectAsStateWithLifecycle()
+            val projectAddUi = remember(addProject) { ProjectAddUi(addProject, model.addProject) }
             val workspaceUi = remember(workspaceMissing, workspaceMoves, canMoveWorkspace) {
                 ThreadWorkspaceUi(workspaceMissing, canMoveWorkspace, workspaceMoves.sheet, workspaceMoves.busy, model.workspaceRecovery::checkAgain,
                     model.workspaceMoves::openSheet, model.workspaceMoves::move, model.workspaceMoves::closeSheet)
@@ -394,6 +397,7 @@ class MainActivity : ComponentActivity() {
                 sideChat = sideChatUi,
                 handoff = handoffUi,
                 workspace = workspaceUi,
+                projectAdd = projectAddUi,
                 onUndoSettlement = model::undoSettlement,
                 onLoadActivity = model::loadActivity,
                 history = state.threadHistory,
