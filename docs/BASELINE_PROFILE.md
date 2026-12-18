@@ -2,8 +2,8 @@
 
 The release APK ships a baseline profile (`android/app/src/release/generated/baselineProfiles/`)
 that ART compiles ahead of time on install through `androidx.profileinstaller`. It covers
-cold start, the machines screen and the pairing dialog on a fresh install, plus (after the next
-regeneration, see below) the thread list, a long transcript, scrolling, and streaming text deltas.
+cold start, the machines screen and the pairing dialog on a fresh install, plus the thread list, a long
+transcript, scrolling, and streaming text deltas.
 
 The `:baselineprofile` module (`com.android.test`, `androidx.baselineprofile` plugin) holds:
 
@@ -33,8 +33,9 @@ cd android
 ```
 
 Commit the updated `baseline-prof.txt` and `startup-prof.txt`. Regenerate after large
-changes to startup, the first screen, the thread list or the conversation UI. The thread journey
-has not been recorded yet: it needs an emulator run (it was only compiled when it was added).
+changes to startup, the first screen, the thread list or the conversation UI. The run takes about
+8 minutes on an emulator, most of it the thread journey. If the device already holds a Trefoil install signed with another
+key, uninstall it first: the install fails and Gradle leaves the generated files deleted (restore them with `git checkout`).
 
 ## Measure
 
@@ -57,4 +58,5 @@ Results land in `baselineprofile/build/outputs/connected_android_test_additional
 Perfetto traces). Compare `frameDurationCpuMs` P50/P90/P99 and `frameOverrunMs` before and after a
 change, on the same device, with the same fixture parameters.
 
-Emulator numbers only show the direction of a change. Use a physical device for absolute timings.
+Emulator numbers only show the direction of a change. Use a physical device for absolute timings. The last emulator
+results are in [reference/perf-measurement.md](reference/perf-measurement.md).

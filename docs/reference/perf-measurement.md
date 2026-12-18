@@ -89,6 +89,41 @@ Compile check without a device: `./gradlew :baselineprofile:assembleBenchmarkRel
 Open the `.perfetto-trace` files for slices (`Recomposer`, `Choreographer#doFrame`). Regenerating the profile is described in
 [../BASELINE_PROFILE.md](../BASELINE_PROFILE.md).
 
+On an emulator, add `-Pandroid.testInstrumentationRunnerArguments.androidx.benchmark.suppressErrors=EMULATOR`, or the
+benchmark library refuses to run. Leaving out the `class` argument runs both benchmark classes (the profile generator is
+skipped in this variant).
+
+### Emulator results, 2026-12-18
+
+**These are emulator numbers, not device numbers.** Use them only to compare runs on the same setup; absolute timings need
+a physical device.
+
+Setup: AVD `pixel`, API 36 (Google APIs arm64 userdebug image, `sdk_gphone64_arm64`), 1080x2400 at 420 dpi, 4 cores,
+2.5 GB RAM, emulator 37.2.12 headless with `-gpu host` on an Apple M6 Mac. Code and baseline profile at `5fc62c29`. One run
+of each case, both benchmark classes in one Gradle invocation (26 min).
+
+Cold start, `timeToInitialDisplayMs`, fresh install to the machines screen, 10 iterations:
+
+| Compilation | Median | Min | Max |
+| --- | --- | --- | --- |
+| None | 126 ms | 116 ms | 134 ms |
+| Baseline profile | 114 ms | 101 ms | 133 ms |
+
+Frame timing on the fixture, 8 iterations, in ms. A positive `frameOverrunMs` means the frame missed its deadline.
+
+| Journey | Compilation | `frameDurationCpuMs` P50 / P90 / P99 | `frameOverrunMs` P50 / P90 / P99 | Frames |
+| --- | --- | --- | --- | --- |
+| Thread list scroll | None | 5.2 / 19.3 / 21.7 | -8.6 / 3.8 / 6.7 | 1616 |
+| Thread list scroll | Baseline profile | 4.3 / 18.5 / 20.6 | -10.0 / 2.9 / 4.9 | 1604 |
+| Transcript scroll while streaming | None | 22.9 / 24.9 / 29.4 | 20.5 / 27.4 / 33.2 | 10922 |
+| Transcript scroll while streaming | Baseline profile | 22.9 / 24.6 / 30.1 | 19.9 / 27.0 / 32.7 | 10923 |
+| Streaming transcript, no touch | None | 23.4 / 25.3 / 28.8 | 21.0 / 28.2 / 33.3 | 1977 |
+| Streaming transcript, no touch | Baseline profile | 22.5 / 24.1 / 28.5 | 20.0 / 27.3 / 34.0 | 2018 |
+
+The profile lowers median cold start by about 12 ms (10%), with overlapping ranges, and thread-list frames by under 1 ms.
+The two transcript cases barely move and miss the deadline on most frames here. Whether that happens on a phone, and how
+much of it is emulator rendering, has not been measured.
+
 Limits: on droidsim these do not run (no instrumentation WebView, `InputManager.getInstance` missing); use an emulator or the
 Pixel 4 (wrap the run in `lockf -t 900 ~/.android/pixel4.lock`).
 
