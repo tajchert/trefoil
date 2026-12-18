@@ -1,0 +1,24 @@
+{
+  "environment": {
+    "environmentId": "env-1",
+    "label": "Build box",
+    "platform": { "os": "linux", "arch": "x64" },
+    "serverVersion": "0.37.0",
+    "databaseMigration": 40,
+    "capabilities": {
+      "repositoryIdentity": true,
+      "serverSelfUpdate": "boot-service",
+      "serverSelfUpdateProgress": true,
+      "npmReleaseLookup": true,
+      "serverInstallation": { "kind": "t3-launcher", "launcher": "/home/dev/.t3/bin/t3", "baseDir": "/home/dev/.t3" },
+      "someFutureCapability": true
+    }
+  },
+  "managedPolicy": {
+    "organization": "Acme",
+    "lockedSettings": [],
+    "limits": { "updates": { "mode": "auto", "allowNightly": false } }
+  },
+  "providers": [],
+  "settings": {}
+}

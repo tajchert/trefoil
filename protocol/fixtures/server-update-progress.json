@@ -1,0 +1,10 @@
+{
+  "request": { "_tag": "Request", "id": "7", "tag": "server.updateServerWithProgress", "payload": { "targetVersion": "0.38.0", "targetDatabaseMigration": 41 } },
+  "chunks": [
+    { "type": "progress", "stage": "downloading" },
+    { "type": "progress", "stage": "installing" },
+    { "type": "complete", "result": { "targetVersion": "0.38.0", "method": "boot-service", "updateId": "upd-1" } }
+  ],
+  "exit": { "_tag": "Success", "value": null },
+  "refusal": { "_tag": "Failure", "cause": [ { "_tag": "Fail", "error": { "_tag": "ServerSelfUpdateError", "reason": "The service launcher is not running." } } ] }
+}

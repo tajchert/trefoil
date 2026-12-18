@@ -142,12 +142,22 @@ class T3Client(
     presentationContext: CoroutineContext = Dispatchers.Default,
     /** Encrypted on-disk copies of opened threads (see [ThreadDiskCache]); null keeps threads in memory only. */
     private val threadDiskCache: ThreadDiskCache? = null,
+    /** Where [checkServerRelease] looks up releases on servers without `npmReleaseLookup`; tests point it at a local server. */
+    private val releaseUrls: ServerReleaseUrls = ServerReleaseUrls(),
+    /** T3 mobile `environmentReleaseCheckAtom`: a release check gives up after 20 s. */
+    private val releaseCheckTimeoutMillis: Long = 20_000,
+    /** How long [updateServer] follows the server's download and install before its outcome counts as unknown. */
+    private val serverUpdateTimeoutMillis: Long = 900_000,
 ) : TrefoilClient {
     private val clientActivityId = clientActivityId?.takeIf(::clientActivityIdValid)
     private val authorizer = tokens.authorizer
     private var renewJob: Job? = null
     private val mutable = MutableStateFlow(ClientState())
     override val state: StateFlow<ClientState> = mutable.asStateFlow()
+    private val maintenance = MutableStateFlow<ServerMaintenance?>(null)
+    override val serverMaintenance: StateFlow<ServerMaintenance?> = maintenance.asStateFlow()
+    /** The live connection's session grants, which [serverMaintenance] reads again with each config snapshot. */
+    private var maintenanceSession: JsonObject? = null
     private val ownsPool = http == null
     private val http = (http ?: OkHttpClient()).newBuilder().followRedirects(false).followSslRedirects(false).build()
     private val fileDownloads = mutableSetOf<Call>()
@@ -250,6 +260,7 @@ class T3Client(
     private var tunnelTickets: Pair<Long, MediaTicketCache>? = null
     /** One admission for every forward, matching [tunnelHttp]'s own dispatcher, so tunnels never queue or starve RPC. */
     private val tunnelAdmission = TunnelAdmission()
+    private val releaseLookup by lazy { ServerReleaseLookup(this.http, releaseUrls) }
     private val tunnelHttp: OkHttpClient by lazy { tunnelClient(this.http, tunnelAdmission) }
     @Volatile private var pongAt = 0L
     /**
@@ -927,12 +938,14 @@ class T3Client(
             val groupsEnabled = threadGroupsSetting(config["settings"] as? JsonObject)
             val uploads = attachmentUploadSupport(config)
             val addProject = addProjectConfig(config)
+            val maintenanceFacts = parseServerMaintenance(environment.id, config, session)
             beforeConnectPublished?.invoke()
             synchronized(lifecycleLock) {
                 check(epoch == generation) { "Connection was cancelled" }
                 promptSuggestionsEnabled = suggestions
                 threadGroupsEnabled = groupsEnabled
                 htmlPreviewThemeSupported = htmlPreviewThemeCapability(config)
+                maintenanceSession = session; maintenance.value = maintenanceFacts
                 authorized = mayOperate; previewAuthorized = mayPreview; settingsAuthorized = mayWriteSettings; serverPreferences = preferences; serverBrowser = browserCapable
                 directEndpoints = endpoints; tunnelConfig = tunnel; liveShellOrigin = origin; shellResume.originKnown(origin)
                 configProviders = config.objects("providers")
@@ -1117,7 +1130,7 @@ class T3Client(
         streamProviders(event, configProviders)?.let(::applyConfigProviders)
         when (event.string("type")) {
             "settingsUpdated" -> ((event["payload"] as? JsonObject)?.get("settings") as? JsonObject)?.let { applyAddProjectSource(addProjectSourceWithSettings(addProjectSource, it)); applyTunnelConfig(tunnelConfig.withSettings(it)); applyModelPreferences(it); applyPromptSuggestionsSetting(promptSuggestionsSetting(it)); applyThreadGroupsSetting(threadGroupsSetting(it)) }
-            "snapshot" -> (event["config"] as? JsonObject)?.let { applyAddProjectSource(it); applyTunnelConfig(tunnelConfig.withConfig(it)); applyModelPreferences(it["settings"] as? JsonObject); applyPromptSuggestionsSetting(promptSuggestionsSetting(it["settings"] as? JsonObject)); applyThreadGroupsConfig(it); parseHostPressure(it["hostPressure"])?.let(::applyHostPressure) }
+            "snapshot" -> (event["config"] as? JsonObject)?.let { applyServerMaintenance(environmentId, it); applyAddProjectSource(it); applyTunnelConfig(tunnelConfig.withConfig(it)); applyModelPreferences(it["settings"] as? JsonObject); applyPromptSuggestionsSetting(promptSuggestionsSetting(it["settings"] as? JsonObject)); applyThreadGroupsConfig(it); parseHostPressure(it["hostPressure"])?.let(::applyHostPressure) }
             "hostPressureUpdated" -> parseHostPressure(event["payload"])?.let(::applyHostPressure)
         }
         if (event.string("type") != "snapshot") return
@@ -1126,6 +1139,12 @@ class T3Client(
         if (endpoints == directEndpoints) return
         directEndpoints = endpoints; endpointsProvisional = false
         if (initialHintSent) hints.tryEmit(RouteHints(environmentId, endpoints, TunnelHint.Unknown))
+    }
+
+    /** A later config snapshot's version, capabilities and managed policy; one without a server version keeps the last. Caller holds [lifecycleLock]. */
+    private fun applyServerMaintenance(environmentId: String, config: JsonObject) {
+        val session = maintenanceSession ?: return
+        parseServerMaintenance(environmentId, config, session)?.let { maintenance.value = it }
     }
 
     /** Publishes the catalog and provider instances of the config stream's [providers]. Caller holds [lifecycleLock]. */
@@ -1498,9 +1517,9 @@ class T3Client(
         when (frame.string("_tag")) {
             "Pong" -> { pongAt = System.currentTimeMillis(); pongs.update { it + 1 } }
             "Chunk" -> {
-                val pullRequestStream = pullRequestStreams[id]
+                val requestStream = requestStreams[id]
                 // PR refresh signals are bare numbers or scoped event objects.
-                if (pullRequestStream != null) (frame["values"] as? JsonArray)?.forEach(pullRequestStream.onValue)
+                if (requestStream != null) (frame["values"] as? JsonArray)?.forEach(requestStream.onValue)
                 // The suggestion stream's items may be `null` (no suggestion); it gets them as an empty object.
                 else if (id == suggestionSubscription) (frame["values"] as? JsonArray)?.forEach { streams[id]?.invoke(it as? JsonObject ?: JsonObject(emptyMap())) }
                 else if (id == shellSubscription) applyShellChunk(id, frame.objects("values"))
@@ -1513,8 +1532,8 @@ class T3Client(
             "Exit" -> {
                 chunkAcks.ended(id)
                 val exit = frame.obj("exit")
-                // An optional PR refresh stream ends on its own; it never fails the session.
-                pullRequestStreams.remove(id)?.onEnd?.invoke(exit)
+                // An optional request stream (PR refreshes, server update progress, lifecycle) ends on its own; it never fails the session.
+                requestStreams.remove(id)?.onEnd?.invoke(exit)
                 val result = pending.remove(id)
                 if (exit.string("_tag") == "Success") result?.complete(exit["value"] ?: JsonNull)
                 else result?.completeExceptionally(if (exitInterruptedOnly(exit)) RequestInterrupted() else ServerRejected(exitFailError(exit), firstFailReason(exit)))
@@ -1586,7 +1605,7 @@ class T3Client(
         pullRequestSessionLost()
     }
     private fun stopReplyWatch() { replyWatch?.cancel(); replyWatch = null; awaitingReply = false }
-    private fun resetRoute() { endDiscovery(); cloneSubscription = null; addProjectSource = null; tunnelConfig = PreviewTunnelConfig(); activeBase = null; liveShellOrigin = null; pendingRouteHints = null; directEndpoints = null; initialHintSent = false; endpointsProvisional = false; configSubscription = null
+    private fun resetRoute() { maintenance.value = null; maintenanceSession = null; endDiscovery(); cloneSubscription = null; addProjectSource = null; tunnelConfig = PreviewTunnelConfig(); activeBase = null; liveShellOrigin = null; pendingRouteHints = null; directEndpoints = null; initialHintSent = false; endpointsProvisional = false; configSubscription = null
         firstConfig?.completeExceptionally(IllegalStateException("Connection was cancelled")); firstConfig = null; configPublished = false; earlyConfigEvents.clear(); configProviders = emptyList(); commandCatalogs.clear(); providerSnapshotsOnDemand = false; scratchRoot = null; settingsProviderInstances = null; linkStateJob?.cancel(); linkStateJob = null; renewJob?.cancel(); renewJob = null
         // The socket is gone with its streams; the next connection reads the setting again.
         promptSuggestionsEnabled = false; stopPromptSuggestion()
@@ -3789,6 +3808,153 @@ class T3Client(
         }
         parse(reply) ?: throw UncertainOutcomeException("The sign-in outcome is uncertain")
     }
+    /* Server self-update (`protocol/SERVER_UPDATE.md`), adapted from T3 Code `runServerUpdate` and mobile
+     * `findEnvironmentUpdate` (MIT). Copyright (c) 2026 T3 Tools Inc. See licenses/T3-Code-MIT.txt.
+     */
+    /** The connected, shell-ready [environmentId] whose maintenance facts are known. Caller holds [lifecycleLock] or only reads. */
+    private fun maintenanceFresh(environmentId: String) = mcpFresh(environmentId) && socket != null && maintenance.value?.environmentId == environmentId
+
+    /**
+     * Read-only. `server.getNpmRelease` on the server's own registry when it advertises `npmReleaseLookup` (Preview builds
+     * have no dist-tag), else GitHub's public releases. A newer release on the same track is offered; nothing is sent
+     * when the organization manages updates.
+     */
+    override suspend fun checkServerRelease(environmentId: String): ServerReleaseCheck {
+        val (epoch, facts) = synchronized(lifecycleLock) {
+            val facts = maintenance.value?.takeIf { maintenanceFresh(environmentId) } ?: throw ServerUpdateException(SERVER_UPDATE_CONNECT)
+            generation to facts
+        }
+        facts.updatesManagedBy?.let { throw ServerUpdateException(managedUpdatesMessage(it)) }
+        val from = facts.serverVersion
+        val spec = npmReleaseSpec(t3ReleaseChannel(from))
+        return try {
+            withTimeout(releaseCheckTimeoutMillis) {
+                if (facts.npmReleaseLookup && spec != null) {
+                    val reply = try { rpc("server.getNpmRelease", npmReleasePayload(spec), epoch, guard = { maintenanceFresh(environmentId) }) }
+                    catch (error: CancellationException) { throw error }
+                    catch (error: ServerRejected) {
+                        throw ServerUpdateException(serverUpdateRefusal(error.error)?.let { "Could not check the configured npm registry: $it" }
+                            ?: "Could not check this machine's npm registry. Try again.")
+                    }
+                    catch (error: Exception) { throw ServerUpdateException(if (error is CommandNotSent) SERVER_UPDATE_CONNECT else "Could not check for updates. Try again.") }
+                    val release = npmRelease(reply)
+                    releaseOffer(from, release?.version, release?.databaseMigration)
+                } else releaseOffer(from, releaseLookup.newerRelease(from))
+            }
+        } catch (_: TimeoutCancellationException) { throw ServerUpdateException("Checking for updates timed out. Try again.") }
+    }
+
+    /**
+     * Subscribes to `subscribeServerLifecycle {}` on the live connection to [environmentId] and returns its first `ready`
+     * (the server replays it on subscribe), then unsubscribes. Read-only; the stream's end never fails the session.
+     */
+    override suspend fun serverLifecycleReady(environmentId: String, timeoutMillis: Long): ServerLifecycleReady {
+        val ready = CompletableDeferred<ServerLifecycleReady>()
+        val id = synchronized(lifecycleLock) {
+            if (socket == null || state.value.connection != ConnectionStatus.Connected || state.value.environment?.id != environmentId) {
+                throw ServerUpdateException(SERVER_UPDATE_CONNECT)
+            }
+            val id = serial.incrementAndGet().toString()
+            requestStreams[id] = RequestStream(
+                onValue = { value -> (value as? JsonObject)?.let(::serverLifecycleReady)?.let(ready::complete) },
+                onEnd = { ready.completeExceptionally(ServerUpdateException("The server's status stream ended. Reconnect and try again.")) },
+            )
+            try { send(EffectRpc.request(id, "subscribeServerLifecycle", JsonObject(emptyMap()))) }
+            catch (error: Exception) { requestStreams.remove(id); throw ServerUpdateException(SERVER_UPDATE_CONNECT, error) }
+            id
+        }
+        try {
+            return withTimeoutOrNull(timeoutMillis) { ready.await() } ?: throw ServerUpdateException("The server did not report that it is ready.")
+        } finally {
+            synchronized(lifecycleLock) { if (requestStreams.remove(id) != null) runCatching { send(EffectRpc.signal("Interrupt", id)) } }
+        }
+    }
+
+    /**
+     * Sends `server.updateServerWithProgress` (or unary `server.updateServer` without `serverSelfUpdateProgress`) once, on
+     * the live, fresh connection to a host that can update itself, with `environment:maintain` and no managed policy in
+     * the way. Never queued or replayed, and its failure never fails the session. Transport loss after the first progress
+     * event, or of a unary request on a `boot-service`/`respawn` host, is the server's restart: the update was accepted,
+     * and only its `ready` on the target version proves it (the caller waits for [serverLifecycleReady]).
+     */
+    override suspend fun updateServer(environmentId: String, targetVersion: String, targetDatabaseMigration: Int?, onStage: (ServerUpdateStage) -> Unit): ServerUpdateAccepted = mutating {
+        val target = targetVersion.trim()
+        val (epoch, facts) = synchronized(lifecycleLock) {
+            val facts = maintenance.value?.takeIf { maintenanceFresh(environmentId) && !linkStale() } ?: throw ServerUpdateException(SERVER_UPDATE_NOT_SENT)
+            facts.updatesManagedBy?.let { throw ServerUpdateException(managedUpdatesMessage(it)) }
+            if (!facts.canMaintain) throw ServerUpdateException("This session may not update T3 Code on this machine.")
+            if (!facts.canSelfUpdate) throw ServerUpdateException("This machine cannot update T3 Code from here.")
+            generation to facts
+        }
+        if (!exactT3Version(target)) throw ServerUpdateException("Choose an exact T3 Code version to install.")
+        if (crossesT3ReleaseTrack(facts.serverVersion, target)) throw ServerUpdateException("Switching between Stable and Nightly is not supported here.")
+        val method = facts.selfUpdate?.wire ?: throw ServerUpdateException("This machine cannot update T3 Code from here.")
+        val payload = serverUpdatePayload(target, targetDatabaseMigration)
+        val guard = { maintenanceFresh(environmentId) }
+        if (facts.progress) updateWithProgress(epoch, target, method, payload, guard, onStage) else updateUnary(epoch, target, method, payload, guard)
+    }
+
+    /** T3 `resolveServerUpdateProgressResult`. */
+    private suspend fun updateWithProgress(epoch: Long, target: String, method: String, payload: JsonObject, guard: () -> Boolean,
+        onStage: (ServerUpdateStage) -> Unit): ServerUpdateAccepted {
+        val values = Channel<JsonObject>(Channel.UNLIMITED)
+        val ended = CompletableDeferred<JsonObject?>()
+        val context = currentCoroutineContext()
+        val id = synchronized(lifecycleLock) {
+            context.ensureActive()
+            if (epoch != generation || !guard()) throw ServerUpdateException(SERVER_UPDATE_NOT_SENT)
+            val id = serial.incrementAndGet().toString()
+            requestStreams[id] = RequestStream(
+                onValue = { value -> (value as? JsonObject)?.let { values.trySend(it) } },
+                onEnd = { exit -> ended.complete(exit); values.close() },
+            )
+            try { send(EffectRpc.request(id, "server.updateServerWithProgress", payload)) }
+            catch (error: Exception) { requestStreams.remove(id); throw ServerUpdateException(SERVER_UPDATE_NOT_SENT, error) }
+            id
+        }
+        var progressed = false
+        var complete: ServerUpdateAccepted? = null
+        try {
+            withTimeoutOrNull(serverUpdateTimeoutMillis) {
+                for (value in values) when (val event = serverUpdateEvent(value)) {
+                    is ServerUpdateEvent.Progress -> { progressed = true; onStage(event.stage) }
+                    is ServerUpdateEvent.Complete -> complete = event.accepted
+                    null -> Unit
+                }
+            }
+        } finally {
+            synchronized(lifecycleLock) { if (requestStreams.remove(id) != null) runCatching { send(EffectRpc.signal("Interrupt", id)) } }
+        }
+        val accepted = complete
+        if (!ended.isCompleted) return accepted ?: throw UncertainOutcomeException(SERVER_UPDATE_UNKNOWN)
+        val exit = ended.getCompleted()
+        // The session ended (the server restarting drops the socket) or the request was interrupted: a handoff loss.
+        val handoff = exit == null || exitInterruptedOnly(exit)
+        val success = exit?.string("_tag") == "Success"
+        if (accepted != null && (success || handoff)) return accepted
+        if (success) throw ServerUpdateException("The t3@$target update ended before the server accepted the restart.")
+        if (handoff) {
+            if (progressed) return ServerUpdateAccepted(target, method, null)
+            throw UncertainOutcomeException(SERVER_UPDATE_UNKNOWN)
+        }
+        throw ServerUpdateException(serverUpdateRefusal(exit?.let(::exitFailError)) ?: SERVER_UPDATE_FAILED)
+    }
+
+    /** Unary `server.updateServer`: older servers can drop the socket before their acknowledgement arrives. */
+    private suspend fun updateUnary(epoch: Long, target: String, method: String, payload: JsonObject, guard: () -> Boolean): ServerUpdateAccepted {
+        var sent = false
+        val reply = try { rpc("server.updateServer", payload, epoch, guard = guard, timeoutMillis = serverUpdateTimeoutMillis, onSent = { sent = true }) }
+        catch (error: CancellationException) { throw error }
+        catch (error: ServerRejected) { throw ServerUpdateException(serverUpdateRefusal(error.error) ?: SERVER_UPDATE_FAILED) }
+        catch (error: Exception) {
+            if (!sent) throw ServerUpdateException(SERVER_UPDATE_NOT_SENT)
+            val lost = error is RequestInterrupted || synchronized(lifecycleLock) { epoch != generation }
+            if (lost) return ServerUpdateAccepted(target, method, null)
+            throw UncertainOutcomeException(SERVER_UPDATE_UNKNOWN)
+        }
+        return serverUpdateResult(reply) ?: throw UncertainOutcomeException(SERVER_UPDATE_UNKNOWN)
+    }
+
     /* MCP server settings (`protocol/MCP_SERVERS.md`). */
     override suspend fun readMcpSettings(environmentId: String): McpSettings {
         val epoch = synchronized(lifecycleLock) {
@@ -4573,10 +4739,14 @@ class T3Client(
 
     /** One environment's PR caches and pending actions; memory only, dropped by [forgetEnvironment] or a switch. */
     private class PullRequestEnvironment(val transport: PullRequestTransport, val reads: PullRequestReads, val actions: PullRequestActions)
-    /** An open `pullRequests.subscribeRefreshes`: [onValue] per tick, [onEnd] with its Exit (null: the session ended). */
-    private class PullRequestStream(val onValue: (JsonElement) -> Unit, val onEnd: (JsonObject?) -> Unit)
+    /**
+     * An open optional request stream (`pullRequests.subscribeRefreshes`, `server.updateServerWithProgress`,
+     * `subscribeServerLifecycle`): [onValue] per value, [onEnd] with its Exit (null: the session ended). Its end never
+     * fails the session.
+     */
+    private class RequestStream(val onValue: (JsonElement) -> Unit, val onEnd: (JsonObject?) -> Unit)
     private val pullRequestEnvironments = ConcurrentHashMap<String, PullRequestEnvironment>()
-    private val pullRequestStreams = ConcurrentHashMap<String, PullRequestStream>()
+    private val requestStreams = ConcurrentHashMap<String, RequestStream>()
     private val emptyPanel: StateFlow<PrPanelState> = MutableStateFlow(PrPanelState()).asStateFlow()
 
     /**
@@ -4611,7 +4781,7 @@ class T3Client(
             val id = synchronized(lifecycleLock) {
                 if (!isLive()) throw PrRequestNotSent()
                 val id = serial.incrementAndGet().toString()
-                pullRequestStreams[id] = PullRequestStream(
+                requestStreams[id] = RequestStream(
                     onValue = { value -> PullRequestRefreshSignal.decode(value)?.let { trySend(it) } },
                     // A Success or Interrupt-only Exit (and the session's end) closes normally; anything else is an error
                     // the reads layer ignores, since the stream is optional.
@@ -4621,11 +4791,11 @@ class T3Client(
                     },
                 )
                 try { this@T3Client.send(EffectRpc.request(id, "pullRequests.subscribeRefreshes", PULL_REQUEST_REFRESHES_INPUT)) }
-                catch (error: Exception) { pullRequestStreams.remove(id); throw error }
+                catch (error: Exception) { requestStreams.remove(id); throw error }
                 id
             }
             awaitClose {
-                synchronized(lifecycleLock) { if (pullRequestStreams.remove(id) != null) runCatching { this@T3Client.send(EffectRpc.signal("Interrupt", id)) } }
+                synchronized(lifecycleLock) { if (requestStreams.remove(id) != null) runCatching { this@T3Client.send(EffectRpc.signal("Interrupt", id)) } }
             }
         }.buffer(Channel.CONFLATED)
 
@@ -4669,7 +4839,7 @@ class T3Client(
 
     /** Caller holds [lifecycleLock]. Ends refresh streams and in-flight reads; cached panels stay for the stale view. */
     private fun pullRequestSessionLost() {
-        pullRequestStreams.values.toList().also { pullRequestStreams.clear() }.forEach { it.onEnd(null) }
+        requestStreams.values.toList().also { requestStreams.clear() }.forEach { it.onEnd(null) }
         pullRequestEnvironments.values.forEach { it.reads.sessionLost() }
     }
 
@@ -4795,6 +4965,12 @@ internal fun exitFailError(exit: JsonObject): JsonObject? {
     }
     return reasons.firstOrNull { it.string("_tag") == "Fail" }?.get("error") as? JsonObject
 }
+internal const val SERVER_UPDATE_CONNECT = "Connect to this machine to check for T3 Code updates."
+internal const val SERVER_UPDATE_NOT_SENT = "Wait for a fresh connection to this machine; the update was not sent."
+internal const val SERVER_UPDATE_UNKNOWN = "The server did not confirm the update; its outcome is unknown. Reconnect to see its version."
+internal const val SERVER_UPDATE_FAILED = "T3 Code could not update on this machine."
+/** T3 `managedUpdatesMessage`. */
+internal fun managedUpdatesMessage(organization: String) = "$organization manages T3 Code updates."
 /** Shown when the selected thread's data is larger than this app loads (no bounded snapshots yet). */
 internal const val THREAD_TOO_LARGE = "This thread is too large to open on mobile yet. Open it in T3 Code on your computer."
 

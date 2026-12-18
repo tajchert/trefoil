@@ -61,13 +61,92 @@ sealed interface ServerUpdateState {
 
 class ServerUpdateException(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
 
+private val RELEASE_CHANNEL = Regex("""^[^-+]+-(nightly|preview)\.\d{8}\.\d+$""")
+
 /** "stable" | "nightly" | "preview", as T3 cliReleaseChannelOf. */
-fun t3ReleaseChannel(version: String): String = TODO("stream A")
+fun t3ReleaseChannel(version: String): String = RELEASE_CHANNEL.find(version)?.groupValues?.get(1) ?: "stable"
 
-/** Semver order including prerelease, as T3 compareSemverVersions. */
-fun compareT3Versions(a: String, b: String): Int = TODO("stream A")
+private class ParsedSemver(val major: Long, val minor: Long, val patch: Long, val prerelease: List<String>)
 
-fun crossesT3ReleaseTrack(from: String, to: String): Boolean = TODO("stream A")
+private val NUMBER_SEGMENT = Regex("""^\d+$""")
+
+/** T3 normalizeSemverVersion: drops build metadata and pads `1.2` to `1.2.0`; "" when a segment is empty. */
+private fun normalizeSemver(version: String): String {
+    val withoutBuild = version.trim().split("+", limit = 2).first()
+    val parts = withoutBuild.split("-")
+    val prerelease = parts.drop(1).joinToString("-")
+    val segments = mutableListOf<String>()
+    for (segment in parts.first().split(".")) {
+        val trimmed = segment.trim()
+        if (trimmed.isEmpty()) return ""
+        segments += trimmed
+    }
+    while (segments.isNotEmpty() && segments.size < 3) segments += "0"
+    return if (prerelease.isNotEmpty()) "${segments.joinToString(".")}-$prerelease" else segments.joinToString(".")
+}
+
+private fun parseSemver(value: String): ParsedSemver? {
+    val normalized = normalizeSemver(value).removePrefix("v")
+    val parts = normalized.split("-")
+    val segments = parts.first().split(".")
+    if (segments.size != 3 || segments.any { !NUMBER_SEGMENT.matches(it) }) return null
+    val (major, minor, patch) = segments.map { it.toLongOrNull() ?: return null }
+    val prerelease = parts.drop(1).joinToString("-")
+    return ParsedSemver(major, minor, patch, if (parts.size < 2) emptyList() else prerelease.split(".").map { it.trim() }.filter { it.isNotEmpty() })
+}
+
+private fun comparePrerelease(left: String, right: String): Int {
+    val leftNumeric = NUMBER_SEGMENT.matches(left)
+    val rightNumeric = NUMBER_SEGMENT.matches(right)
+    return when {
+        leftNumeric && rightNumeric -> left.toBigInteger().compareTo(right.toBigInteger())
+        leftNumeric -> -1
+        rightNumeric -> 1
+        else -> left.compareTo(right).coerceIn(-1, 1)
+    }
+}
+
+/** Semver order including prerelease, as T3 compareSemverVersions; unparsable versions compare as text. -1, 0 or 1. */
+fun compareT3Versions(a: String, b: String): Int {
+    val left = parseSemver(a)
+    val right = parseSemver(b)
+    if (left == null || right == null) return a.compareTo(b).coerceIn(-1, 1)
+    compareValues(left.major, right.major).takeIf { it != 0 }?.let { return it.coerceIn(-1, 1) }
+    compareValues(left.minor, right.minor).takeIf { it != 0 }?.let { return it.coerceIn(-1, 1) }
+    compareValues(left.patch, right.patch).takeIf { it != 0 }?.let { return it.coerceIn(-1, 1) }
+    if (left.prerelease.isEmpty() && right.prerelease.isEmpty()) return 0
+    if (left.prerelease.isEmpty()) return 1
+    if (right.prerelease.isEmpty()) return -1
+    for (index in 0 until maxOf(left.prerelease.size, right.prerelease.size)) {
+        val l = left.prerelease.getOrNull(index) ?: return -1
+        val r = right.prerelease.getOrNull(index) ?: return 1
+        comparePrerelease(l, r).takeIf { it != 0 }?.let { return it }
+    }
+    return 0
+}
+
+/** T3 crossesReleaseTrack: Stable and Nightly differ; Preview builds cross nothing. Hosts refuse a crossing outside a track switch. */
+fun crossesT3ReleaseTrack(from: String, to: String): Boolean {
+    val fromChannel = t3ReleaseChannel(from)
+    val toChannel = t3ReleaseChannel(to)
+    return fromChannel != toChannel && fromChannel != "preview" && toChannel != "preview"
+}
 
 /** T3 versionSkew.ts manualServerUpdateCommand, with single-quote shell escaping. */
-fun manualServerUpdateCommand(targetVersion: String, installation: ServerInstallation?): String = TODO("stream A")
+fun manualServerUpdateCommand(targetVersion: String, installation: ServerInstallation?): String {
+    fun quote(value: String) = "'" + value.replace("'", "'\\''") + "'"
+    val prefix = installation?.prefix
+    if (installation?.kind == "npm-global" && prefix != null) return "npm install --global --prefix ${quote(prefix)} t3@$targetVersion"
+    val launcher = installation?.launcher
+    val baseDir = installation?.baseDir
+    // An inherited T3CODE_HOME would otherwise send the update to a home the launcher is not in.
+    if (installation?.kind == "t3-launcher" && launcher != null && baseDir != null) {
+        return "${quote(launcher)} update --base-dir ${quote(baseDir)} $targetVersion"
+    }
+    val runner = when (installation?.kind) {
+        "pnpm-dlx" -> "pnpm dlx"
+        "bunx" -> "bunx"
+        else -> "npx"
+    }
+    return "$runner t3@$targetVersion"
+}

@@ -1,0 +1,5 @@
+{
+  "request": { "_tag": "Request", "id": "5", "tag": "server.getNpmRelease", "payload": { "spec": "latest" } },
+  "value": { "version": "0.38.0", "databaseMigration": 41 },
+  "notFound": null
+}

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "sequence": 3,
+  "type": "ready",
+  "payload": {
+    "at": "2026-12-18T18:00:00.000Z",
+    "environment": {
+      "environmentId": "env-1",
+      "label": "Build box",
+      "platform": { "os": "linux", "arch": "x64" },
+      "serverVersion": "0.38.0",
+      "capabilities": {}
+    },
+    "updateOutcome": { "id": "upd-1", "fromVersion": "0.37.0", "targetVersion": "0.38.0", "status": "committed" }
+  }
+}

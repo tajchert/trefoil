@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" xml:lang="en-US">
+  <id>tag:github.com,2008:https://github.com/pingdotgg/t3code/releases</id>
+  <link type="text/html" rel="alternate" href="https://github.com/pingdotgg/t3code/releases"/>
+  <link type="application/atom+xml" rel="self" href="https://github.com/pingdotgg/t3code/releases.atom"/>
+  <title>Release notes from t3code</title>
+  <updated>2026-12-18T06:00:00Z</updated>
+  <entry>
+    <id>tag:github.com,2008:Repository/1000000/v0.38.0-nightly.20261218.2</id>
+    <updated>2026-12-18T06:00:00Z</updated>
+    <title>v0.38.0-nightly.20261218.2</title>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1000000/v0.38.0-nightly.20261218.1</id>
+    <updated>2026-12-18T01:00:00Z</updated>
+    <title>v0.38.0-nightly.20261218.1</title>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1000000/v0.37.0</id>
+    <updated>2026-12-17T12:00:00Z</updated>
+    <title>v0.37.0</title>
+  </entry>
+</feed>
