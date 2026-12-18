@@ -59,7 +59,10 @@ internal fun IncomingShareHost(
     val pending = ui.pending ?: return
     androidx.compose.runtime.key(pending.token) {
         val attachments = LocalComposerAttachments.current
-        var environmentId by remember { mutableStateOf(state.environment?.id ?: savedEnvironments.firstOrNull()?.id) }
+        // Only the explicit pick is state: on a cold start the machines load after this sheet opens, so the default must follow them.
+        var pickedEnvironment by remember { mutableStateOf<String?>(null) }
+        val environmentId = pickedEnvironment?.takeIf { id -> savedEnvironments.any { it.id == id } } ?: state.environment?.id ?: savedEnvironments.firstOrNull()?.id
+        var switchTo by remember { mutableStateOf<String?>(null) }
         var picked by remember(environmentId) { mutableStateOf<String?>(null) }
         val connected = state.environment?.id == environmentId && state.connection == ConnectionStatus.Connected
         val connecting = environmentId != null && !connected && savedEnvironments.any { it.id == environmentId } &&
@@ -67,15 +70,27 @@ internal fun IncomingShareHost(
         val projects = if (connected) projectsByRecentActivity(state.projects, projectActivity(state.threads)) else emptyList()
         val projectId = picked?.takeIf { id -> projects.any { it.id == id } } ?: projects.firstOrNull()?.id
         val canAttach = attachments.support != null && attachments.canAttach && connected
+        // Uploads are supported but the session cannot write right now: wait rather than drop the images silently.
+        val imagesBlocked = pending.share.images.isNotEmpty() && connected && attachments.support != null && !attachments.canAttach
+        val current = state.environment
+        fun choose(id: String) {
+            pickedEnvironment = id; switchTo = null
+            if (state.environment?.id != id || state.connection != ConnectionStatus.Connected) savedEnvironments.firstOrNull { it.id == id }?.let(onConnect)
+        }
         TfAdaptiveSheet(onDismiss = { ui.onConsume(pending.token) }, dialogMaxWidth = 480.dp) {
             IncomingShareContent(
                 share = pending.share,
                 machines = savedEnvironments.map { ShareMachine(it.id, it.name) }, machineId = environmentId, connecting = connecting, connected = connected,
                 projects = projects, projectId = projectId, canAttachImages = canAttach, draftsLoaded = composerDrafts.loaded,
+                imagesBlocked = imagesBlocked,
+                switchTo = savedEnvironments.firstOrNull { it.id == switchTo }?.let { ShareMachine(it.id, it.name) }, currentName = current?.name,
                 onMachine = { id ->
-                    environmentId = id
-                    if (state.environment?.id != id || state.connection != ConnectionStatus.Connected) savedEnvironments.firstOrNull { it.id == id }?.let(onConnect)
+                    // Connecting elsewhere drops the live connection (and what is open on it): ask first.
+                    val busy = current != null && current.id != id && state.connection != ConnectionStatus.Disconnected && state.connection != ConnectionStatus.Error
+                    if (busy) switchTo = id else choose(id)
                 },
+                onConfirmSwitch = { switchTo?.let(::choose) },
+                onCancelSwitch = { switchTo = null },
                 onProject = { picked = it },
                 onContinue = {
                     val env = environmentId; val pid = projectId
@@ -85,7 +100,7 @@ internal fun IncomingShareHost(
                             val existing = composerDrafts.get(key)?.text.orEmpty()
                             composerDrafts.updateText(key, if (existing.isBlank()) shared else existing.trimEnd() + "\n\n" + shared)
                         }
-                        if (pending.share.images.isNotEmpty() && canAttach) attachments.onPicked(key, pending.share.images, true)
+                        if (pending.share.images.isNotEmpty() && canAttach) attachments.onShared(key, pending.share.images)
                         onChosen(pid)
                         ui.onConsume(pending.token)
                     }
@@ -102,6 +117,8 @@ internal fun IncomingShareContent(
     share: IncomingShare, machines: List<ShareMachine>, machineId: String?, connecting: Boolean, connected: Boolean,
     projects: List<Project>, projectId: String?, canAttachImages: Boolean, draftsLoaded: Boolean,
     onMachine: (String) -> Unit, onProject: (String) -> Unit, onContinue: () -> Unit, onCancel: () -> Unit,
+    imagesBlocked: Boolean = false, switchTo: ShareMachine? = null, currentName: String? = null,
+    onConfirmSwitch: () -> Unit = {}, onCancelSwitch: () -> Unit = {},
 ) {
     val c = Tf.colors
     Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp).testTag("incoming-share"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -119,6 +136,14 @@ internal fun IncomingShareContent(
                 Text("Machine", style = TrefoilType.meta, color = c.muted)
                 machines.forEach { m -> HandoffChoiceRow(m.name, null, m.id == machineId, enabled = true, tag = "share-machine:${m.id}") { onMachine(m.id) } }
             }
+            if (switchTo != null) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.s2).padding(12.dp).testTag("incoming-share-switch"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Switch to ${switchTo.name}?", style = MaterialTheme.typography.bodyMedium)
+                Text(if (currentName != null) "This disconnects from $currentName." else "This closes the current connection.", style = MaterialTheme.typography.bodySmall, color = c.muted)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HandoffButton("Switch", onConfirmSwitch, enabled = true, primary = true)
+                    HandoffButton("Stay", onCancelSwitch, enabled = true, primary = false)
+                }
+            }
             when {
                 connecting -> Text("Connecting…", style = MaterialTheme.typography.bodySmall, color = c.muted, modifier = Modifier.testTag("incoming-share-connecting"))
                 !connected -> Text("Not connected to this machine. Pick it above or open Machines to reconnect.", style = MaterialTheme.typography.bodySmall, color = c.muted)
@@ -130,11 +155,13 @@ internal fun IncomingShareContent(
                     }
                 }
             }
-            if (share.images.isNotEmpty() && connected && !canAttachImages) Text("This machine does not accept image uploads, so the images will be left out.",
+            if (imagesBlocked) Text("Image uploads are paused while the connection is not writable. Continue unlocks when it is.",
+                style = MaterialTheme.typography.bodySmall, color = c.muted, modifier = Modifier.testTag("incoming-share-images-blocked"))
+            else if (share.images.isNotEmpty() && connected && !canAttachImages) Text("This machine does not accept image uploads, so the images will be left out.",
                 style = MaterialTheme.typography.bodySmall, color = c.red, modifier = Modifier.testTag("incoming-share-no-images"))
         }
         Row(Modifier.padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            HandoffButton("Continue", onContinue, enabled = connected && projectId != null && draftsLoaded, primary = true)
+            HandoffButton("Continue", onContinue, enabled = connected && projectId != null && draftsLoaded && !imagesBlocked && switchTo == null, primary = true)
             HandoffButton("Cancel", onCancel, enabled = true, primary = false)
         }
     }

@@ -1,6 +1,9 @@
 package com.tajchert.trefoil.readaloud
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +51,8 @@ class ReadAloudController(private val engineFactory: () -> SpeechEngine?) {
     private fun finished(mine: Int, ok: Boolean) {
         if (mine != session) return
         flow.value = if (ok) ReadAloudState() else ReadAloudState(unavailable = true)
+        // A failed engine is not kept: the next read starts a fresh one instead of reusing a dead one forever.
+        if (!ok) { engine?.shutdown(); engine = null }
     }
 
     /** Stops any reading now; safe to call at any time (the app going to the background calls it). */
@@ -59,7 +64,7 @@ class ReadAloudController(private val engineFactory: () -> SpeechEngine?) {
         flow.value = ReadAloudState(unavailable = flow.value.unavailable)
     }
 
-    /** Releases the engine; the next [toggle] starts a new one. */
+    /** Releases the engine (the app calls this when it leaves the foreground); the next [toggle] starts a new one. */
     @Synchronized
     fun release() {
         stop()
@@ -78,6 +83,11 @@ class ReadAloudController(private val engineFactory: () -> SpeechEngine?) {
 /** `android.speech.tts.TextToSpeech` as a [SpeechEngine]; initialises asynchronously and speaks what was queued once ready. */
 class AndroidSpeechEngine(context: Context) : SpeechEngine {
     private val lock = Any()
+    private val audio = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val focusRequest: AudioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+        .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+        .setOnAudioFocusChangeListener { change -> if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) focusLost() }
+        .build()
     private var ready = false
     private var failed = false
     private var pending: (() -> Unit)? = null
@@ -111,12 +121,22 @@ class AndroidSpeechEngine(context: Context) : SpeechEngine {
         return (parts[0].toIntOrNull() ?: return null) to (parts[1].toIntOrNull() ?: return null)
     }
 
+    /** Another app took the audio (a call, music): stop reading and end the reading as stopped, not as an error. */
+    private fun focusLost() {
+        val callback = synchronized(lock) { generation++; pending = null; onFinished.also { onFinished = null } }
+        runCatching { tts.stop() }
+        callback?.invoke(true)
+    }
+
+    private fun abandonFocus() { runCatching { audio?.abandonAudioFocusRequest(focusRequest) } }
+
     /** Reports to the speak call of [gen] (null: whatever is current) unless it was stopped or replaced. */
     private fun finish(gen: Int?, ok: Boolean) {
         val callback = synchronized(lock) {
             if (gen != null && gen != generation) return
             onFinished.also { onFinished = null }
         }
+        abandonFocus()
         callback?.invoke(ok)
     }
 
@@ -136,12 +156,17 @@ class AndroidSpeechEngine(context: Context) : SpeechEngine {
             }
             if (!ready && !failed) pending = run
         }
+        // No focus (a call is active, say): do not talk over it; the reading just ends.
+        val manager = audio
+        val granted = manager == null || runCatching { manager.requestAudioFocus(focusRequest) }.getOrNull() == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (!granted) { finish(gen, true); return }
         if (failedNow) finish(gen, false) else if (synchronized(lock) { ready }) run()
     }
 
     override fun stop() {
         synchronized(lock) { generation++; onFinished = null; pending = null }
         runCatching { tts.stop() }
+        abandonFocus()
     }
 
     override fun shutdown() {

@@ -214,11 +214,14 @@ class TrefoilViewModel internal constructor(
     val resizeImages: StateFlow<Boolean> get() = _resizeImages
     fun setResizeImages(on: Boolean) { attachmentReader.resizeImages = on; _resizeImages.value = on }
     /** Picked photos ([photos]) or files for [key]'s draft: described off the main thread, then uploaded by [attachments]. */
-    fun addAttachments(key: ComposerDraftKey, uris: List<android.net.Uri>, photos: Boolean) {
+    fun addAttachments(key: ComposerDraftKey, uris: List<android.net.Uri>, photos: Boolean) = addAttachments(key, uris, photos, imagesOnly = false)
+    /** Images another app shared: like photos, but a URI that no longer reads as an image is dropped, never sent as a file. */
+    fun addSharedImages(key: ComposerDraftKey, uris: List<android.net.Uri>) = addAttachments(key, uris, photos = true, imagesOnly = true)
+    private fun addAttachments(key: ComposerDraftKey, uris: List<android.net.Uri>, photos: Boolean, imagesOnly: Boolean) {
         // Placeholder chips right away, so a send in the gap holds instead of going out without them.
         val reserved = attachments.reserve(key, uris.size)
         viewModelScope.launch {
-            val picks = try { attachmentReader.picks(uris, photos) }
+            val picks = try { attachmentReader.picks(uris, photos, imagesOnly) }
             catch (e: CancellationException) { attachments.drop(key, reserved); throw e }
             catch (_: Exception) { attachments.drop(key, reserved); _notice.value = "Could not read the selected files"; return@launch }
             attachments.fill(key, reserved, picks)

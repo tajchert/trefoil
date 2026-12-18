@@ -14,6 +14,8 @@ object ShareLimits {
     const val MAX_IMAGES = 10
     const val MAX_SOURCE_BYTES = 64L * 1024 * 1024
     const val MAX_URI_CHARS = 2048
+    /** Most URIs looked at (type and size queries) per share; the rest are counted as skipped without any lookup. */
+    const val MAX_CANDIDATES = 50
 }
 
 /**
@@ -31,6 +33,13 @@ private val CONVERTIBLE_IMAGE_MIMES = setOf("image/heic", "image/heif", "image/a
 internal fun isShareableImageMime(mime: String?): Boolean {
     val lower = mime?.lowercase()?.substringBefore(';')?.trim() ?: return false
     return AttachmentLimits.isSupportedImageMime(lower) || lower in CONVERTIBLE_IMAGE_MIMES
+}
+
+/** True for a share action that was not replayed from the recents list; the cheap check before the (slow) provider lookups. */
+fun isShareIntent(intent: Intent?): Boolean {
+    intent ?: return false
+    val action = runCatching { intent.action }.getOrNull()
+    return (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
 }
 
 /**
@@ -76,7 +85,10 @@ fun parseIncomingShare(intent: Intent?, ownPackage: String, typeOf: (Uri) -> Str
     }
 
     val images = ArrayList<Uri>()
-    for (uri in candidates) {
+    // Every lookup below is a provider round trip: bound them before the first one, whatever the sender listed.
+    skipped += (candidates.size - ShareLimits.MAX_CANDIDATES).coerceAtLeast(0)
+    for (uri in candidates.take(ShareLimits.MAX_CANDIDATES)) {
+        if (images.size >= ShareLimits.MAX_IMAGES) { skipped++; continue }
         if (!acceptableShareUri(uri, ownPackage)) { skipped++; continue }
         // A provider that refuses the lookup (no grant, crashed) will refuse the read too: count the item as refused.
         val lookedUp = runCatching { typeOf(uri) }.getOrElse { skipped++; continue }
@@ -84,7 +96,6 @@ fun parseIncomingShare(intent: Intent?, ownPackage: String, typeOf: (Uri) -> Str
         if (!isShareableImageMime(mime)) { skipped++; continue }
         val size = runCatching { sizeOf(uri) }.getOrElse { skipped++; continue }
         if (size != null && size > ShareLimits.MAX_SOURCE_BYTES) { skipped++; continue }
-        if (images.size >= ShareLimits.MAX_IMAGES) { skipped++; continue }
         images += uri
     }
     val finalText = text?.takeIf { it.isNotBlank() }
@@ -97,9 +108,11 @@ internal fun acceptableShareUri(uri: Uri, ownPackage: String): Boolean {
     val text = runCatching { uri.toString() }.getOrNull() ?: return false
     if (text.length > ShareLimits.MAX_URI_CHARS) return false
     if (uri.scheme != "content") return false
-    val authority = uri.authority?.lowercase()?.takeIf { it.isNotBlank() } ?: return false
+    // `content://0@our.authority/..` names our provider as another user; reject any userinfo and compare the bare host.
+    if (uri.userInfo != null) return false
+    val host = uri.host?.lowercase()?.trimEnd('.')?.takeIf { it.isNotBlank() } ?: return false
     val own = ownPackage.lowercase()
-    return authority != own && !authority.startsWith("$own.")
+    return host != own && !host.startsWith("$own.")
 }
 
 /** Drops control characters but keeps newlines and tabs, prepends the subject when the text does not already carry it, and caps the length. */

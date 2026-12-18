@@ -326,7 +326,7 @@ class MainActivity : ComponentActivity() {
             val resizeImages by model.resizeImages.collectAsStateWithLifecycle()
             val attachmentsUi = remember(attachmentItems, resizeImages, state.attachmentUploads, state.canWrite) {
                 ComposerAttachmentsUi(state.attachmentUploads, state.canWrite, attachmentItems, resizeImages, model::addAttachments,
-                    model.attachments::remove, model.attachments::retry, model::newCaptureUri, model::setResizeImages)
+                    model.attachments::remove, model.attachments::retry, model::newCaptureUri, model::setResizeImages, model::addSharedImages)
             }
             ProvideWindowFold { CompositionLocalProvider(LocalMcpSignIn provides mcpSignInUi, LocalVoiceDictation provides voiceUi, LocalComposerAttachments provides attachmentsUi) { TrefoilApp(
                 onThreadShown = model::setThreadShown,

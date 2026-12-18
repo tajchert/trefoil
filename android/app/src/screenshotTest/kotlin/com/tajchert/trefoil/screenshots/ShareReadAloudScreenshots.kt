@@ -29,9 +29,13 @@ private val projects = listOf(Project("p1", "trefoil", "/Users/me/coding/priv/tr
 private val images = listOf(Uri.parse("content://media/1"), Uri.parse("content://media/2"))
 
 @Composable
-private fun Sheet(share: IncomingShare, dark: Boolean, connecting: Boolean = false, connected: Boolean = true, canAttach: Boolean = true) = Frame(dark) {
+private fun Sheet(
+    share: IncomingShare, dark: Boolean, connecting: Boolean = false, connected: Boolean = true, canAttach: Boolean = true,
+    blocked: Boolean = false, switchTo: ShareMachine? = null,
+) = Frame(dark) {
     Column(Modifier.padding(vertical = 8.dp)) {
-        IncomingShareContent(share, machines, "env-1", connecting, connected, if (connected) projects else emptyList(), "p1", canAttach, draftsLoaded = true, {}, {}, {}, {})
+        IncomingShareContent(share, machines, "env-1", connecting, connected, if (connected) projects else emptyList(), "p1", canAttach, draftsLoaded = true, {}, {}, {}, {},
+            imagesBlocked = blocked, switchTo = switchTo, currentName = "Studio Mac")
     }
 }
 
@@ -61,6 +65,14 @@ fun IncomingShare_Connecting_Light() = Sheet(linkShare, false, connecting = true
 @PreviewTest @Preview(showBackground = true, widthDp = 400)
 @Composable
 fun IncomingShare_NotConnected_Dark() = Sheet(IncomingShare(null, images, 0, false), true, connected = false)
+
+@PreviewTest @Preview(showBackground = true, widthDp = 400)
+@Composable
+fun IncomingShare_ConfirmSwitch_Light() = Sheet(linkShare, false, switchTo = machines[1])
+
+@PreviewTest @Preview(showBackground = true, widthDp = 400)
+@Composable
+fun IncomingShare_ImagesBlocked_Dark() = Sheet(mixedShare, true, canAttach = false, blocked = true)
 
 private val answer = ConversationMessage("m1", "assistant", "Here is the plan: first update the manifest, then add the parser.")
 

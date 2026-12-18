@@ -54,12 +54,17 @@ class AndroidAttachmentReader(context: Context) {
         return FileProvider.getUriForFile(app, "${app.packageName}.attachments", file)
     }
 
-    /** [photos]: from the photo picker or camera, so an image of another type is converted rather than sent as a file. */
-    suspend fun picks(uris: List<Uri>, photos: Boolean): List<AttachmentPick> = withContext(Dispatchers.IO) {
-        uris.map { uri ->
+    /**
+     * [photos]: from the photo picker or camera, so an image of another type is converted rather than sent as a file.
+     * [imagesOnly] (shared images): anything that is not a shareable image type now is left out instead of sent as a file.
+     */
+    suspend fun picks(uris: List<Uri>, photos: Boolean, imagesOnly: Boolean = false): List<AttachmentPick> = withContext(Dispatchers.IO) {
+        uris.mapNotNull { uri ->
             val (name, size) = describe(uri)
             val mime = (resolver.getType(uri) ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())) ?: "application/octet-stream"
             val image = mime.startsWith("image/") && (photos || AttachmentLimits.isSupportedImageMime(mime))
+            // A share was checked once when it arrived; a provider that now answers with another type is not sent as a file.
+            if (imagesOnly && (!image || !com.tajchert.trefoil.share.isShareableImageMime(mime))) return@mapNotNull null
             val copies = mutableListOf<File>()
             // Cloud providers can misreport SIZE, which fails the upload on a length mismatch; a retry stages a copy.
             var trustSize = true

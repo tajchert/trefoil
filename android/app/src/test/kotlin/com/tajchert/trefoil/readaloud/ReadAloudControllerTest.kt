@@ -65,6 +65,15 @@ class ReadAloudControllerTest {
         assertNull(controller.state.value.speakingId); assertTrue(controller.state.value.unavailable)
     }
 
+    @Test fun failedEngineIsShutDownAndReplacedOnTheNextRead() {
+        val engines = mutableListOf<FakeEngine>()
+        val controller = ReadAloudController { FakeEngine().also { engines += it } }
+        controller.toggle("m1", "Hello"); engines[0].callback!!(false)
+        assertEquals(1, engines[0].shutdowns)
+        controller.toggle("m2", "Hello")
+        assertEquals(2, engines.size); assertEquals("m2", controller.state.value.speakingId)
+    }
+
     @Test fun stopAndReleaseAreSafeWhenIdle() {
         val engine = FakeEngine(); val controller = ReadAloudController { engine }
         controller.stop(); controller.release()

@@ -76,6 +76,8 @@ data class ComposerAttachmentsUi(
     val onRetry: (ComposerDraftKey, String) -> Unit = { _, _ -> },
     val newCaptureUri: () -> Uri? = { null },
     val onResizeImages: (Boolean) -> Unit = {},
+    /** Images another app shared into [key]'s draft (only the share sheet calls this). */
+    val onShared: (ComposerDraftKey, List<Uri>) -> Unit = { _, _ -> },
 ) {
     fun of(key: ComposerDraftKey?): List<ComposerAttachment> = key?.let { items[it] }.orEmpty()
     /** Why [key]'s composer holds its send (uploads running or failed), or null. */

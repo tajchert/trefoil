@@ -87,6 +87,29 @@ class IncomingShareTest {
         assertEquals(listOf(lookalike), share.images); assertEquals(2, share.skipped)
     }
 
+    @Test fun userInfoAndPortCannotHideOurProvider() {
+        val asOtherUser = Uri.parse("content://0@${pkg}.attachments/x")
+        val withPort = Uri.parse("content://${pkg}.attachments:80/x")
+        val trailingDot = Uri.parse("content://${pkg}.attachments./x")
+        val otherUserOfOthers = Uri.parse("content://0@media.provider/x")
+        val share = parse(multiple(asOtherUser, withPort, trailingDot, otherUserOfOthers))!!
+        assertTrue(share.images.toString(), share.images.isEmpty()); assertEquals(4, share.skipped)
+    }
+
+    @Test fun lookupsAreBoundedWhateverTheSenderListed() {
+        val uris = (1..500).map { content("$it") }
+        var lookups = 0
+        val share = parseIncomingShare(multiple(*uris.toTypedArray()), pkg, { lookups++; "image/png" }, { null })!!
+        assertEquals(ShareLimits.MAX_IMAGES, share.images.size)
+        assertEquals(500 - ShareLimits.MAX_IMAGES, share.skipped)
+        assertEquals(ShareLimits.MAX_IMAGES, lookups)
+    }
+
+    @Test fun shareIntentCheckIsCheapAndStrict() {
+        assertTrue(isShareIntent(text("x"))); assertFalse(isShareIntent(Intent(Intent.ACTION_VIEW))); assertFalse(isShareIntent(null))
+        assertFalse(isShareIntent(text("x").apply { addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) }))
+    }
+
     @Test fun uriWithoutAuthorityOrOverlongIsRefused() {
         assertNull(parse(image(Uri.parse("content:///no-authority")))!!.images.firstOrNull())
         val long = Uri.parse("content://media.provider/" + "a".repeat(ShareLimits.MAX_URI_CHARS))
