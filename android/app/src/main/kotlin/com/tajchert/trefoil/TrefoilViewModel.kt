@@ -421,6 +421,11 @@ class TrefoilViewModel internal constructor(
     private var quietAttemptEpoch: Long? = null
     /** The quiet attempt of this epoch failed as unreachable. */
     private var quietFailedEpoch: Long? = null
+    /**
+     * The [connectionEpoch] of a silent attempt (a server update's resume nudge, see [reconnectForUpdate]): it leaves the
+     * notice, the busy state and [connectionAttempt] alone until it connects, and fails without a notice or a prompt.
+     */
+    private var silentAttemptEpoch: Long? = null
     /** Probes one saved machine; replaced only by tests. */
     internal var machineProbe: suspend (SavedEnvironment, List<SshHostKey>) -> MachineProbe = { environment, keys -> prober.probe(environment, keys) }
     /**
@@ -566,20 +571,29 @@ class TrefoilViewModel internal constructor(
     /** A mutation the user started; counted so a route switch never abandons it. */
     private fun mutation(failure: String, block: suspend () -> Unit) = action(failure) { mutationsInFlight.tracked { block() } }
 
-    private fun connectionAction(failure: String, kind: ConnectionKind = ConnectionKind.Saved, block: suspend () -> Unit): Job {
+    private fun connectionAction(failure: String, kind: ConnectionKind = ConnectionKind.Saved, block: suspend () -> Unit): Job =
+        connectionAction(failure, kind, silent = false, block)
+
+    private fun connectionAction(failure: String, kind: ConnectionKind, silent: Boolean, block: suspend () -> Unit): Job {
         backgroundDisconnectJob?.cancel(); backgroundDisconnectJob = null
         reconnectWhenOnline = null
         keepAliveLatched = false
         val epoch = ++connectionEpoch
+        silentAttemptEpoch = if (silent) epoch else null
         attemptEnvironmentId = null
         autoConnectPending = false
         connectionJob?.cancel()
         _sshHostKey.value = null
         if (kind != ConnectionKind.Ssh) _sshLogin.value = null
         pendingInput = null
-        // A lost-forward banner a failure replaced unseen comes back; one on screen now is consumed by this attempt.
-        _notice.value = connectionNotice(); _working.value = true
-        _connectionAttempt.value = ConnectionAttempt(epoch, kind, ConnectionPhase.Testing, "Testing connection…")
+        if (silent) {
+            // Nothing on screen changes until it connects: the server update card says it is reconnecting.
+            _working.value = false
+        } else {
+            // A lost-forward banner a failure replaced unseen comes back; one on screen now is consumed by this attempt.
+            _notice.value = connectionNotice(); _working.value = true
+            _connectionAttempt.value = ConnectionAttempt(epoch, kind, ConnectionPhase.Testing, "Testing connection…")
+        }
         connectionJob = viewModelScope.launch {
             try {
                 initialized.await()
@@ -588,6 +602,8 @@ class TrefoilViewModel internal constructor(
                     try {
                         block()
                         if (epoch == connectionEpoch) {
+                            // What a normal attempt clears when it starts, a silent one clears once it connects.
+                            if (silent) _notice.value = connectionNotice()
                             _connectionAttempt.value = ConnectionAttempt(epoch, kind, ConnectionPhase.Succeeded, "Connected")
                             _sshLogin.value = null
                             if (state.value.connection == ConnectionStatus.Connected) liveEnvironment = selectedEnvironment ?: state.value.environment?.forStorage()
@@ -604,9 +620,9 @@ class TrefoilViewModel internal constructor(
                         if (epoch == connectionEpoch) {
                             if (e.changed) {
                                 pendingInput = null
-                                connectionFailed(epoch, kind, "SSH host key changed for ${e.presented.host}:${e.presented.port}. Connection blocked. Verify the server key independently before changing your saved trust.")
-                            } else if (!foreground) {
-                                // A background (keep-alive) attempt never raises the trust prompt; it fails like any other attempt.
+                                showAttemptFailure(epoch, kind, "SSH host key changed for ${e.presented.host}:${e.presented.port}. Connection blocked. Verify the server key independently before changing your saved trust.")
+                            } else if (!foreground || silent) {
+                                // A background (keep-alive) or silent attempt never raises the trust prompt; it fails like any other attempt.
                                 pendingInput = null
                                 connectionFailed(epoch, kind, "Confirm the SSH host fingerprint in Trefoil to reconnect.")
                             } else {
@@ -616,9 +632,13 @@ class TrefoilViewModel internal constructor(
                         }
                     } catch (e: SshLoginRequired) {
                         // Every route before it failed and SSH is the last option: ask for the login, like a plain SSH connect.
-                        if (epoch == connectionEpoch) { pendingInput = null; _connectionAttempt.value = ConnectionAttempt(); _sshLogin.value = e.input }
+                        if (epoch == connectionEpoch) {
+                            pendingInput = null
+                            // A silent attempt never prompts (it runs non-interactive); should one get here, it fails quietly.
+                            if (silent) connectionFailed(epoch, kind, failure) else { _connectionAttempt.value = ConnectionAttempt(); _sshLogin.value = e.input }
+                        }
                     } catch (e: QuietStartupFailure) {
-                        if (epoch == connectionEpoch) { pendingInput = null; quietStartupFailed(epoch, e.environmentId) }
+                        if (epoch == connectionEpoch) { pendingInput = null; if (silent) connectionFailed(epoch, kind, failure) else quietStartupFailed(epoch, e.environmentId) }
                     } catch (e: SshConnectionException) {
                         if (epoch == connectionEpoch) { pendingInput = null; connectionFailed(epoch, kind, e.message ?: failure) }
                     } catch (e: PairingException) {
@@ -632,7 +652,12 @@ class TrefoilViewModel internal constructor(
         return connectionJob!!
     }
 
+    /** A silent attempt's failure changes nothing on screen (a changed SSH host key still shows, see [showAttemptFailure]). */
     private fun connectionFailed(epoch: Long, kind: ConnectionKind, message: String) {
+        if (silentAttemptEpoch != epoch) showAttemptFailure(epoch, kind, message)
+    }
+
+    private fun showAttemptFailure(epoch: Long, kind: ConnectionKind, message: String) {
         showConnectionFailure(message)
         _connectionAttempt.value = ConnectionAttempt(epoch, kind, ConnectionPhase.Failed, message)
     }
@@ -652,6 +677,7 @@ class TrefoilViewModel internal constructor(
     }
 
     private fun connectionStage(message: String) {
+        if (silentAttemptEpoch == connectionEpoch) return
         _connectionAttempt.update { it.copy(phase = ConnectionPhase.Testing, message = message) }
     }
 
@@ -1053,9 +1079,23 @@ class TrefoilViewModel internal constructor(
         // Only SSH is left and its login is not saved: connecting would prompt, so the user decides.
         val input = environment.ssh?.let { environment.sshInput() }
         if (input != null && !input.hasSavedLogin() && environment.candidateRoutes().all { it.kind == RouteKind.Ssh }) return ReconnectNudge.NeedsUser
-        if (_working.value || autoReconnectJob?.isActive == true) return ReconnectNudge.InFlight
-        reconnect()
+        if (_working.value || autoReconnectJob?.isActive == true || (silentAttemptEpoch == connectionEpoch && connectionJob?.isActive == true)) return ReconnectNudge.InFlight
+        reconnectForUpdate(environment)
         return ReconnectNudge.Started
+    }
+
+    /**
+     * [reconnect] for a server update's resume nudge, one a second while the server restarts: a silent attempt (no
+     * "Testing connection…", no failure notice, no busy flag) that never prompts (SSH login or host-key trust) and never
+     * deselects the machine. Connected, it ends like any connect. Read-only: no mutation is replayed.
+     */
+    private fun reconnectForUpdate(environment: SavedEnvironment) {
+        val kind = if (environment.ssh != null) ConnectionKind.Ssh else ConnectionKind.Saved
+        connectionAction(if (environment.ssh != null) SSH_FAILURE else "Could not reconnect. Check the server or pair again.", kind, silent = true) {
+            leaveMachine(environment.id)
+            connectThroughPlan(environment, interactive = false)
+        }
+        attemptEnvironmentId = environment.id
     }
     internal fun consumeSideChatResult() = _sideChat.update { it.copy(result = null) }
     /**
