@@ -38,6 +38,25 @@ class ThreadVisitTrackerTest {
     t.reset(null)
     assertEquals(a.None, t.evaluate(null, true, 1, 2))
   }
+  @Test fun markUnreadStaysUntilNewActivityOrAReturn() {
+    val t = ThreadVisitTracker(10_000); t.reset("t1")
+    assertEquals(a.Send(true), t.evaluate("t1", true, 1, 0, "u1"))
+    t.markUnread("t1", "u1")
+    assertEquals("its own update is not a visit", a.None, t.evaluate("t1", true, 2, 60_000, "u1"))
+    assertEquals("new activity is", a.Send(false), t.evaluate("t1", true, 3, 70_000, "u2"))
+    t.markUnread("t1", "u2")
+    t.returned()
+    assertEquals("coming back reads it", a.Send(true), t.evaluate("t1", true, 3, 71_000, "u2"))
+    t.returned()
+    assertEquals("a plain return adds nothing", a.None, t.evaluate("t1", true, 3, 90_000, "u2"))
+    t.markUnread("t2", "u9")
+    assertEquals(a.Send(false), t.evaluate("t1", true, 4, 100_000, "u3"))
+  }
+  @Test fun markUnreadBeforeTheOpenCancelsIt() {
+    val t = ThreadVisitTracker(10_000); t.reset("t1")
+    t.markUnread("t1", "u1")
+    assertEquals(a.None, t.evaluate("t1", true, 1, 0, "u1"))
+  }
   @Test fun commandUsesThreadUpdatedAtAndOmitsOpenedWhenFalse() {
     val projection = Json.parseToJsonElement("""{"thread":{"updatedAt":"2026-11-12T10:00:00.000Z"}}""").jsonObject
     val open = ThreadVisitTracker.command("t1", projection, true)!!

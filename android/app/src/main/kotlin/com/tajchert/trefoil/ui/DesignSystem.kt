@@ -128,6 +128,7 @@ object TfIcons {
     /** File with plus: changes / diff. */
     val Changes by lazy { strokeIcon("changes", "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z", "M14 3v5h5M12 11v6M9 14h6") }
     val Edit by lazy { strokeIcon("edit", "M4 20h4L19 9l-4-4L4 16z") }
+    val Pin by lazy { strokeIcon("pin", "M9 4h6l-1 6 3 3v2H7v-2l3-3z", "M12 15v6") }
     /** Quotation marks: an assistant citation. */
     val Quote by lazy { strokeIcon("quote", "M10 7H6a1 1 0 0 0-1 1v4h5zM10 12c0 2.5-1 4-3.5 4.5", "M19 7h-4a1 1 0 0 0-1 1v4h5zM19 12c0 2.5-1 4-3.5 4.5") }
     /** Stacked lines: settled / archive shelf. */

@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -144,7 +145,7 @@ internal fun MachinePill(state: ClientState, onClick: () -> Unit, showRoute: Boo
 }
 
 @Composable
-internal fun ThreadSearchField(query: String, onQuery: (String) -> Unit, close: () -> Unit) {
+internal fun ThreadSearchField(query: String, onQuery: (String) -> Unit, onSubmit: () -> Unit = {}, close: () -> Unit) {
     val c = Tf.colors
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { if (query.isEmpty()) runCatching { focus.requestFocus() } }
@@ -155,6 +156,7 @@ internal fun ThreadSearchField(query: String, onQuery: (String) -> Unit, close: 
             BasicTextField(query, onQuery, Modifier.fillMaxWidth().focusRequester(focus), singleLine = true,
                 textStyle = TrefoilType.preview.copy(color = c.text, fontSize = 15.sp), cursorBrush = SolidColor(c.accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onSubmit(); defaultKeyboardAction(ImeAction.Search) }),
                 decorationBox = { inner ->
                     if (query.isEmpty()) Text("Search threads", style = TrefoilType.preview.copy(fontSize = 15.sp), color = c.muted)
                     inner()
@@ -279,8 +281,12 @@ internal fun threadRowMark(thread: ThreadSummary, connection: ConnectionStatus =
     "ready" -> doneMark(thread)
     else -> RowMark.None
 }
-private fun doneMark(thread: ThreadSummary) =
-    if (thread.latestRunCompletedAt != null || thread.status.equals("completed", ignoreCase = true)) RowMark.Done else RowMark.None
+/** The done dot means unread (T3 "Completed" pill). Without a recorded visit (older servers) every finished thread keeps it. */
+private fun doneMark(thread: ThreadSummary) = when {
+    thread.lastVisitedAt != null -> if (thread.hasUnseenCompletion()) RowMark.Done else RowMark.None
+    thread.latestRunCompletedAt != null || thread.status.equals("completed", ignoreCase = true) -> RowMark.Done
+    else -> RowMark.None
+}
 
 /** Right-aligned row time: work duration while working, otherwise time since the last update. */
 internal fun threadRowTime(thread: ThreadSummary, now: Long, connection: ConnectionStatus = ConnectionStatus.Connected): String {
@@ -497,7 +503,11 @@ internal fun DraftRow(draft: ComposerDraft, project: Project, now: Long, onOpen:
 private fun RowTime(thread: ThreadSummary, indicator: ThreadIndicator, mark: RowMark, now: Long, connection: ConnectionStatus) {
     val c = Tf.colors
     val time = threadRowTime(thread, now, connection)
-    val status = if (indicator.kind == "ready") "" else threadStatusLabel(thread, now, connection)
+    val status = when {
+        mark == RowMark.Done && thread.hasUnseenCompletion() -> "Unread"
+        indicator.kind == "ready" -> ""
+        else -> threadStatusLabel(thread, now, connection)
+    }
     val description = when { status.isBlank() -> time; time.isBlank() || status.endsWith(time) -> status; else -> "$status, $time" }
     Row(Modifier.semantics(mergeDescendants = true) { contentDescription = description },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

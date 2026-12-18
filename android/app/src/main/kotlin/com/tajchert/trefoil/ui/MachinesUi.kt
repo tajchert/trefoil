@@ -119,8 +119,17 @@ internal fun MachinesScreen(
     onAllowLocalHttp: (SavedEnvironment, Boolean) -> Unit = { _, _ -> },
     expandedRoutes: Set<String> = emptySet(),
     onOpenUsage: (() -> Unit)? = null,
+    machineEdits: MachineEdits? = null,
 ) {
     val c = Tf.colors
+    val ordered = remember(saved) { saved.pinnedFirst() }
+    var renamingId by rememberSaveable { mutableStateOf<String?>(null) }
+    val renaming = saved.firstOrNull { it.id == renamingId }
+    val itemEdits: (SavedEnvironment) -> MachineItemEdits? = { environment ->
+        machineEdits?.let { edits ->
+            MachineItemEdits(environment.pinned, rename = { renamingId = environment.id }, togglePin = { edits.setPinned(environment, !environment.pinned) })
+        }
+    }
     // Saved by id: a restored dialog needs the machine to still exist, else it stays closed.
     var forgettingId by rememberSaveable { mutableStateOf<String?>(null) }
     val forgetting = saved.firstOrNull { it.id == forgettingId }
@@ -132,17 +141,20 @@ internal fun MachinesScreen(
         when (machinesLayout(containerWidth, saved.isNotEmpty())) {
             MachinesLayout.FirstRunCard -> MachinesFirstRun(containerWidth, state, onBack, onPair, onSsh)
             MachinesLayout.ListDetail -> MachinesListDetail(
-                state, saved, probes, chosenId, onChoose = { chosenId = it }, onConnect = onConnect, onForget = { forgettingId = it.id }, onPair = onPair, onSsh = onSsh,
-                onDisconnect = onDisconnect, onBack = onBack, onAllowLocalHttp = onAllowLocalHttp, onOpenUsage = onOpenUsage)
+                state, ordered, probes, chosenId, onChoose = { chosenId = it }, onConnect = onConnect, onForget = { forgettingId = it.id }, onPair = onPair, onSsh = onSsh,
+                onDisconnect = onDisconnect, onBack = onBack, onAllowLocalHttp = onAllowLocalHttp, onOpenUsage = onOpenUsage, itemEdits = itemEdits)
             MachinesLayout.Column -> MachinesWideColumn(
-                state = state, saved = saved, probes = probes, onConnect = onConnect,
+                state = state, saved = ordered, probes = probes, onConnect = onConnect,
                 onForget = { forgettingId = it.id }, onPair = onPair, onSsh = onSsh, onDisconnect = onDisconnect, onBack = onBack,
-                onAllowLocalHttp = onAllowLocalHttp, expandedRoutes = expandedRoutes)
+                onAllowLocalHttp = onAllowLocalHttp, expandedRoutes = expandedRoutes, itemEdits = itemEdits)
             else -> MachinesColumn(
-                state = state, saved = saved, probes = probes, onConnect = onConnect,
+                state = state, saved = ordered, probes = probes, onConnect = onConnect,
                 onForget = { forgettingId = it.id }, onPair = onPair, onSsh = onSsh, onDisconnect = onDisconnect, onBack = onBack,
-                onAllowLocalHttp = onAllowLocalHttp, expandedRoutes = expandedRoutes)
+                onAllowLocalHttp = onAllowLocalHttp, expandedRoutes = expandedRoutes, itemEdits = itemEdits)
         }
+    }
+    if (renaming != null && machineEdits != null) {
+        RenameMachineDialog(renaming, dismiss = { renamingId = null }) { machineEdits.rename(renaming, it) }
     }
     forgetting?.let { environment ->
         AlertDialog(onDismissRequest = { forgettingId = null }, containerColor = c.sheet, shape = RoundedCornerShape(28.dp),
@@ -159,6 +171,7 @@ private fun MachinesColumn(
     state: ClientState, saved: List<SavedEnvironment>, probes: Map<String, MachineProbe>,
     onConnect: (SavedEnvironment) -> Unit, onForget: (SavedEnvironment) -> Unit, onPair: () -> Unit, onSsh: () -> Unit, onDisconnect: () -> Unit,
     onBack: (() -> Unit)?, onAllowLocalHttp: (SavedEnvironment, Boolean) -> Unit, expandedRoutes: Set<String>,
+    itemEdits: (SavedEnvironment) -> MachineItemEdits?,
 ) {
     val c = Tf.colors
     Column(Modifier.fillMaxSize()) {
@@ -180,7 +193,8 @@ private fun MachinesColumn(
                 items(saved, key = { it.id }) { environment ->
                     MachineCard(environment, state.environment?.id == environment.id, state, machineStatus(environment, state, probes), onConnect = { onConnect(environment) },
                         onForget = { onForget(environment) }, onDisconnect = onDisconnect, modifier = Modifier.padding(bottom = 10.dp),
-                        onAllowLocalHttp = { onAllowLocalHttp(environment, it) }, routesExpanded = environment.id in expandedRoutes)
+                        onAllowLocalHttp = { onAllowLocalHttp(environment, it) }, routesExpanded = environment.id in expandedRoutes,
+                        edits = itemEdits(environment))
                 }
             }
             item {
@@ -200,6 +214,7 @@ private fun MachinesWideColumn(
     state: ClientState, saved: List<SavedEnvironment>, probes: Map<String, MachineProbe>,
     onConnect: (SavedEnvironment) -> Unit, onForget: (SavedEnvironment) -> Unit, onPair: () -> Unit, onSsh: () -> Unit, onDisconnect: () -> Unit,
     onBack: (() -> Unit)?, onAllowLocalHttp: (SavedEnvironment, Boolean) -> Unit, expandedRoutes: Set<String>,
+    itemEdits: (SavedEnvironment) -> MachineItemEdits?,
 ) {
     val c = Tf.colors
     val brandTop = if (state.environment == null && onBack == null) 24.dp else 0.dp
@@ -221,6 +236,7 @@ private fun MachinesWideColumn(
                 environment, state.environment?.id == environment.id, state, machineStatus(environment, state, probes), onConnect = { onConnect(environment) },
                 onForget = { onForget(environment) }, onDisconnect = onDisconnect, modifier = modifier.testTag("machine-card-${environment.id}"),
                 onAllowLocalHttp = { onAllowLocalHttp(environment, it) }, routesExpanded = environment.id in expandedRoutes, roomy = true, fillHeight = fillHeight,
+                edits = itemEdits(environment),
             )
             if (saved.size == 1) {
                 items(saved, key = { it.id }) { environment -> Card(environment, Modifier.wrapContentWidth(Alignment.Start).widthIn(max = MachinesLayoutSpec.SingleCardMax.dp), fillHeight = false) }
@@ -315,6 +331,7 @@ private fun MachinesListDetail(
     state: ClientState, saved: List<SavedEnvironment>, probes: Map<String, MachineProbe>, chosenId: String?, onChoose: (String) -> Unit,
     onConnect: (SavedEnvironment) -> Unit, onForget: (SavedEnvironment) -> Unit, onPair: () -> Unit, onSsh: () -> Unit, onDisconnect: () -> Unit,
     onBack: (() -> Unit)?, onAllowLocalHttp: (SavedEnvironment, Boolean) -> Unit, onOpenUsage: (() -> Unit)?,
+    itemEdits: (SavedEnvironment) -> MachineItemEdits?,
 ) {
     val c = Tf.colors
     val selected = selectedMachine(saved, chosenId, state.environment?.id)
@@ -346,7 +363,7 @@ private fun MachinesListDetail(
                 MachineInspector(
                     selected, state, machineStatus(selected, state, probes), onConnect = { onConnect(selected) }, onDisconnect = onDisconnect,
                     onForget = { onForget(selected) }, onAllowLocalHttp = { onAllowLocalHttp(selected, it) }, onOpenUsage = onOpenUsage,
-                    modifier = Modifier.fillMaxSize())
+                    modifier = Modifier.fillMaxSize(), edits = itemEdits(selected))
             }
         },
     )
@@ -373,7 +390,7 @@ private fun MachineListCard(environment: SavedEnvironment, selected: Boolean, st
     ) {
         MachineAvatar(environment, status, size = 48.dp)
         Column(Modifier.weight(1f)) {
-            Text(environment.name, style = TrefoilType.rowTitle, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            MachineName(environment)
             Text(machineSubtitle(environment), style = TrefoilType.mono, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
             if (!live && status != MachineStatus.Unknown && status != MachineStatus.Offline) {
                 Text(if (status.inProgress) "${status.label}…" else status.label, style = TrefoilType.meta,
@@ -426,7 +443,7 @@ private fun MachineAvatar(environment: SavedEnvironment, status: MachineStatus, 
 @Composable
 private fun MachineInspector(
     environment: SavedEnvironment, state: ClientState, status: MachineStatus, onConnect: () -> Unit, onDisconnect: () -> Unit, onForget: () -> Unit,
-    onAllowLocalHttp: (Boolean) -> Unit, onOpenUsage: (() -> Unit)?, modifier: Modifier = Modifier,
+    onAllowLocalHttp: (Boolean) -> Unit, onOpenUsage: (() -> Unit)?, modifier: Modifier = Modifier, edits: MachineItemEdits? = null,
 ) {
     val c = Tf.colors
     val current = state.environment?.id == environment.id
@@ -443,7 +460,10 @@ private fun MachineInspector(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 MachineAvatar(environment, status, size = 56.dp, cutoutColor = c.bg)
                 Column(Modifier.weight(1f)) {
-                    Text(environment.name, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall, color = c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(environment.name, Modifier.weight(1f, fill = false).semantics { heading() }, style = MaterialTheme.typography.headlineSmall, color = c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        PinnedMark(environment)
+                    }
                     Text(machineSubtitle(environment), style = TrefoilType.mono, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                     if (status != MachineStatus.Unknown || activeRoute != null) Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (status != MachineStatus.Unknown) Text(if (status.inProgress) "${status.label}…" else status.label, style = TrefoilType.meta,
@@ -462,6 +482,14 @@ private fun MachineInspector(
                     }
                 } else {
                     Button(onClick = onConnect, enabled = !state.busy, colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent)) { Text("Connect") }
+                }
+                if (edits != null) {
+                    OutlinedButton(onClick = edits.rename, border = BorderStroke(1.dp, c.line), colors = ButtonDefaults.outlinedButtonColors(contentColor = c.text)) {
+                        Icon(TfIcons.Edit, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Rename")
+                    }
+                    OutlinedButton(onClick = edits.togglePin, border = BorderStroke(1.dp, c.line), colors = ButtonDefaults.outlinedButtonColors(contentColor = c.text)) {
+                        Icon(TfIcons.Pin, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(edits.pinLabel)
+                    }
                 }
                 OutlinedButton(onClick = onForget, enabled = !state.busy, border = BorderStroke(1.dp, c.line), colors = ButtonDefaults.outlinedButtonColors(contentColor = c.red)) {
                     Icon(TfIcons.Trash, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Forget")
@@ -503,6 +531,14 @@ private fun SummaryTile(label: String, value: String, valueColor: Color, modifie
     }
 }
 
+@Composable
+private fun MachineName(environment: SavedEnvironment) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(environment.name, Modifier.weight(1f, fill = false), style = TrefoilType.rowTitle, color = Tf.colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        PinnedMark(environment)
+    }
+}
+
 private fun machineSubtitle(environment: SavedEnvironment): String =
     environment.ssh?.let { "${it.username}@${it.host}:${it.port}" }
         ?: runCatching { java.net.URI(environment.baseUrl).let { uri -> uri.host?.let { host -> if (uri.port > 0) "$host:${uri.port}" else host } } }.getOrNull()
@@ -526,6 +562,7 @@ private fun MachineCard(
     roomy: Boolean = false,
     /** The card sits in a row of equal-height cards: free space goes above the footer so the footers line up. */
     fillHeight: Boolean = false,
+    edits: MachineItemEdits? = null,
 ) {
     val c = Tf.colors
     var menu by remember { mutableStateOf(false) }
@@ -556,7 +593,7 @@ private fun MachineCard(
             }
         }
         Column(Modifier.weight(1f)) {
-            Text(environment.name, style = TrefoilType.rowTitle, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            MachineName(environment)
             Text(machineSubtitle(environment), style = TrefoilType.mono, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
             if (activeRoute != null) RouteBadge(activeRoute.kind, Modifier.padding(top = 6.dp))
             if (!live && status != MachineStatus.Unknown && status != MachineStatus.Offline) {
@@ -578,7 +615,7 @@ private fun MachineCard(
         Box {
             TfIconButton(TfIcons.More, "Options for ${environment.name}", { menu = true }, Modifier.size(if (roomy) 48.dp else 40.dp), iconSize = 20.dp, tint = c.muted)
             DropdownMenu(menu, { menu = false }, containerColor = c.sheet, shape = RoundedCornerShape(16.dp)) {
-                MachineMenuItems(current, state, onDisconnect, onForget) { menu = false }
+                MachineMenuItems(current, state, onDisconnect, onForget, edits) { menu = false }
             }
         }
     }
@@ -597,12 +634,20 @@ private fun MachineCard(
 @Composable
 internal fun ColumnScope.MachineMenuItems(
     current: Boolean, state: ClientState,
-    onDisconnect: () -> Unit, onForget: () -> Unit, close: () -> Unit,
+    onDisconnect: () -> Unit, onForget: () -> Unit, edits: MachineItemEdits? = null, close: () -> Unit,
 ) {
     val c = Tf.colors
     if (current) DropdownMenuItem(
         text = { Text("Disconnect") }, leadingIcon = { Icon(TfIcons.Disconnect, null, Modifier.size(20.dp)) },
         onClick = { close(); onDisconnect() })
+    if (edits != null) {
+        DropdownMenuItem(
+            text = { Text("Rename") }, leadingIcon = { Icon(TfIcons.Edit, null, Modifier.size(20.dp)) },
+            onClick = { close(); edits.rename() })
+        DropdownMenuItem(
+            text = { Text(edits.pinLabel) }, leadingIcon = { Icon(TfIcons.Pin, null, Modifier.size(20.dp)) },
+            onClick = { close(); edits.togglePin() })
+    }
     DropdownMenuItem(
         text = { Text("Forget", color = c.red) }, enabled = !state.busy, leadingIcon = { Icon(TfIcons.Trash, null, Modifier.size(20.dp), tint = c.red) },
         onClick = { close(); onForget() })

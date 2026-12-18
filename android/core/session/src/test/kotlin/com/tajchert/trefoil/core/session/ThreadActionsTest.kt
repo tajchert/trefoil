@@ -27,6 +27,19 @@ class ThreadActionsTest {
         assertEquals("a0", threadActionCommand(target, ThreadAction.Pin, "a0", "c").string("orderKey"))
         assertEquals("2099-01-01T00:00:00Z", threadActionCommand(target, ThreadAction.Snooze, "2099-01-01T00:00:00Z", "c").string("snoozedUntil"))
     }
+    @Test fun markUnreadSendsOnlyTheThread() {
+        val command = threadActionCommand(ThreadTarget("env", "row"), ThreadAction.MarkUnread, null, "c")
+        assertEquals("thread.mark-unread", command.string("type"))
+        assertEquals(setOf("commandId", "threadId", "type"), command.keys)
+    }
+    @Test fun visitFieldsParseAndPatch() {
+        val row = threadSummary(Json.parseToJsonElement("""{"id":"row","projectId":"p","title":"T","status":"idle","latestRunCompletedAt":"2026-11-12T10:00:00.000Z","lastVisitedAt":"2026-11-12T09:59:59.999Z"}""").jsonObject)
+        assertTrue(row.hasUnseenCompletion())
+        val visited = applyThreadSummaryPatch(row, Json.parseToJsonElement("""{"lastVisitedAt":"2026-11-12T10:00:00.000Z"}""").jsonObject)
+        assertFalse(visited.hasUnseenCompletion())
+        val quiet = applyThreadSummaryPatch(row, Json.parseToJsonElement("""{"latestRunQuiet":true}""").jsonObject)
+        assertFalse(quiet.hasUnseenCompletion())
+    }
     @Test fun indefiniteSnoozeUsesT3SentinelAndLabelsInfinity() {
         val target = ThreadTarget("env", "row")
         assertEquals("9999-12-31T23:59:59.000Z", INDEFINITE_SNOOZE_UNTIL)

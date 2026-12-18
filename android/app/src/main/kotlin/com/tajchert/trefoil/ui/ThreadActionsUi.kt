@@ -115,6 +115,7 @@ internal fun ThreadActionsDropdown(
             val sleeping = runCatching { Instant.parse(thread.snoozedUntil).isAfter(Instant.now()) }.getOrDefault(false)
             DropdownMenuItem(text = { Text(if (sleeping) "Wake" else "Snooze…") }, enabled = configured && (sleeping || canSnoozeThread(thread)),
                 onClick = { if (sleeping) act(ThreadAction.Wake) else { close(); snooze = true } })
+            if (thread.canMarkUnread()) DropdownMenuItem(text = { Text("Mark unread") }, enabled = writable, onClick = { act(ThreadAction.MarkUnread) })
             HorizontalDivider()
             DropdownMenuItem(text = { Text("Copy thread") }, onClick = { clipboard.setText(AnnotatedString(threadCopyReference(target))); close() })
             DropdownMenuItem(text = { Text("Copy thread ID") }, onClick = { clipboard.setText(AnnotatedString(target.threadId)); close() })

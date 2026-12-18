@@ -183,6 +183,12 @@ class ThreadPresentationTest {
         assertEquals(RowMark.None, threadRowMark(done.copy(status = "idle")))
         assertEquals(RowMark.None, threadRowMark(done.copy(pendingRequestKind = "approval")))
     }
+    @Test fun doneDotMeansUnreadOnceTheServerRecordsVisits() {
+        val seen = ThreadSummary("d", "p", "D", "completed", latestRunCompletedAt = "2026-11-07T11:50:00Z", lastVisitedAt = "2026-11-07T11:50:00Z")
+        assertEquals(RowMark.None, threadRowMark(seen))
+        assertEquals(RowMark.Done, threadRowMark(seen.copy(lastVisitedAt = "2026-11-07T11:49:59.999Z")))
+        assertEquals("older servers record none", RowMark.Done, threadRowMark(seen.copy(lastVisitedAt = null)))
+    }
     @Test fun rowWaitingOnSubagentsNeverShowsDone() {
         // The parent's turn finished but a subagent still runs: T3 parks it at Waiting, never Completed.
         val held = ThreadSummary("h", "p", "H", "completed", latestRunId = "run", latestRunCompletedAt = "2026-11-07T11:50:00Z",

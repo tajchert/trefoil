@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import com.tajchert.trefoil.ui.diff.ChangesUi
 import com.tajchert.trefoil.ui.pr.PullRequestUi
 import com.tajchert.trefoil.ui.ComposerDraftUi
+import com.tajchert.trefoil.ui.MachineEdits
 import com.tajchert.trefoil.ui.ComposerCommandsUi
 import com.tajchert.trefoil.ui.PromptSuggestionUi
 import com.tajchert.trefoil.ui.SideChatUi
@@ -422,6 +423,7 @@ class MainActivity : ComponentActivity() {
                 onReconnect = model::reconnect,
                 onDisconnect = model::disconnect,
                 onForget = model::forget,
+                machineEdits = MachineEdits(model::renameEnvironment, model::setEnvironmentPinned),
                 onSshConnect = model::connectSsh,
                 sshHostKey = sshHostKey,
                 onTrustSsh = model::trustSsh,

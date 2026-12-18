@@ -169,6 +169,8 @@ internal fun threadSummary(value: JsonObject, archived: Boolean = false): Thread
         backgroundWorkUserWaitId = backgroundWorkUserWaitId(userActionTasks),
         hasPendingMonitor = hasPendingMonitor,
         group = threadGroup(value["group"]),
+        lastVisitedAt = value.optionalText("lastVisitedAt"),
+        latestRunQuiet = value.jsonLiteralTrue("latestRunQuiet"),
     )
 }
 
@@ -252,6 +254,8 @@ internal fun applyThreadSummaryPatch(existing: ThreadSummary, patch: JsonObject)
         monitorHoldsWakeCompletion = latestRunBackgroundWake && hasPendingMonitor,
         issues = if ("issues" in patch) threadIssueLinks(patch["issues"]) else existing.issues,
         worktreePath = if ("worktreePath" in patch) patch.optionalText("worktreePath")?.takeIf(String::isNotBlank) else existing.worktreePath,
+        lastVisitedAt = if ("lastVisitedAt" in patch) patch.optionalText("lastVisitedAt") else existing.lastVisitedAt,
+        latestRunQuiet = if ("latestRunQuiet" in patch) patch.jsonLiteralTrue("latestRunQuiet") else existing.latestRunQuiet,
         lastError = if ("lastError" in patch) (patch["lastError"] as? JsonPrimitive)?.takeIf { it.isString }?.content else existing.lastError,
         linkOrigin = if ("linkOrigin" in patch) threadLinkOrigin(patch["linkOrigin"]) else existing.linkOrigin,
         delegatedFrom = if ("delegatedFrom" in patch) threadDelegatedFrom(patch["delegatedFrom"]) else existing.delegatedFrom,

@@ -154,6 +154,17 @@ class ConnectionPlanTest {
         assertEquals("new", repaired.withLearnedRoutesOf(listOf(saved)).accessToken)
         val unrelated = SavedEnvironment("fresh", "New", "https://new.example/", "t")
         assertSame(unrelated, unrelated.withLearnedRoutesOf(listOf(saved)))
+        assertTrue(repaired.withLearnedRoutesOf(listOf(saved.copy(pinned = true))).pinned)
+    }
+
+    @Test fun reconnectingKeepsThePinAndARenameMadeMeanwhile() {
+        val atStart = SavedEnvironment("env", "Mac", "https://mac.example/", "old")
+        val edited = listOf(atStart.copy(name = "Studio", pinned = true))
+        val unchanged = edited.withReconnected(atStart.copy(accessToken = "new"), nameAtStart = "Mac").single()
+        assertEquals("Studio", unchanged.name)
+        assertTrue(unchanged.pinned)
+        // A name typed for this attempt is the newer choice.
+        assertEquals("Desk", edited.withReconnected(atStart.copy(name = "Desk"), nameAtStart = "Mac").single().name)
     }
 
     @Test fun sshLoginIsSavedOnlyWithItsSecret() {

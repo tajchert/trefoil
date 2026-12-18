@@ -1,0 +1,32 @@
+/* Semantics adapted from T3 Code client-runtime (MIT).
+ * Copyright (c) 2026 T3 Tools Inc. See licenses/T3-Code-MIT.txt.
+ */
+package com.tajchert.trefoil.core.model
+
+import java.time.Instant
+
+private val StoppedStatuses = setOf("interrupted", "cancelled")
+private val BusyStatuses = setOf("preparing", "starting", "running", "working", "streaming")
+
+private fun instantOrNull(value: String?): Instant? = value?.let { runCatching { Instant.parse(it) }.getOrNull() }
+
+/**
+ * T3 `hasUnseenCompletion`: the latest run finished after the server's last recorded visit. A stopped run, a quiet
+ * scheduled check, and a thread the server never recorded a visit for are not unread.
+ */
+fun ThreadSummary.hasUnseenCompletion(): Boolean {
+    if (status in StoppedStatuses || latestRunQuiet) return false
+    val completed = instantOrNull(latestRunCompletedAt) ?: return false
+    val visited = instantOrNull(lastVisitedAt) ?: return false
+    return completed.isAfter(visited)
+}
+
+/**
+ * T3 `canMarkThreadUnread`: `thread.mark-unread` rewinds the visit to just before the latest run ended, so there has to
+ * be a finished run that can read as unread, and the thread must not be working.
+ */
+fun ThreadSummary.canMarkUnread(): Boolean {
+    if (latestRunCompletedAt == null || status in StoppedStatuses || latestRunQuiet) return false
+    val runtime = activityRunStatus ?: status
+    return if (runtime == "queued") activeRunId == null else runtime !in BusyStatuses
+}

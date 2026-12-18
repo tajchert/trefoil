@@ -2230,7 +2230,7 @@ class T3Client(
         historyLoading = false; historyError = message; publishHistory()
         Result.failure(IllegalStateException(message))
     }
-    override fun setThreadViewing(viewing: Boolean) = synchronized(lifecycleLock) { threadViewing = viewing; noteThreadVisit(); syncHtmlPreviewTheme() }
+    override fun setThreadViewing(viewing: Boolean) = synchronized(lifecycleLock) { if (viewing && !threadViewing) visits.returned(); threadViewing = viewing; noteThreadVisit(); syncHtmlPreviewTheme() }
     override fun setAppForeground(foreground: Boolean) = synchronized(lifecycleLock) {
         if (appForeground == foreground) return@synchronized
         appForeground = foreground
@@ -2279,7 +2279,7 @@ class T3Client(
     private fun noteThreadVisit() {
         val current = state.value; val threadId = current.selectedThreadId
         val eligible = threadViewing && current.connection == ConnectionStatus.Connected && current.canWrite
-        when (val action = visits.evaluate(threadId, eligible, projectionRevision, System.nanoTime() / 1_000_000)) {
+        when (val action = visits.evaluate(threadId, eligible, projectionRevision, System.nanoTime() / 1_000_000, ThreadVisitTracker.watermark(projection))) {
             ThreadVisitTracker.Action.None -> Unit
             is ThreadVisitTracker.Action.Wait -> if (visitTimer?.isActive != true) {
                 val epoch = generation
@@ -3935,6 +3935,11 @@ class T3Client(
             if (action in setOf(ThreadAction.Pin, ThreadAction.Unpin, ThreadAction.Snooze, ThreadAction.Wake)) check(state.value.threadActionsConfigured) { "Server configuration is unavailable" }
             if (action == ThreadAction.Snooze && !restoring) check(canSnoozeThread(row)) { "Respond to pending requests or wait for the turn to start before snoozing" }
             val actionValue = if (action == ThreadAction.Pin && !restoring && value == null) pinOrderKeyBefore(state.value.threads.filter { it.pinnedAt != null }.mapNotNull { it.pinOrderKey }.minOrNull()) else value
+            if (action == ThreadAction.MarkUnread) {
+                check(row.canMarkUnread()) { "This thread has no finished run to mark unread" }
+                // Before sending, so the open thread's own update cannot record a visit that reads it again.
+                visits.markUnread(target.threadId, ThreadVisitTracker.watermark(projection))
+            }
             val command = threadActionCommand(target, action, actionValue, UUID.randomUUID().toString())
             if (!bulk || undoPlan?.rows?.any { it.first == target } == true) {
                 undoPlan = null
@@ -4087,6 +4092,10 @@ class T3Client(
         val environment = state.value.environment ?: error("Pair an environment first")
         val routes = synchronized(lifecycleLock) { lastRoutes?.takeIf { it.first == environment.id }?.second }
         if (routes != null) connect(environment, routes) else connect(environment)
+    }
+    /** A machine renamed on this device: the live copy shows the new label; nothing is sent. */
+    fun renameEnvironment(environmentId: String, name: String) = mutable.update { state ->
+        state.environment?.takeIf { it.id == environmentId }?.let { state.copy(environment = it.copy(name = name)) } ?: state
     }
     /** Remove in-memory credentials as well as the local connection; no remote revoke. */
     fun forgetEnvironment(environmentId: String? = state.value.environment?.id) = synchronized(lifecycleLock) {

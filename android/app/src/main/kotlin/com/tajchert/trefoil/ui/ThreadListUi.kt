@@ -487,6 +487,7 @@ internal fun ThreadList(
     LocalRecompositionProbe.current?.invoke("ThreadList")
     var query by rememberSaveable(state.environment?.id) { mutableStateOf("") }
     var searching by rememberSaveable(state.environment?.id) { mutableStateOf(false) }
+    val recents = rememberRecentSearches(state.environment?.id)
     // Ctrl+K / Ctrl+F: the Search button's state change, then the query field takes focus (an open field is just focused, not closed).
     val searchFocus = remember { FocusRequester() }
     RegisterShortcut(ShortcutId.SearchThreads) {
@@ -564,10 +565,10 @@ internal fun ThreadList(
                     onAddToGroup = { addingToGroup = true },
                     onRemoveFromGroup = { write(leaveThreadGroupWrites(state.environment?.id.orEmpty(), chosen)) })
             }
-        } else ThreadListHeader(state, shell, onSearch = { if (searching || query.isNotEmpty()) { searching = false; query = "" } else searching = true },
+        } else ThreadListHeader(state, shell, onSearch = { if (searching || query.isNotEmpty()) { recents.remember(query); searching = false; query = "" } else searching = true },
             chrome = chrome, compactHeight = LocalCompactHeight.current)
         banner()
-        if (searching || query.isNotEmpty()) Box(Modifier.focusRequester(searchFocus).focusGroup()) { ThreadSearchField(query, { query = it }) { query = ""; searching = false } }
+        if (searching || query.isNotEmpty()) Box(Modifier.focusRequester(searchFocus).focusGroup()) { ThreadSearchField(query, { query = it }, onSubmit = { recents.remember(query) }) { recents.remember(query); query = ""; searching = false } }
         if (selecting) ThreadSelectionActions(bulk, writable, writable && state.threadActionsConfigured,
             onSettle = {
                 val environment = state.environment?.id.orEmpty()
@@ -581,6 +582,9 @@ internal fun ThreadList(
         PullToRefreshBox(isRefreshing, onRefresh, Modifier.weight(1f).fillMaxWidth()) {
             val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomInset + if (railBeside) 24.dp else 96.dp)) {
+                if (searching && query.isBlank() && recents.queries.isNotEmpty()) {
+                    item(key = "recent-searches") { RecentSearchList(recents.queries, pick = { query = it }, clear = recents::clear) }
+                }
                 if (sections.isEmpty() && draftRows.isEmpty()) {
                     if (loading) item(key = "loading") { ThreadListLoading() }
                     else if (modelCurrent && threadListShowsEmpty(state)) item(key = "empty") {
@@ -616,7 +620,7 @@ internal fun ThreadList(
                                 swipes = swipes,
                                 groupMenu = if (heading == null || selecting || !state.threadGroupsEnabled) null else ({
                                     ThreadGroupMenu(thread.group?.name.orEmpty(), groupsWritable, onRename = { renamingGroup = outline.groupId }, onUngroup = { ungrouping = outline.groupId })
-                                })) { select(thread.id) }
+                                })) { recents.remember(query); select(thread.id) }
                         }
                         if (section.title == "Settled" && older != null && older.canLoadMore(projectId, state.threads)) {
                             item(key = "older:${projectId.orEmpty()}", contentType = "older") {

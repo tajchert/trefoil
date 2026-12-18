@@ -254,6 +254,8 @@ fun TrefoilApp(
     onAnswer: (String, Map<String, List<String>>, Map<String, String>) -> Unit = { id, answers, _ -> onRespond(id, "accept", answers) },
     /** Requests whose answer is in flight or awaiting the request to leave its thread. */
     answersPending: Set<String> = emptySet(),
+    /** Local rename and pin of saved machines; without it the machine list offers neither. */
+    machineEdits: MachineEdits? = null,
 ) {
     TrefoilTheme {
         val conversationState = rememberSaveableStateHolder()
@@ -681,7 +683,7 @@ fun TrefoilApp(
                 }
                 // The full-screen Changes route (narrow windows) is left by Back before anything else; registered later, so it wins.
                 BackHandler(presentation.changesRoute && connected) { closePanel() }
-                val navModel = ShellNavModel(state, savedEnvironments, machineProbes, shell, destination, browserHosted, needsYou,
+                val navModel = ShellNavModel(state, savedEnvironments.pinnedFirst(), machineProbes,shell, destination, browserHosted, needsYou,
                     onThreads = { navigate(ShellDestination.Threads); onClosePortBrowser() },
                     onNewThread = { creatingProject = null; creating = true },
                     onShortcuts = { shortcutsOpen = true },
@@ -910,7 +912,7 @@ fun TrefoilApp(
                                 { onDisconnect(); navigate(ShellDestination.Machines); showThread = false },
                                 onBack = if (connected && !besideRail) ({ navigate(ShellDestination.Threads) }) else null,
                                 modifier = Modifier.weight(1f).windowInsetsPadding(BottomBarsAndIme), probes = machineProbes,
-                                onAllowLocalHttp = { environment, allowed -> onAllowLocalNetworkHttp(environment.id, allowed) }, onOpenUsage = shell.onUsage)
+                                onAllowLocalHttp = { environment, allowed -> onAllowLocalNetworkHttp(environment.id, allowed) }, onOpenUsage = shell.onUsage, machineEdits = machineEdits)
                         }
                         // The browser page, or the server list: one surface shared with the side panel's Preview tab.
                         browserHosted || (showPorts && portsAvailable) -> Column(m.windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Vertical))) {

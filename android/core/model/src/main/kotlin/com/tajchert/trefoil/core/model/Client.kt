@@ -14,9 +14,13 @@ data class SavedEnvironment(val id: String, val name: String, val baseUrl: Strin
     /** T3 `token_type`. A [AccessTokenType.DPoP] token is bound to this device's proof key; old vault JSON has none and stays Bearer. */
     val tokenType: AccessTokenType = AccessTokenType.Bearer,
     /** Expiry the server reported at pairing (`expires_in`), epoch millis; null when it did not say. Informational: the server decides. */
-    val accessTokenExpiresAtMillis: Long? = null) {
+    val accessTokenExpiresAtMillis: Long? = null,
+    /** Kept at the top of the machine list and switcher. Local to this device, like [name]. */
+    val pinned: Boolean = false) {
     override fun toString() = "SavedEnvironment(credentials=***)"
 }
+/** Pinned machines first, each group in its saved order. */
+fun List<SavedEnvironment>.pinnedFirst(): List<SavedEnvironment> = sortedByDescending { it.pinned }
 /** Authorization scheme of a saved access token: `Authorization: Bearer`, or `Authorization: DPoP` plus a per-request proof (RFC 9449). */
 @Serializable enum class AccessTokenType { Bearer, DPoP }
 /** [Serializable] for the encrypted on-device shell cache only; the wire format is parsed by the client, not by this. */
@@ -25,7 +29,7 @@ data class Project(val id: String, val title: String, val path: String = "",
     /** T3 `isScratchProject`: the server's scratch workspace (or a project the wire marks `isScratch`); it never changes project. */
     val isScratch: Boolean = false)
 data class ThreadTarget(val environmentId: String, val threadId: String)
-enum class ThreadAction { Settle, Unsettle, Pin, Unpin, Rename, Snooze, Wake }
+enum class ThreadAction { Settle, Unsettle, Pin, Unpin, Rename, Snooze, Wake, MarkUnread }
 /** The pending undo of the last settle; [count] rows when it was a bulk settle, [target] being the first of them. */
 data class SettlementUndo(val token: String, val target: ThreadTarget, val count: Int = 1)
 /** [Serializable] for the encrypted on-device shell cache only (see [Project]); new fields need defaults. */
@@ -88,6 +92,10 @@ data class ThreadSummary(
     val hasPendingMonitor: Boolean = false,
     /** T3 shell `group`: optional group `{id, name}` this thread belongs to; blanked while [ClientState.threadGroupsEnabled] is off. */
     val group: ThreadGroup? = null,
+    /** T3 shell `lastVisitedAt`: the server's last recorded visit; see [hasUnseenCompletion]. */
+    val lastVisitedAt: String? = null,
+    /** T3 shell `latestRunQuiet`: the latest run was a scheduled check that said nothing. */
+    val latestRunQuiet: Boolean = false,
     /** Derived from child shells for presentation; never supplied by a shell row, so never cached. */
     @Transient val pendingChildRequestKind: String? = null,
 )

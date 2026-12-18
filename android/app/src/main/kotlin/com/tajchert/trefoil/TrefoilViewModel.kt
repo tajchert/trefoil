@@ -10,6 +10,7 @@ import com.tajchert.trefoil.ui.SendOutcome
 import com.tajchert.trefoil.ui.SideChatResult
 import com.tajchert.trefoil.ui.SideChatState
 import com.tajchert.trefoil.ui.QueueOperationGuard
+import com.tajchert.trefoil.ui.RecentSearchStore
 import com.tajchert.trefoil.ui.StopGuard
 import com.tajchert.trefoil.ui.decodeLimitOrder
 import com.tajchert.trefoil.ui.encodeLimitOrder
@@ -910,7 +911,7 @@ class TrefoilViewModel internal constructor(
             vaultMutex.withLock {
                 save(newPairing = saved == null) { stored ->
                     if (saved == null) stored.filterNot { it.id == configured.id } + configured.withLearnedRoutesOf(stored)
-                    else stored.withReconnected(configured)
+                    else stored.withReconnected(configured, saved.name)
                 }
             }
             if (saved == null) clearSignInRejected(configured.id)
@@ -1351,11 +1352,24 @@ class TrefoilViewModel internal constructor(
             selectedEnvironment?.takeIf { it.id == environmentId }?.let { selectedEnvironment = it.copy(allowInsecureHttp = allowed) }
         }
     }
+    /** A local label for a saved machine: only its [SavedEnvironment.name] changes, never an address or credential. */
+    fun renameEnvironment(environment: SavedEnvironment, name: String) = action("Could not rename this machine.") {
+        val label = name.trim()
+        if (label.isEmpty()) return@action
+        initialized.await()
+        vaultMutex.withLock { save { saved -> saved.map { if (it.id == environment.id) it.copy(name = label) else it } } }
+        client.renameEnvironment(environment.id, label)
+    }
+    fun setEnvironmentPinned(environment: SavedEnvironment, pinned: Boolean) = action("Could not save the pin.") {
+        initialized.await()
+        vaultMutex.withLock { save { saved -> saved.map { if (it.id == environment.id) it.copy(pinned = pinned) else it } } }
+    }
     fun forget(environment: SavedEnvironment) = action("Could not remove saved credentials.") {
         // Before anything suspends: a cache read still running for this machine is never restored.
         shellCacheRead += environment.id
         if (pendingOpen?.environmentId == environment.id) dropPendingOpen()
         composerDraftStore.clearEnvironment(environment.id)
+        RecentSearchStore(getApplication()).clear(environment.id)
         if (drafts.environmentId == environment.id || state.value.environment?.id == environment.id) clearDraft()
         if (selectedEnvironment?.id == environment.id || state.value.environment?.id == environment.id) { cancelSsh(); keepAliveLatched = true; agentAlerts.cancelAll() }
         if (resumeEnvironment?.id == environment.id) resumeEnvironment = null
@@ -1946,18 +1960,20 @@ internal fun applyRouteHints(environments: List<SavedEnvironment>, hints: RouteH
     return if (updated == current) null else environments.map { if (it.id == current.id) updated else it }
 }
 
-/** The vault's learned routes for the same machine win over this copy's (re-pairing, or a copy older than the vault). */
+/** The vault's learned routes and pin for the same machine win over this copy's (re-pairing, or a copy older than the vault). */
 internal fun SavedEnvironment.withLearnedRoutesOf(environments: List<SavedEnvironment>): SavedEnvironment =
-    environments.firstOrNull { it.id == id }?.let { copy(routes = it.routes) } ?: this
+    environments.firstOrNull { it.id == id }?.let { copy(routes = it.routes, pinned = it.pinned) } ?: this
 
 /**
- * A saved machine reconnected as [configured], a copy taken before the network attempt: its name and SSH profile apply,
- * while routes, LAN HTTP consent and token stay the vault's current ones (a revoked consent is never granted again),
- * and a machine forgotten meanwhile is not re-created.
+ * A saved machine reconnected as [configured], a copy taken before the network attempt: its SSH profile applies, and its
+ * name when the attempt changed it from [nameAtStart] (else a rename made meanwhile stands), while routes, pin, LAN HTTP
+ * consent and token stay the vault's current ones (a revoked consent is never granted again), and a machine forgotten
+ * meanwhile is not re-created.
  */
-internal fun List<SavedEnvironment>.withReconnected(configured: SavedEnvironment): List<SavedEnvironment> = map { stored ->
+internal fun List<SavedEnvironment>.withReconnected(configured: SavedEnvironment, nameAtStart: String? = null): List<SavedEnvironment> = map { stored ->
     if (stored.id != configured.id) stored
-    else configured.copy(routes = stored.routes, allowInsecureHttp = stored.allowInsecureHttp).withTokenOf(stored)
+    else configured.copy(name = if (configured.name == nameAtStart) stored.name else configured.name,
+        routes = stored.routes, pinned = stored.pinned, allowInsecureHttp = stored.allowInsecureHttp).withTokenOf(stored)
 }
 
 /**
