@@ -1,5 +1,12 @@
 # Android releases
 
+Release `0.38.1` (`versionCode = 62`) makes pending updates visible. When the connected machine has a T3 Code update or
+an agent whose version advisory is behind, a blue dot shows on the machine pill above the thread list (phones) and on
+the rail's machine avatar, and the machine menu offers "Updates available…", which opens the update sheet. Trefoil
+checks for a newer T3 Code by itself when it connects, read-only and at most every 6 h per machine (the time and a found
+target are kept in the `trefoil.ui` preferences, so the dot survives restarts and machine switches until the server
+reports that version); a failed check stays silent. A server update from 0.38.0 was confirmed on a launcher-managed host.
+
 Release `0.38.0` (`versionCode = 61`) adds maintenance from the phone, as T3 Code does. The Machines card of the
 connected machine (inspector on tablets, "Updates…" on phones) checks for a newer T3 Code (the server's npm lookup,
 else GitHub releases on the same Stable or Nightly track) and, when the host can update itself (`serverSelfUpdate`
