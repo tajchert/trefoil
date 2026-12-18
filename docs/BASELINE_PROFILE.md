@@ -18,7 +18,7 @@ The `:baselineprofile` module (`com.android.test`, `androidx.baselineprofile` pl
 
 The journeys run against `PresentationPreviewActivity` (`trefoil-preview://bench`), an offline
 fixture compiled only into the `debug`, `nonMinifiedRelease` and `benchmarkRelease` variants
-(`app/src/previewFixtures`, plus a manifest in each of the two release-like variants). The shipped
+(`app/src/previewFixtures`, whose manifest is added to the two release-like variants in `app/build.gradle.kts`). The shipped
 release has no such activity. See [reference/perf-measurement.md](reference/perf-measurement.md).
 
 ## Regenerate

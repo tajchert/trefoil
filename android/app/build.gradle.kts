@@ -67,8 +67,11 @@ composeCompiler {
 tasks.withType<Test>().configureEach { if (name.contains("ScreenshotTest")) maxHeapSize = "2g" }
 // Offline fixtures (PresentationPreviewActivity, PreviewFixtures) for the debug variant and the two baseline-profile
 // variants, so macrobenchmarks can drive them against release-like code. The shipped release never gets them.
+// The baseline-profile plugin points the two release-like variants at release's source sets, so a manifest under
+// src/<variant>/ is ignored there: register it through the variant API instead (debug declares the activity itself).
 androidComponents.onVariants { variant ->
     if (variant.name in setOf("debug", "nonMinifiedRelease", "benchmarkRelease")) variant.sources.kotlin?.addStaticSourceDirectory("src/previewFixtures/kotlin")
+    if (variant.name in setOf("nonMinifiedRelease", "benchmarkRelease")) variant.sources.manifests.addStaticManifestFile("src/previewFixtures/AndroidManifest.xml")
 }
 dependencies {
     implementation(project(":core:model")); implementation(project(":core:session")); implementation(project(":core:ssh"))
