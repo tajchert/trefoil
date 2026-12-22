@@ -4,16 +4,21 @@
 package com.tajchert.trefoil.attachments
 
 import com.tajchert.trefoil.core.model.AttachmentSource
+import com.tajchert.trefoil.core.model.ClientState
+import com.tajchert.trefoil.core.model.ConnectionStatus
 import com.tajchert.trefoil.core.model.TrefoilClient
 import com.tajchert.trefoil.core.model.UploadedAttachment
 import com.tajchert.trefoil.core.session.ComposerDraftKey
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -56,7 +61,7 @@ fun attachmentSendHold(attachments: List<ComposerAttachment>): String? = when {
 /**
  * Attachments per composer draft ([ComposerDraftKey]), held for the ViewModel lifetime like download progress. Each pick
  * is prepared and uploaded once on its draft's environment (two at a time); a failure stays on its chip with Retry,
- * which is an explicit new upload (never automatic). Removing an uploaded attachment releases it on the server. The
+ * which is an explicit new upload; only an upload broken by a lost connection restarts by itself. Removing an uploaded attachment releases it on the server. The
  * message sends [ready] attachments by reference; [sent] drops exactly those once the send was accepted, so a failed
  * or uncertain send keeps the draft and its attachments.
  */
@@ -176,14 +181,7 @@ class ComposerAttachmentsController(private val scope: CoroutineScope, private v
         jobs[id]?.cancel()
         jobs[id] = scope.launch {
             try {
-                val uploaded = uploads.withPermit {
-                    val source = pick.prepare()
-                    change(key, id) { it.copy(sizeBytes = source.sizeBytes, progress = 0f) }
-                    client.uploadAttachment(key.environmentId, source) { sent, total ->
-                        val fraction = if (total > 0) (sent.toFloat() / total).coerceIn(0f, 1f) else 0f
-                        change(key, id) { if (it.progress == null || fraction - it.progress >= 0.01f || fraction == 1f) it.copy(progress = fraction) else it }
-                    }
-                }
+                val uploaded = upload(key, id, pick)
                 if (find(key, id) == null) { runCatching { client.releaseAttachment(key.environmentId, uploaded.id) }; return@launch }
                 change(key, id) { it.copy(uploaded = uploaded, progress = 1f, error = null) }
             } catch (e: CancellationException) { throw e }
@@ -192,6 +190,41 @@ class ComposerAttachmentsController(private val scope: CoroutineScope, private v
         }
     }
 
+    /**
+     * Uploads [pick], starting over (a new upload slot, never a message) when the connection to its machine dropped under
+     * the attempt: up to [MAX_RESTARTS] times, each once that machine takes writes again. It waits outside the permit.
+     */
+    private suspend fun upload(key: ComposerDraftKey, id: String, pick: AttachmentPick): UploadedAttachment = coroutineScope {
+        var source: AttachmentSource? = null
+        var restarts = 0
+        while (true) {
+            var lost = false
+            try {
+                return@coroutineScope uploads.withPermit {
+                    // Unconfined, so a drop and reconnect in quick succession is not conflated away.
+                    val watch = launch(Dispatchers.Unconfined) { client.state.collect { if (!it.reaches(key.environmentId)) lost = true } }
+                    try {
+                        val bytes = source ?: pick.prepare().also { source = it }
+                        change(key, id) { it.copy(sizeBytes = bytes.sizeBytes, progress = 0f) }
+                        client.uploadAttachment(key.environmentId, bytes) { sent, total ->
+                            val fraction = if (total > 0) (sent.toFloat() / total).coerceIn(0f, 1f) else 0f
+                            change(key, id) { if (it.progress == null || fraction - it.progress >= 0.01f || fraction == 1f) it.copy(progress = fraction) else it }
+                        }
+                    } finally { watch.cancel() }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (source == null || restarts == MAX_RESTARTS || !(lost || !client.state.value.reaches(key.environmentId))) throw e
+                restarts++
+                change(key, id) { it.copy(progress = null) }
+                client.state.first { it.reaches(key.environmentId) && it.canWriteThreads && it.attachmentUploads != null }
+            }
+        }
+        error("unreachable")
+    }
+
+    private fun ClientState.reaches(environmentId: String) = environment?.id == environmentId && connection == ConnectionStatus.Connected
+
     private fun find(key: ComposerDraftKey, id: String) = _state.value[key]?.firstOrNull { it.id == id }
     private fun change(key: ComposerDraftKey, id: String, transform: (ComposerAttachment) -> ComposerAttachment) =
         _state.update { current -> current[key]?.let { list -> current + (key to list.map { if (it.id == id) transform(it) else it }) } ?: current }
@@ -199,5 +232,9 @@ class ComposerAttachmentsController(private val scope: CoroutineScope, private v
     private fun Map<ComposerDraftKey, List<ComposerAttachment>>.dropItems(key: ComposerDraftKey, predicate: (ComposerAttachment) -> Boolean): Map<ComposerDraftKey, List<ComposerAttachment>> {
         val remaining = this[key].orEmpty().filterNot(predicate)
         return if (remaining.isEmpty()) this - key else this + (key to remaining)
+    }
+
+    companion object {
+        const val MAX_RESTARTS = 3
     }
 }

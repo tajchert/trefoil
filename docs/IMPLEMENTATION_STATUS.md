@@ -288,3 +288,9 @@ Agent (provider) updates: below it Machines shows an "Agents" card (the phone me
 - "Update <Agent> to vY" appears only when the advisory says `canUpdate`, every behind instance of that driver agrees on the command, nothing is running for it, the session has `providers:manage`, and the machine is Connected with a live shell; the `updateCommand` is always shown selectable with Copy ("Or update manually using"). Confirmation first; sent once through `server.updateProvider` as a counted mutation (`ProviderUpdateController`, never replayed; an unknown outcome ends as a failure that says so), failures show the server's reason, `updateState.output` is collapsible and never logged.
 - "Update all" shows with 2+ offerable agents and, as on T3 web, covers every one-click agent of the machine; requests go one after the other here. Buttons wait while any update runs. Nothing appears in onboarding.
 - Tests: `ProviderUpdateControllerTest`; previews `ProviderUpdateScreenshots` (behind, update all, manual command, running/queued, failed, up to date, stale, no permission; light and dark; tablet inspector).
+
+## Group actions and upload restart (unreleased)
+
+A group heading's menu pins, settles (reopens) and snoozes (wakes) the threads under it, through the same one-command-per-thread bulk path as multi-select, with its failure report and settle undo. Snoozed and Settled headings offer no Pin; Unpin also reaches pinned members the heading does not show; one thread that cannot snooze keeps the whole group awake. Tests: `ThreadGroupActionsTest`.
+
+An attachment upload that fails because its connection dropped starts over (new upload slot, never a message send) when the same machine takes writes again, at most three times; removed attachments stay removed. Unlike T3 mobile, a disconnect still cancels the running transfer. Tests: `ComposerAttachmentsControllerTest`.

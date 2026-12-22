@@ -10,7 +10,9 @@ import org.junit.Test
 
 class ComposerAttachmentsControllerTest {
     private class Fake : TrefoilClient {
-        override val state = MutableStateFlow(ClientState())
+        override val state = MutableStateFlow(online("env"))
+        /** Runs when an upload is released by [gate], before it answers: breaks the connection under it. */
+        var duringUpload: () -> Unit = {}
         val uploads = mutableListOf<String>()
         val released = mutableListOf<String>()
         var gate = CompletableDeferred<Unit>().apply { complete(Unit) }
@@ -19,6 +21,7 @@ class ComposerAttachmentsControllerTest {
             uploads += source.name
             onProgress(source.sizeBytes / 2, source.sizeBytes)
             gate.await()
+            duringUpload()
             failure?.let { failure = null; throw it }
             return UploadedAttachment(source.kind, "id-${source.name}", source.name, source.mimeType, source.sizeBytes)
         }
@@ -32,6 +35,19 @@ class ComposerAttachmentsControllerTest {
         override suspend fun reconnect() {}
         override fun close() {}
     }
+
+    private companion object {
+        fun online(environmentId: String) = ClientState(
+            environment = SavedEnvironment(environmentId, "Fixture", "https://example.test", "fixture"),
+            connection = ConnectionStatus.Connected, canWriteThreads = true, attachmentUploads = AttachmentUploadSupport(null))
+        fun offline(environmentId: String) = online(environmentId).copy(connection = ConnectionStatus.Error, canWriteThreads = false)
+    }
+
+    private fun Fake.breakNextUpload() {
+        duringUpload = { duringUpload = {}; state.value = offline("env"); throw IllegalStateException("Connection changed; upload cancelled") }
+    }
+
+    private suspend fun settleCoroutines() = repeat(10) { yield() }
 
     private val key = ComposerDraftKey.Reply("env", "t")
     private val discarded = mutableListOf<String>()
@@ -181,5 +197,58 @@ class ComposerAttachmentsControllerTest {
         assertEquals(listOf("a.png:false"), discarded)
         controller.remove(key, controller.state.value.getValue(key).single().id)
         assertEquals(listOf("a.png:false", "a.png:true"), discarded)
+    }
+
+    @Test fun anUploadBrokenByALostConnectionRestartsOnReconnect() = runBlocking {
+        val fake = Fake(); fake.breakNextUpload()
+        val controller = ComposerAttachmentsController(this, fake)
+        controller.add(key, listOf(pick("a.png"))); settleCoroutines()
+        val waiting = controller.state.value.getValue(key).single()
+        assertNull("No failure while the connection is down", waiting.error)
+        assertTrue(waiting.pending)
+        assertEquals(1, fake.uploads.size)
+        fake.state.value = online("env"); settleCoroutines()
+        assertEquals(2, fake.uploads.size)
+        assertEquals(listOf("id-a.png"), controller.ready(key)!!.map { it.id })
+    }
+
+    @Test fun aBrokenUploadNeverRestartsOnAnotherMachine() = runBlocking {
+        val fake = Fake(); fake.breakNextUpload()
+        val controller = ComposerAttachmentsController(this, fake)
+        controller.add(key, listOf(pick("a.png"))); settleCoroutines()
+        fake.state.value = online("other"); settleCoroutines()
+        assertEquals(1, fake.uploads.size)
+        fake.state.value = online("env"); settleCoroutines()
+        assertEquals(2, fake.uploads.size)
+    }
+
+    @Test fun aRemovedAttachmentStaysRemovedAfterReconnect() = runBlocking {
+        val fake = Fake(); fake.breakNextUpload()
+        val controller = ComposerAttachmentsController(this, fake)
+        controller.add(key, listOf(pick("a.png"))); settleCoroutines()
+        controller.remove(key, controller.state.value.getValue(key).single().id)
+        fake.state.value = online("env"); settleCoroutines()
+        assertEquals(1, fake.uploads.size)
+        assertNull(controller.state.value[key])
+    }
+
+    @Test fun restartsAreBounded() = runBlocking {
+        val fake = Fake()
+        val controller = ComposerAttachmentsController(this, fake)
+        fun breaking(): Unit { fake.state.value = offline("env"); throw IllegalStateException("Upload failed") }
+        fake.duringUpload = ::breaking
+        controller.add(key, listOf(pick("a.png"))); settleCoroutines()
+        repeat(5) { fake.state.value = online("env"); settleCoroutines() }
+        assertEquals(1 + ComposerAttachmentsController.MAX_RESTARTS, fake.uploads.size)
+        assertEquals("Upload failed", controller.state.value.getValue(key).single().error)
+    }
+
+    @Test fun aRefusalOnALiveConnectionIsNotRestarted() = runBlocking {
+        val fake = Fake(); fake.failure = IllegalStateException("This connection accepts files up to 50 MB")
+        val controller = ComposerAttachmentsController(this, fake)
+        controller.add(key, listOf(pick("a.png"))); settleCoroutines()
+        fake.state.value = offline("env"); settleCoroutines()
+        fake.state.value = online("env"); settleCoroutines()
+        assertEquals(1, fake.uploads.size)
     }
 }
