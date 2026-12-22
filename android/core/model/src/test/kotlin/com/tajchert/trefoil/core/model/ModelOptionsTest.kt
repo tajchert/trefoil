@@ -85,6 +85,15 @@ class ModelOptionsTest {
         assertEquals("All hidden", hidden, state(listOf(hidden), null, "hidden").newThreadSettings(null).model)
     }
 
+    @Test fun defaultableModelsDropHiddenOnesUnlessCustomOrNothingIsLeft() {
+        val hidden = ModelOption("codex", "hidden")
+        val custom = ModelOption("codex", "mine", isCustom = true)
+        val visible = ModelOption("codex", "visible")
+        val preferences = ModelPreferences(hiddenModels = mapOf("codex" to setOf("hidden", "mine")))
+        assertEquals(listOf(custom, visible), ClientState(models = listOf(hidden, custom, visible), modelPreferences = preferences).defaultableModels())
+        assertEquals(listOf(hidden), ClientState(models = listOf(hidden), modelPreferences = preferences).defaultableModels())
+    }
+
     @Test fun threadEnvModeWireLiterals() {
         assertEquals(ThreadEnvMode.Local, ThreadEnvMode.fromWire("local"))
         assertEquals(ThreadEnvMode.Worktree, ThreadEnvMode.fromWire("worktree"))

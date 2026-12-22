@@ -138,6 +138,14 @@ internal fun searchProjects(projects: List<Project>, query: String): List<Projec
         .sortedBy { p -> when { p.title.startsWith(q, ignoreCase = true) -> 0; terms.all { p.title.contains(it, ignoreCase = true) } -> 1; else -> 2 } }
 }
 
+/** Index in [ClientState.models] of the model a stored draft may bring back; -1 when it is gone or may not be a default. */
+internal fun ClientState.rememberedModelIndex(instanceId: String?, model: String?): Int =
+    models.indexOfFirst { it.instanceId == instanceId && it.model == model && it in defaultableModels() }
+
+/** True for a model the catalog offers that a new thread may not default to. */
+private fun ClientState.isHiddenModel(instanceId: String?, model: String?): Boolean =
+    rememberedModelIndex(instanceId, model) < 0 && models.any { it.instanceId == instanceId && it.model == model }
+
 /** The last two segments of a workspace path (`priv/trefoil`), enough to tell same-named projects apart. */
 internal fun shortProjectPath(path: String): String = path.trimEnd('/', '\\').split('/', '\\').filter { it.isNotEmpty() }.takeLast(2).joinToString("/")
 
@@ -224,7 +232,7 @@ internal fun NewThreadSheetContent(
     LaunchedEffect(model) { if (chosenFast != null && (model == null || model.validOptions(mapOf(FAST_MODE_OPTION_ID to chosenFast!!)).isEmpty())) chosenFast = null }
     // Seed from the stored draft: it may arrive after the sheet opens (the store loads asynchronously) and is applied
     // only while the user has not touched anything.
-    LaunchedEffect(composerDrafts.drafts, loaded, state.models, state.projects, environmentId) {
+    LaunchedEffect(composerDrafts.drafts, loaded, state.models, state.modelPreferences, state.projects, environmentId) {
         if (touched || environmentId == null || !loaded) return@LaunchedEffect
         if (openProjectId == null) recentNewThreadDraft(composerDrafts.drafts, environmentId, state.projects)?.let { recent ->
             val recentProject = (recent.key as ComposerDraftKey.NewThread).projectId
@@ -232,9 +240,11 @@ internal fun NewThreadSheetContent(
         }
         val saved = composerDrafts.get(ComposerDraftKey.NewThread(environmentId, projectId)) ?: return@LaunchedEffect
         if (prompt.isBlank() && saved.text.isNotBlank()) prompt = saved.text
-        state.models.indexOfFirst { it.instanceId == saved.modelInstanceId && it.model == saved.model }.takeIf { it >= 0 }?.let { modelIndex = it }
+        // A remembered model that is gone or hidden by now gives way to the project's defaults, and a hidden one takes its options with it.
+        modelIndex = state.rememberedModelIndex(saved.modelInstanceId, saved.model)
         saved.runtimeMode?.let { chosenMode = it }
         saved.envMode?.let { chosenEnv = it }
+        if (state.isHiddenModel(saved.modelInstanceId, saved.model)) { chosenEffort = null; chosenFast = null; return@LaunchedEffect }
         val restored = state.models.getOrNull(modelIndex) ?: state.newThreadSettings(projectId).model
         restored.offeredEffort(saved.effort)?.let { chosenEffort = it }
         restored.offeredFast(saved.fastMode)?.let { chosenFast = it }
@@ -276,11 +286,12 @@ internal fun NewThreadSheetContent(
         if (target != null) {
             projectId = id
             if (target.hasContent()) prompt = target.text
-            state.models.indexOfFirst { it.instanceId == target.modelInstanceId && it.model == target.model }.takeIf { it >= 0 }?.let { modelIndex = it }
+            if (target.model != null) modelIndex = state.rememberedModelIndex(target.modelInstanceId, target.model)
             target.runtimeMode?.let { chosenMode = it }
             chosenEnv = target.envMode
-            chosenEffort = target.effort
-            chosenFast = target.fastMode
+            val hiddenTarget = state.isHiddenModel(target.modelInstanceId, target.model)
+            chosenEffort = target.effort.takeUnless { hiddenTarget }
+            chosenFast = target.fastMode.takeUnless { hiddenTarget }
             if (!target.hasContent() && prompt.isNotBlank()) {
                 persist()
                 val source = composerDrafts.get(from)

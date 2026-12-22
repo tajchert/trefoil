@@ -1,6 +1,9 @@
 package com.tajchert.trefoil.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.tajchert.trefoil.core.model.*
@@ -90,5 +93,64 @@ class ComposerDraftUiTest {
         compose.setContent { TrefoilTheme { NewThreadSheetContent(state, {}, { _, _ -> }, composerDrafts = ui, openProjectId = "p1", initiallyCollapsed = false) } }
         compose.onNodeWithText("beta").performClick()
         assertEquals(listOf(Triple<ComposerDraftKey, ComposerDraftKey, Boolean>(ComposerDraftKey.NewThread("e", "p1"), ComposerDraftKey.NewThread("e", "p2"), true)), moves)
+    }
+
+    private val hiddenModel = ModelOption("codex", "hidden")
+    private val visibleModel = ModelOption("codex", "visible")
+    private val hiding = ModelPreferences(hiddenModels = mapOf("codex" to setOf("hidden")))
+    private fun remembered(project: String, text: String, model: String = "hidden") =
+        ComposerDraft(ComposerDraftKey.NewThread("e", project), text, modelInstanceId = "codex", model = model, updatedAtMillis = 1)
+    private fun modelState(preferences: ModelPreferences) = ClientState(environment = SavedEnvironment("e", "E", "https://e.test", "t"),
+        projects = listOf(alpha, beta), models = listOf(visibleModel, hiddenModel), modelPreferences = preferences)
+
+    @Test fun aRememberedModelComesBackOnlyWhileItCanBeADefault() {
+        assertEquals(1, modelState(ModelPreferences()).rememberedModelIndex("codex", "hidden"))
+        assertEquals(-1, modelState(hiding).rememberedModelIndex("codex", "hidden"))
+        assertEquals(0, modelState(hiding).rememberedModelIndex("codex", "visible"))
+        assertEquals(-1, modelState(hiding).rememberedModelIndex("codex", "gone"))
+        assertEquals(-1, modelState(hiding).rememberedModelIndex(null, null))
+    }
+
+    @Test fun reopeningADraftWithAHiddenModelUsesTheDefault() {
+        val written = mutableListOf<Pair<String, String?>>()
+        val ui = ComposerDraftUi(byKey(remembered("p1", "resume me")), update = { _, text, _, model, _, _, _, _ -> written += text to model })
+        compose.setContent { TrefoilTheme { NewThreadSheetContent(modelState(hiding), {}, { _, _ -> }, composerDrafts = ui, openProjectId = "p1") } }
+        compose.onNodeWithText("resume me").performTextInput("!")
+        assertEquals("visible", written.last().second)
+        assertTrue(written.last().first.contains("resume me"))
+    }
+
+    @Test fun pickingAProjectWhoseDraftHasAHiddenModelUsesThatProjectsDefault() {
+        val written = mutableListOf<Pair<ComposerDraftKey, String?>>()
+        val ui = ComposerDraftUi(byKey(remembered("p1", "first", "visible"), remembered("p2", "second")), update = { key, _, _, model, _, _, _, _ -> written += key to model })
+        val state = modelState(hiding)
+        compose.setContent { TrefoilTheme { NewThreadSheetContent(state, {}, { _, _ -> }, composerDrafts = ui, openProjectId = "p1", initiallyCollapsed = false) } }
+        compose.onNodeWithText("beta").performClick()
+        compose.onNodeWithText("second").performTextInput("!")
+        assertEquals(ComposerDraftKey.NewThread("e", "p2") to "visible", written.last())
+    }
+
+    @Test fun preferencesArrivingLaterDropAHiddenRememberedModel() {
+        val written = mutableListOf<String?>()
+        val ui = ComposerDraftUi(byKey(remembered("p1", "resume me")), update = { _, _, _, model, _, _, _, _ -> written += model })
+        var state by mutableStateOf(modelState(ModelPreferences()))
+        compose.setContent { TrefoilTheme { NewThreadSheetContent(state, {}, { _, _ -> }, composerDrafts = ui, openProjectId = "p1") } }
+        compose.waitForIdle()
+        state = modelState(hiding)
+        compose.waitForIdle()
+        compose.onNodeWithText("resume me").performTextInput("!")
+        assertEquals("visible", written.last())
+    }
+
+    @Test fun preferencesArrivingAfterAnEditKeepTheSheetsModel() {
+        val written = mutableListOf<String?>()
+        val ui = ComposerDraftUi(byKey(remembered("p1", "resume me")), update = { _, _, _, model, _, _, _, _ -> written += model })
+        var state by mutableStateOf(modelState(ModelPreferences()))
+        compose.setContent { TrefoilTheme { NewThreadSheetContent(state, {}, { _, _ -> }, composerDrafts = ui, openProjectId = "p1") } }
+        compose.onNodeWithText("resume me").performTextInput("!")
+        state = modelState(hiding)
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).performTextInput("?")
+        assertEquals("hidden", written.last())
     }
 }

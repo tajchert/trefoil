@@ -255,6 +255,9 @@ data class ModelDefault(val instanceId: String, val model: String, val options: 
 /** New-thread defaults one scope sets; null means the scope does not set it (the wider scope applies). */
 data class NewThreadDefaults(val model: ModelDefault? = null, val runtimeMode: RuntimeMode? = null, val envMode: ThreadEnvMode? = null)
 
+/** Models a new thread may default to: not hidden, or custom; every model when all of them are hidden. */
+fun ClientState.defaultableModels(): List<ModelOption> =
+    models.filter { it.isCustom || it.model !in modelPreferences.hiddenModels[it.instanceId].orEmpty() }.ifEmpty { models }
 /**
  * T3 `resolveProjectSettings` for new threads: a project override wins over the environment setting. A configured
  * model the catalog does not offer (provider disabled, model gone) is skipped, so the next scope applies; with neither,
@@ -263,7 +266,7 @@ data class NewThreadDefaults(val model: ModelDefault? = null, val runtimeMode: R
  */
 fun ClientState.newThreadSettings(projectId: String?): NewThreadSettings {
     val project = projectId?.let { projectDefaults[it] }
-    val defaultable = models.filter { it.isCustom || it.model !in modelPreferences.hiddenModels[it.instanceId].orEmpty() }.ifEmpty { models }
+    val defaultable = defaultableModels()
     fun offered(selection: ModelDefault?) = selection?.let { s -> defaultable.firstOrNull { it.instanceId == s.instanceId && it.model == s.model }?.let { it to s } }
     val (model, selection) = offered(project?.model) ?: offered(defaultModelSelection) ?: (defaultable.firstOrNull() to null)
     return NewThreadSettings(model, selection?.let { model?.validOptions(it.options) }.orEmpty(), project?.runtimeMode ?: defaultRuntimeMode ?: RuntimeMode.ApprovalRequired,
