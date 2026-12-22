@@ -24,7 +24,8 @@ class MovedThreadDraftsTest {
         override suspend fun save(json: String?) { stored = json }
     }
     private class Uploads : TrefoilClient {
-        override val state = MutableStateFlow(ClientState())
+        override val state = MutableStateFlow(ClientState(environment = SavedEnvironment("env-a", "A", "https://a.test", "token"), connection = ConnectionStatus.Connected,
+            shellLive = true, canWriteThreads = true, attachmentUploads = AttachmentUploadSupport(null)))
         override suspend fun uploadAttachment(environmentId: String, source: AttachmentSource, onProgress: (Long, Long) -> Unit) =
             UploadedAttachment(source.kind, "id-${source.name}", source.name, source.mimeType, source.sizeBytes)
         override suspend fun releaseAttachment(environmentId: String, attachmentId: String) {}

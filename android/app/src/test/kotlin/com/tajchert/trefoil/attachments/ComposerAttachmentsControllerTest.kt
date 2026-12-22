@@ -136,7 +136,10 @@ class ComposerAttachmentsControllerTest {
         fake.gate.complete(Unit); yield(); yield()
         assertEquals("A cancelled upload reports nowhere", moved, controller.state.value.getValue(target))
         moved.forEach { controller.retry(target, it.id) }
-        repeat(4) { yield() }
+        settleCoroutines()
+        assertNull("Nothing uploads until the target machine is the connected one", controller.ready(target))
+        fake.state.value = online("env-b")
+        settleCoroutines()
         assertEquals(listOf("id-a.png", "id-b.png"), controller.ready(target)!!.map { it.id })
     }
 
