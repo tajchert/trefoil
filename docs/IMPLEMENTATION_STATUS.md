@@ -316,3 +316,13 @@ An agent's `secret_request` and `feedback_request` items are cards in the thread
 - `/fork` (whole message, or chosen in the `/` menu) and "Fork from this response" on the last completed reply create a fork and open it, unless the conversation was left meanwhile. With attachments, or in a new-thread draft, `/fork` is ordinary text.
 - Both are counted mutations, sent once. An unknown outcome is reported and never resent. Wire details in [SPEC](../protocol/SPEC.md) and [side chats](../protocol/SIDE_CHATS.md).
 - Tests: `ThreadResumeForkTest`, `ThreadResumeForkSessionTest`, `ResumeForkUiTest`; previews in `ComposerScreenshots`. Not exercised against a live T3 server.
+
+## Saving pasted keys (unreleased)
+
+A paste into a thread's composer that holds a known API key shape is kept out of the draft, and a card offers "Save privately" or "Paste as text". See "Pasted keys" in `protocol/REQUEST_CARDS.md`.
+
+- Detection is T3's (`PastedSecrets.kt`): whole lines of documented key shapes, alone or as `NAME=value`; names a build tool publishes are left alone. A lone key fills the empty field of a pending secret card instead.
+- Needs a connected server with `pastedSecretFiles` and `orchestration:operate`; otherwise a paste stays text and nothing is offered.
+- `PastedKeysController` holds the keys in memory only and stores each once, as a counted mutation. A refusal or an unknown outcome keeps the card; nothing is resent or put in the draft without a tap. Sending waits for the choice. If the app's process ends first, the key has to be pasted again; the other words stay.
+- As on T3 mobile, not offered in a new thread's first message or in typed answers. Not supported: secret provider references and adding a secret by hand.
+- Tests: `PastedSecretsTest`, `PastedSecretSessionTest`, `PastedKeysControllerTest`, `PastedKeysUiTest`; previews `PastedKeysScreenshots`.

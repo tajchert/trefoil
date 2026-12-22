@@ -29,6 +29,21 @@ answered in the thread that asked. A pending secret is also the shell's `pending
 Both need `orchestration:operate` and can also fail with `EnvironmentAuthorizationError {message}`. The request errors carry only
 a `reason`, so the client holds T3's sentence for each one.
 
+## Pasted keys
+
+Sources: `packages/client-runtime/src/secretRequest.ts` (`detectPastedSecret` and below) and
+`apps/mobile/src/features/threads/useSecurePastedKeys.ts` (T3 #60929).
+
+`secrets.storePasted` `{threadId, value}` returns `{file}`: the path of a private file on the server that the agent's commands
+can read for 24 hours. Same permission and typed failures as `secrets.answerRequest`. Offered only when the server config has
+`pastedSecretFiles: true`; without it a paste stays text. The message then carries, in place of the key:
+
+``NAME (saved in `<file>`; read it inside commands and never print it)``
+
+`NAME` is the pasted `NAME=` or a name for the key's shape, with `_2`, `_3`... for repeats. Clients show a sent reference as
+`NAME` alone. Every call writes a new file, so a repeat after an unknown outcome is harmless, but only the user starts one.
+The `reference` payload (a secret provider's reference in place of `value`) is not implemented.
+
 ## Rules
 
 - Values are trimmed before sending (the server refuses edge whitespace); an empty optional field is left out, and at least one
