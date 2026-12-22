@@ -118,6 +118,15 @@ class ComposerCommandMenuTest {
         assertEquals(emptyList<String>(), typed("/mo", typingState.copy(busy = true)))
     }
 
+    @Test fun forkIsOfferedOnlyWhenTheThreadCanBeForked() {
+        val trigger = ComposerTrigger(ComposerTriggerKind.Slash, "", 0, 1)
+        val parts = ComposerParts("/", emptyList(), emptyList())
+        assertFalse(composerMenuContext(trigger, parts, typingState, null, "codex").offersFork)
+        assertTrue(composerMenuContext(trigger, parts, typingState, null, "codex", forkAvailable = true).offersFork)
+        assertEquals(ComposerMenuRow("cmd:fork", ComposerMenuIcon.Command, null, "/fork", "Fork it"),
+            composerMenuRow(ComposerMenuItem.Fork, ComposerTriggerKind.Slash, "m", "s", forkDescription = "Fork it"))
+    }
+
     @Test fun typingASlashAtTheStartOffersEverything() {
         assertEquals(listOf("cmd:model", "cmd:side", "cmd:btw", "pcmd:review", "pcmd:compact", "skill:pdf"), typed("/"))
         // A draft has no side chats and nothing to compact.

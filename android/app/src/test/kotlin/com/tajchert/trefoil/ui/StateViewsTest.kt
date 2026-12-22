@@ -168,7 +168,7 @@ class StateViewsTest {
             "providers", "runs", "promptSuggestion", "attempts", "screens", "selectedRuntimeMode", "selectedModel", "selectedModelOptions",
             "selectedProviderLocked", "defaultRuntimeMode", "defaultThreadEnvMode", "defaultModelSelection", "projectDefaults",
             "modelPreferences", "canWriteSettings", "subagents", "backgroundWork", "threadStopSupported", "issuesSupported",
-            "issueLinkedThreadsSupported", "queuedMessages", "queueHeld", "canSteer", "canStop", "canReadUsage", "canManageProviders",
+            "issueLinkedThreadsSupported", "queuedMessages", "queueHeld", "runResume", "forkPoint", "canSteer", "canStop", "canReadUsage", "canManageProviders",
             "usageAccessAnswers", "activeRoute", "shellLoaded", "shellLive", "olderSettled", "familiesRead", "localServers", "previewTunnelSetting",
             "previewTunnelDisabled", "portForwards", "inspector", "sideChatsSupported", "attachmentUploads", "threadWorkspaceMovesSupported",
             "checkpoints", "threadPullRequests", "pullRequestsSupported", "pullRequestChecksSupported", "canWriteSourceControl",
@@ -179,7 +179,7 @@ class StateViewsTest {
         val COMPOSER_BLANKED = COMPOSER_NARROWED + setOf("activities", "requests", "attempts", "subagents", "backgroundWork", "checkpoints",
             "threadPullRequests", "threadHistory", "inspector", "hostPressure", "olderSettled", "familiesRead", "settlementUndo")
         val LIST_BLANKED = setOf("messages", "activities", "requests", "runs", "attempts", "promptSuggestion", "subagents", "backgroundWork",
-            "queuedMessages", "queueHeld", "checkpoints", "threadPullRequests", "threadHistory", "inspector", "selectedThreadHandoff",
+            "queuedMessages", "queueHeld", "runResume", "forkPoint", "checkpoints", "threadPullRequests", "threadHistory", "inspector", "selectedThreadHandoff",
             "activeRunId", "canSteer", "canStop", "familiesRead")
     }
 }

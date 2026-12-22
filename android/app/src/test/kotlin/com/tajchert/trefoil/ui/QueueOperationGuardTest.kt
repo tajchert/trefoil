@@ -67,4 +67,10 @@ class QueueOperationGuardTest {
         guard.failed("e:t", second)
         assertEquals(emptySet<String>(), guard.pending.value)
     }
+
+    @Test fun aNewRunAfterResumeRefreshesTheGuard() {
+        val stopped = com.tajchert.trefoil.core.model.ClientState(runResume = com.tajchert.trefoil.core.model.RunResume("r1"))
+        assertNotEquals(stopped.queueSignature(), stopped.copy(runResume = null).queueSignature())
+        assertEquals(stopped.queueSignature(), stopped.copy(error = "x").queueSignature())
+    }
 }

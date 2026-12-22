@@ -362,6 +362,10 @@ data class ClientState(
     val queuedMessages: List<QueuedMessage> = emptyList(),
     /** A stop (or restart) held the selected thread's queue; it starts again only on [Client.resumeQueue]. */
     val queueHeld: Boolean = false,
+    /** The selected thread's stopped or failed run that can be continued ([TrefoilClient.resumeThread]); null when there is none. */
+    val runResume: RunResume? = null,
+    /** Where a fork of the selected thread would start ([TrefoilClient.forkThread]); null when it cannot be forked. */
+    val forkPoint: ThreadForkPoint? = null,
     /** The selected thread's active turn accepts steering (T3 `canPromoteToSteer`); otherwise follow-ups queue. */
     val canSteer: Boolean = false,
     /** Something on the selected thread can be stopped: a live run, pending background work or an active subagent. */
@@ -728,6 +732,10 @@ interface TrefoilClient {
     fun closeInspector() {}
     /** Forks the selected thread into a side chat, sends [question] there, and returns the new thread id. */
     suspend fun startSideChat(question: String): String { error("Side chats are unavailable") }
+    /** Forks the selected thread after its last completed reply ([ClientState.forkPoint]) and returns the new thread id. Sent once. */
+    suspend fun forkThread(): String { error(FORK_UNAVAILABLE) }
+    /** Continues [ClientState.runResume], then releases a held queue. Each command is sent once. */
+    suspend fun resumeThread() { error("Resuming is unavailable") }
     /** Linked machines [threadId] can move to (`threadHandoff.options`); read-only. Only when [ClientState.threadHandoffSupported]. */
     suspend fun handoffOptions(threadId: String): List<ThreadHandoffOption> { error("Moving threads is unavailable") }
     /** Moves [threadId] to [environmentId] (`threadHandoff.start`), answering the request [turnItemId] when set. Sent once. */

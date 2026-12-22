@@ -2066,7 +2066,7 @@ class T3Client(
             }
         }
     }
-    private fun showEmptySelection(threadId: String?) { update { projectionLive = false; it.copy(selectedThreadId = threadId, messages = emptyList(), requests = emptyList(), activities = emptyList(), runs = emptyList(), attempts = emptyList(), subagents = emptyList(), backgroundWork = emptyList(), queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, activeRunId = null, canWrite = false, selectedRuntimeMode = null, selectedModel = null, selectedModelOptions = emptyMap(), selectedProviderLocked = false, checkpoints = emptyList(), threadPullRequests = emptyList(), selectedThreadHandoff = null) }; publishHistory() }
+    private fun showEmptySelection(threadId: String?) { update { projectionLive = false; it.copy(selectedThreadId = threadId, runResume = null, forkPoint = null, messages = emptyList(), requests = emptyList(), activities = emptyList(), runs = emptyList(), attempts = emptyList(), subagents = emptyList(), backgroundWork = emptyList(), queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, activeRunId = null, canWrite = false, selectedRuntimeMode = null, selectedModel = null, selectedModelOptions = emptyMap(), selectedProviderLocked = false, checkpoints = emptyList(), threadPullRequests = emptyList(), selectedThreadHandoff = null) }; publishHistory() }
     /** Drops the selection of a thread the synchronized shell no longer lists, without touching the connection. Caller holds [lifecycleLock]. */
     private fun clearThreadSelection() {
         threadSubscription?.let { streams.remove(it); runCatching { send(EffectRpc.signal("Interrupt", it)) } }
@@ -2998,6 +2998,7 @@ class T3Client(
             runs = shown.runs, attempts = shown.attempts, subagents = shown.subagents,
             backgroundWork = shown.backgroundWork,
             queuedMessages = shown.queuedMessages, queueHeld = shown.queueHeld,
+            runResume = shown.runResume.takeIf { live }, forkPoint = shown.forkPoint.takeIf { live },
             canSteer = live && shown.steerable, canStop = live && shown.stoppable,
             selectedRuntimeMode = shown.runtimeMode,
             selectedModel = selectedModel(shown.modelSelection, it.models),
@@ -3581,21 +3582,11 @@ class T3Client(
             val parent = current.threads.firstOrNull { it.id == parentId } ?: error("Select a thread")
             check(parent.sideThreadKind() == null) { "Side chats start from a main conversation" }
             check(parent.latestUserMessageAt != null || current.messages.any { it.role == "user" }) { "Send a first message before starting a side chat" }
-            threadSession() to buildJsonObject {
-                put("type", "thread.fork"); put("commandId", UUID.randomUUID().toString())
-                provenance()
-                put("sourceThreadId", parentId); put("targetThreadId", target)
-                put("sourcePoint", buildJsonObject { put("type", "latest_stable") })
-                put("title", SIDE_CHAT_TITLE); put("sideChat", true)
-            }
+            threadSession() to forkCommand(UUID.randomUUID().toString(), parentId, target, runId = null, title = SIDE_CHAT_TITLE, sideChat = true) { provenance() }
         }
         sendInSession(session, "side chat", fork)
         val epoch = session.epoch
-        val listed = withTimeoutOrNull(sideChatShellWaitMillis) {
-            state.first { s -> s.connection != ConnectionStatus.Connected || s.threads.any { it.id == target } }
-        }
-        val present = listed != null && synchronized(lifecycleLock) { epoch == generation && threadWritable() && state.value.threads.any { it.id == target } }
-        if (!present) {
+        if (!awaitForkListed(epoch, target)) {
             discardSideChat(epoch, target)
             error("The side chat was created, but it is not here yet. Check the thread list.")
         }
@@ -3616,6 +3607,28 @@ class T3Client(
             discardSideChat(epoch, target)
             throw error
         }
+        target
+    }
+    /** Waits until the shell of connection [epoch] lists the fork [target]; false when it does not in time or the connection ends. */
+    private suspend fun awaitForkListed(epoch: Long, target: String): Boolean {
+        withTimeoutOrNull(sideChatShellWaitMillis) {
+            state.first { s -> s.connection != ConnectionStatus.Connected || s.threads.any { it.id == target } }
+        } ?: return false
+        return synchronized(lifecycleLock) { epoch == generation && threadWritable() && state.value.threads.any { it.id == target } }
+    }
+    /** T3 `forkFromRun`: one `thread.fork` at the last completed reply's run, then a wait for the shell to list the new thread, which stays unselected. */
+    override suspend fun forkThread(): String = mutating {
+        awaitFreshThread()
+        val target = UUID.randomUUID().toString()
+        val (session, fork) = synchronized(lifecycleLock) {
+            requireWrite(); requireNotMoved()
+            val current = state.value
+            val point = current.forkPoint ?: error(FORK_UNAVAILABLE)
+            val title = current.threads.firstOrNull { it.id == current.selectedThreadId }?.title?.takeIf { it.isNotBlank() }?.let { "$it fork" }
+            threadSession() to forkCommand(UUID.randomUUID().toString(), point.sourceThreadId, target, point.runId, title, sideChat = false) { provenance() }
+        }
+        sendInSession(session, "fork", fork)
+        check(awaitForkListed(session.epoch, target)) { "Fork created. Its thread data did not reach this client. Reconnect and try opening it from the thread list." }
         target
     }
     /* Thread handoff calls adapted from T3 Code mobile `ThreadHandoffSheet` and `HandoffRequestCard` (MIT).
@@ -4259,6 +4272,20 @@ class T3Client(
     }
     override suspend fun resumeQueue() {
         dispatchSelected("queue change") { check(state.value.queueHeld) { "The queue is not paused" }; command("queue.resume", JsonObject(emptyMap())) }
+    }
+    /** T3 `resumeThread`: continues the stopped run, then releases a held queue. The first failure stops; nothing is replayed. */
+    override suspend fun resumeThread(): Unit = mutating {
+        awaitFreshThread()
+        val (session, commands) = synchronized(lifecycleLock) {
+            requireWrite(); requireNotMoved()
+            val resume = state.value.runResume ?: error("There is nothing to resume")
+            check(!resume.blocked) { "Answer the pending request first" }
+            threadSession() to listOfNotNull(
+                command("message.dispatch", resumeRunMessage(resume.runId, UUID.randomUUID().toString()) { provenance() }),
+                if (state.value.queueHeld) command("queue.resume", JsonObject(emptyMap())) else null,
+            )
+        }
+        commands.forEach { sendInSession(session, "resume", it) }
     }
     /**
      * Sends the draft's own `threadId` and `commandId`, so an explicit resend after an uncertain

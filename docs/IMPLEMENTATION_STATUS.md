@@ -242,7 +242,7 @@ The thread list asks the server for compact shell rows (`compactShell`, `compact
 
 ## Slash commands and skills (0.33.0)
 
-The composer opens a command menu on `/` and a skills menu on `$` (or another currency sign), matching T3 Code mobile: `/model`, `/side` and `/btw` (only where side chats can start), provider slash commands at the message start, and user-invocable skills anywhere, ranked like upstream. No trigger inside code, inside paths such as `/usr/bin`, or on money amounts. Selection inserts plain text. Per-cwd lists are fetched on demand with `server.refreshProviders` (5-minute TTL, 10 s retry cooldown up to 3 attempts, reset on reconnect or catalog digest change). Wire details in [SPEC](../protocol/SPEC.md). Covered by JVM, Robolectric and screenshot tests; not yet exercised on a device against a live T3 server. The New thread prompt offers the same menu (0.33.1), using the selected project and model, without side-chat rows.
+The composer opens a command menu on `/` and a skills menu on `$` (or another currency sign), matching T3 Code mobile: `/model`, `/side` and `/btw` (only where side chats can start), `/fork` (unreleased, see below), provider slash commands at the message start, and user-invocable skills anywhere, ranked like upstream. No trigger inside code, inside paths such as `/usr/bin`, or on money amounts. Selection inserts plain text. Per-cwd lists are fetched on demand with `server.refreshProviders` (5-minute TTL, 10 s retry cooldown up to 3 attempts, reset on reconnect or catalog digest change). Wire details in [SPEC](../protocol/SPEC.md). Covered by JVM, Robolectric and screenshot tests; not yet exercised on a device against a live T3 server. The New thread prompt offers the same menu (0.33.1), using the selected project and model, without side-chat rows.
 
 ## Live thread deltas (0.34.0)
 
@@ -309,3 +309,10 @@ An agent's `secret_request` and `feedback_request` items are cards in the thread
 - A pending secret shows as "Needs input" in the thread list and notifications through the existing `pendingRuntimeRequest`; T3 does not list pending feedback, so Trefoil does not either.
 - Not supported: answering with a secret provider reference.
 - Tests: `RequestCardsTest`, `RequestCardSessionTest`, `RequestCardsControllerTest`, `RequestCardsUiTest`; previews `RequestCardsScreenshots`.
+
+## Resume a stopped run, and fork a thread (unreleased)
+
+- When the last run was stopped, hit a usage limit or failed because its folder was missing, the empty composer's button is "Resume thread". It continues that run and then releases a held queue; the paused queue's Resume does the same. Typing brings Send back. It is hidden while a request is pending, while the folder is still missing or while the thread is busy, and disabled when writes are.
+- `/fork` (whole message, or chosen in the `/` menu) and "Fork from this response" on the last completed reply create a fork and open it, unless the conversation was left meanwhile. With attachments, or in a new-thread draft, `/fork` is ordinary text.
+- Both are counted mutations, sent once. An unknown outcome is reported and never resent. Wire details in [SPEC](../protocol/SPEC.md) and [side chats](../protocol/SIDE_CHATS.md).
+- Tests: `ThreadResumeForkTest`, `ThreadResumeForkSessionTest`, `ResumeForkUiTest`; previews in `ComposerScreenshots`. Not exercised against a live T3 server.

@@ -89,6 +89,9 @@ internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMeta
                         if (message.text.isNotBlank()) ReadAloudButton(message.id, message.text, readAloud, c.muted)
                         val onCite = LocalAssistantCiting.current.onCite
                         if (onCite != null && message.text.isNotBlank()) TfIconButton(TfIcons.Quote, stringResource(R.string.citation_cite_action), { onCite(message) }, iconSize = 15.dp, tint = c.muted)
+                        LocalForkReply.current?.takeIf { it.messageId == message.id }?.let { fork ->
+                            TfIconButton(TfIcons.Branch, stringResource(R.string.composer_fork_action), fork.onFork, enabled = fork.enabled, iconSize = 15.dp, tint = c.muted)
+                        }
                     }
                 }
             }

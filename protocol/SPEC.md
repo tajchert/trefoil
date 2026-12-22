@@ -22,7 +22,9 @@ Connected-environment [usage summaries and provider limits](USAGE.md) use read-o
 
 Checking for and installing a newer T3 Code on the connected machine (`server.getNpmRelease`, GitHub releases, `server.updateServerWithProgress`, lifecycle `ready`), and updating agents such as Codex or Claude (`versionAdvisory`, `updateState`, `server.updateProvider`), are described in [server self-update](SERVER_UPDATE.md).
 
-Side chats (`thread.fork` with `sideChat`), the read-only thread inspector and thread context references are described in [side chats](SIDE_CHATS.md).
+Resuming a stopped run is a `message.dispatch` with `manualContinuationOfRunId: <run>`, text "Continue where you left off.", empty `attachments` and `dispatchMode: {"type":"start_immediately"}`, followed by `queue.resume` when the queue is held. Each is sent once, and the queue stays held unless the continuation was accepted. `ClientState.runResume` offers it for the latest executed run when it was interrupted, or failed on a usage limit or with `t3_workspace_missing`; not when the agent reports no native resume (`supportsNativeResume: false`) and already received the prompt. A pending request blocks it. There is no capability flag.
+
+Forks (`thread.fork`), side chats (`thread.fork` with `sideChat`), the read-only thread inspector and thread context references are described in [side chats](SIDE_CHATS.md).
 
 Agents' secret and feedback requests (`secrets.answerRequest`, `agentFeedback.answerRequest`) are described in [request cards](REQUEST_CARDS.md).
 

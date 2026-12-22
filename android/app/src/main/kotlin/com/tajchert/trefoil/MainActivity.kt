@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import com.tajchert.trefoil.ui.diff.ChangesUi
 import com.tajchert.trefoil.ui.pr.PullRequestUi
 import com.tajchert.trefoil.ui.ComposerDraftUi
+import com.tajchert.trefoil.ui.ForkUi
 import com.tajchert.trefoil.ui.MachineEdits
 import com.tajchert.trefoil.ui.ComposerCommandsUi
 import com.tajchert.trefoil.ui.PromptSuggestionUi
@@ -316,6 +317,8 @@ class MainActivity : ComponentActivity() {
             val dismissedSuggestions by model.dismissedPromptSuggestions.collectAsStateWithLifecycle()
             val sideChatState by model.sideChat.collectAsStateWithLifecycle()
             val sideChatUi = remember(sideChatState) { SideChatUi(sideChatState.inFlight, sideChatState.result, model::startSideChat, model::consumeSideChatResult, model::deleteSideChat) }
+            val forkState by model.fork.collectAsStateWithLifecycle()
+            val forkUi = remember(forkState) { ForkUi(forkState, model::forkThread, model::consumeFork) }
             val handoffState by model.handoff.state.collectAsStateWithLifecycle()
             // The take-over card follows the current selection and its shell row on every recomposition.
             val adoption = remember(handoffState, state) { threadAdoption(handoffState, state) }
@@ -416,6 +419,7 @@ class MainActivity : ComponentActivity() {
                 promptSuggestions = promptSuggestionUi,
                 composerCommands = composerCommandsUi,
                 sideChat = sideChatUi,
+                fork = forkUi,
                 handoff = handoffUi,
                 workspace = workspaceUi,
                 projectAdd = projectAddUi,

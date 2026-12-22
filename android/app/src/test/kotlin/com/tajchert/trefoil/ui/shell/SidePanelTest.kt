@@ -6,7 +6,9 @@ import com.tajchert.trefoil.core.model.InspectorError
 import com.tajchert.trefoil.core.model.InspectorThread
 import com.tajchert.trefoil.core.model.ClientState
 import com.tajchert.trefoil.core.model.ConversationMessage
+import com.tajchert.trefoil.core.model.RunResume
 import com.tajchert.trefoil.core.model.SideThreadKind
+import com.tajchert.trefoil.core.model.ThreadForkPoint
 import com.tajchert.trefoil.ui.InspectorPaneMode
 import com.tajchert.trefoil.ui.inspectorConversationState
 import com.tajchert.trefoil.ui.inspectorNotice
@@ -235,12 +237,14 @@ class SidePanelTest {
     @Test fun theInspectedConversationNeverWritesAndLeavesTheSelectedThreadsOwnStateBehind() {
         val own = InspectorThread("child", SideThreadKind.SideChat, ready = true, messages = listOf(ConversationMessage("m", "assistant", "inspected")), activeRunId = "run")
         val selected = ClientState(selectedThreadId = "parent", canWrite = true, canWriteThreads = true, busy = true, canStop = true, canSteer = true, queueHeld = true,
+            runResume = RunResume("r"), forkPoint = ThreadForkPoint("parent", "r", "p"),
             messages = listOf(ConversationMessage("p", "user", "parent row")), inspector = own)
         val derived = inspectorConversationState(selected, own, "child")
         assertEquals("child", derived.selectedThreadId)
         assertEquals(listOf("m"), derived.messages.map { it.id })
         assertEquals("run", derived.activeRunId)
         assertTrue(!derived.canWrite && !derived.canWriteThreads && !derived.busy && !derived.canStop && !derived.canSteer && !derived.queueHeld)
+        assertTrue(derived.runResume == null && derived.forkPoint == null)
         // A snapshot of another thread contributes no rows.
         assertEquals(emptyList<ConversationMessage>(), inspectorConversationState(selected, own, "other").messages)
         assertEquals("Read-only here · maximize to reply", inspectorNotice(SideThreadKind.SideChat))

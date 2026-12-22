@@ -27,6 +27,9 @@ internal data class ThreadPresentation(
     val modelSelection: JsonObject?,
     val modelOptions: ModelOptionValues,
     val providerLocked: Boolean,
+    /** Resume and fork as the projection allows them; shown only once the thread is live. */
+    val runResume: RunResume? = null,
+    val forkPoint: ThreadForkPoint? = null,
 ) {
     /** The rows this thread holds in memory: what the cache budget counts. */
     val rows: Int get() = messages.size + activities.size
@@ -61,7 +64,8 @@ internal fun threadPresentation(value: JsonObject): ThreadPresentation {
         runtimeMode = RuntimeMode.fromWire(thread.string("runtimeMode")),
         modelSelection = thread["modelSelection"] as? JsonObject,
         modelOptions = modelOptionValues(thread.obj("modelSelection")["options"]),
-        providerLocked = providerLocked(value))
+        providerLocked = providerLocked(value),
+        runResume = runResume(value), forkPoint = threadForkPoint(value, items))
 }
 
 /**

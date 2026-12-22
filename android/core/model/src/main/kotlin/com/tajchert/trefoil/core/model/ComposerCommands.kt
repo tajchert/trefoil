@@ -165,6 +165,11 @@ sealed interface ComposerMenuItem {
         override val key: String get() = "cmd:$alias"
     }
 
+    /** `/fork`: forks from the last response as soon as it is chosen. */
+    data object Fork : ComposerMenuItem {
+        override val key: String get() = "cmd:fork"
+    }
+
     data class Command(val command: ProviderSlashCommand) : ComposerMenuItem {
         override val key: String get() = "pcmd:${command.name}"
     }
@@ -192,7 +197,8 @@ fun ProviderSkill.sourceKind(): SkillSourceKind {
  * [atMessageStart]: the trigger starts the message (offset 0, no quote or thread-reference chips). [hasConversation]:
  * the thread has a conversation to compact. [hasThread]: the composer belongs to an existing thread. [driver]: the
  * selected provider's driver (`codex`, `claudeAgent`, ...). [offersSideChat]: `/side` and `/btw` can start a side chat
- * here. [offersModel]: the model picker can open now (not, say, during a turn), so `/model` is offered.
+ * here. [offersModel]: the model picker can open now (not, say, during a turn), so `/model` is offered. [offersFork]: the
+ * thread can be forked now and the draft holds nothing but words, so `/fork` is offered.
  */
 data class ComposerMenuContext(
     val atMessageStart: Boolean,
@@ -201,14 +207,15 @@ data class ComposerMenuContext(
     val driver: String?,
     val offersSideChat: Boolean = false,
     val offersModel: Boolean = true,
+    val offersFork: Boolean = false,
 )
 
 private const val SKILL_MENU_LIMIT = 20
 
 /**
  * The menu rows for [trigger]. Slash: `/model` (anywhere, while the picker can open), then at the message start only
- * `/side` and `/btw` (where side chats are offered) and the
- * provider's commands matching the query (minus `compact` without a conversation, codex `feedback` without a thread, and
+ * `/side` and `/btw` (where side chats are offered), `/fork` (where a fork is) and the
+ * provider's commands (never its own `fork`) matching the query (minus `compact` without a conversation, codex `feedback` without a thread, and
  * commands that duplicate a skill), then the ranked skills (mid-message too). Skill (`$`): up to 20 ranked skills.
  */
 fun composerMenuItems(trigger: ComposerTrigger, catalog: ProviderCommandCatalog?, context: ComposerMenuContext): List<ComposerMenuItem> {
@@ -226,10 +233,12 @@ private fun slashMenuItems(query: String, commands: List<ProviderSlashCommand>, 
     // Providers expand commands only at the start of a message.
     if (context.atMessageStart) {
         if (context.offersSideChat) for (alias in listOf("side", "btw")) if (alias.contains(query)) items += ComposerMenuItem.SideChat(alias)
+        if (context.offersFork && "fork".contains(query)) items += ComposerMenuItem.Fork
         // Claude Code lists each user-invocable skill as a native command too; the skill row stands for it.
         val skillNames = visibleSkills.mapTo(HashSet()) { it.name.trim().lowercase() }
         for (command in commands) {
             if (!command.name.lowercase().contains(query)) continue
+            if (command.name.trim().lowercase() == "fork") continue
             if (command.name == "compact" && !context.hasConversation) continue
             if (command.name == "feedback" && context.driver == "codex" && !context.hasThread) continue
             if (command.name.trim().lowercase() in skillNames) continue
@@ -341,19 +350,20 @@ internal fun scoreSubsequenceMatch(value: String, query: String): Int? {
     return null
 }
 
-/** The composer after choosing a row: new [text] and [cursor]; [openModelPicker] for `/model`. */
-data class ComposerMenuSelection(val text: String, val cursor: Int, val openModelPicker: Boolean = false)
+/** The composer after choosing a row: new [text] and [cursor]; [openModelPicker] for `/model`, [fork] for `/fork`. */
+data class ComposerMenuSelection(val text: String, val cursor: Int, val openModelPicker: Boolean = false, val fork: Boolean = false)
 
 /**
  * Replaces [trigger]'s range with the chosen row: `/name ` for commands and side chats, `$name ` for skills (the server
  * translates it per provider), absorbing one space already after the range; the caret lands after the insert. `/model`
- * only removes the trigger and asks for the model picker.
+ * only removes the trigger and asks for the model picker, `/fork` likewise asks for a fork.
  */
 fun applyComposerMenuSelection(text: String, trigger: ComposerTrigger, item: ComposerMenuItem): ComposerMenuSelection {
     val start = trigger.rangeStart.coerceIn(0, text.length)
     val end = trigger.rangeEnd.coerceIn(start, text.length)
     val replacement = when (item) {
         ComposerMenuItem.Model -> return ComposerMenuSelection(text.substring(0, start) + text.substring(end), start, openModelPicker = true)
+        ComposerMenuItem.Fork -> return ComposerMenuSelection(text.substring(0, start) + text.substring(end), start, fork = true)
         is ComposerMenuItem.SideChat -> "/${item.alias} "
         is ComposerMenuItem.Command -> "/${item.command.name} "
         is ComposerMenuItem.Skill -> "$${item.skill.name} "

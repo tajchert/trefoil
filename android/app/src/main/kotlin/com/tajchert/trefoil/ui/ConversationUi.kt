@@ -161,6 +161,8 @@ internal fun Conversation(
     readOnlyNotice: String? = null,
     /** `/side <question>`: whether a start is in flight, its result, and the calls; see [sideChatQuestion]. */
     sideChat: SideChatUi = SideChatUi(),
+    /** `/fork` and "Fork from this response": whether one is in flight, the thread it created, and the calls. */
+    fork: ForkUi = ForkUi(),
     /** A thread reference waiting to be put into this conversation's composer ("Add to chat"); [onThreadReferenceInserted] once it was handled. */
     threadReferenceInsert: ThreadReferenceInsert? = null,
     onThreadReferenceInserted: () -> Unit = {},
@@ -416,6 +418,24 @@ internal fun Conversation(
         }
         sideChat.consume()
     }
+    // `/fork`: the new thread opens only if this conversation asked for it and was not left since; otherwise it just shows up in the list.
+    var forkSubmitted by remember(environmentId, composerKey) { mutableStateOf(false) }
+    val canFork = !readOnly && forkAvailable(state, draft != null)
+    fun startFork(): Boolean {
+        if (readOnly || draft != null || fork.state.inFlight) return false
+        if (!canFork) { sideNotice = FORK_UNAVAILABLE; return false }
+        sideNotice = null
+        forkSubmitted = true
+        fork.start()
+        return true
+    }
+    LaunchedEffect(fork.state.created) {
+        val created = fork.state.created ?: return@LaunchedEffect
+        val opens = forkSubmitted && created.environmentId == environmentId && created.sourceThreadId == state.selectedThreadId
+        forkSubmitted = false
+        fork.consume()
+        if (opens) openSideChat?.invoke(created.threadId)
+    }
     // "Add to chat": the reference goes into this thread's draft once, after the stored draft has loaded, and only into the composer it was meant for.
     val noRoomForReference = stringResource(R.string.thread_reference_error_no_room)
     LaunchedEffect(threadReferenceInsert, composerDrafts.loaded, draft != null) {
@@ -579,6 +599,11 @@ internal fun Conversation(
     val onComposerSend = remember { { mode: FollowUpMode? -> latestComposerSend(mode) } }
     val latestStartSideChat by rememberUpdatedState<(String) -> Unit>({ question -> startSideChat(question) })
     val onComposerSideChat = remember { { question: String -> latestStartSideChat(question) } }
+    val latestStartFork by rememberUpdatedState<() -> Boolean>({ startFork() })
+    val onComposerFork = remember { { latestStartFork() } }
+    val onForkReply = remember { { latestStartFork(); Unit } }
+    val forkReply = state.forkPoint?.takeIf { !readOnly && draft == null && thread?.isProviderNativeSubagentThread() != true }
+        ?.let { ForkReply(it.messageId, canFork && !fork.state.inFlight, onForkReply) }
     val latestInterrupt by rememberUpdatedState(interrupt)
     val onComposerStop = remember { { latestInterrupt() } }
     // Server history row: above the loaded rows once the client window shows all of them. Never in a new-thread draft.
@@ -638,7 +663,7 @@ internal fun Conversation(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val layout = remember(maxWidth) { conversationLayoutFor(maxWidth.value) }
         val compactHeight = LocalCompactHeight.current
-        CompositionLocalProvider(LocalFileDownloadUi provides fileDownloadUi, LocalContentColor provides c.text, LocalConversationLayout provides layout, LocalAssistantCiting provides assistantCiting, LocalThreadReferenceLinks provides referenceLinks, LocalMcpSignIn provides mcpSignIn, LocalRequestCards provides requestCards, LocalSecretDrafts provides secretDrafts) {
+        CompositionLocalProvider(LocalFileDownloadUi provides fileDownloadUi, LocalContentColor provides c.text, LocalConversationLayout provides layout, LocalAssistantCiting provides assistantCiting, LocalForkReply provides forkReply?.takeIf { selectedHandoff?.closesComposer != true }, LocalThreadReferenceLinks provides referenceLinks, LocalMcpSignIn provides mcpSignIn, LocalRequestCards provides requestCards, LocalSecretDrafts provides secretDrafts) {
             val citedMessage = citingMessageId?.let { id -> state.messages.find { it.id == id && it.role == "assistant" && !it.streaming } }
             if (citedMessage != null && citeEnvironment != null && citeThread != null) {
                 CiteSheet(remember(citedMessage.text, fileDownloadUi.imageLoader != null) { renderedAssistantText(citedMessage.text, fileDownloadUi.imageLoader != null) }, { citingMessageId = null }) { selector, comment ->
@@ -737,7 +762,7 @@ internal fun Conversation(
                     }
                     else ConversationComposer(composerState, draft, text, onComposerText, submitted != null, stopPending, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, onSetEnvMode = onSetEnvMode,
                         stop = onComposerStop, onSend = onComposerSend, canWriteNow = rawState.canWrite, queueBusy = stopKey(state.environment?.id, state.selectedThreadId) in queueOperationKeys, onCancelQueued = onCancelQueued, onSteerQueued = onSteerQueued, onReorderQueued = onReorderQueued, onResumeQueue = onResumeQueue, promptSuggestions = promptSuggestions, commands = commands,
-                        sideInFlight = sideChat.inFlight, sideNotice = sideNotice, onStartSideChat = onComposerSideChat, sendHeldNotice = WORKSPACE_MISSING_SEND_NOTICE.takeIf { workspaceHold } ?: attachmentHold,
+                        sideInFlight = sideChat.inFlight, sideNotice = sideNotice, onStartSideChat = onComposerSideChat, forkAvailable = canFork, forkInFlight = fork.state.inFlight, onFork = onComposerFork, sendHeldNotice = WORKSPACE_MISSING_SEND_NOTICE.takeIf { workspaceHold } ?: attachmentHold,
                         latestState = latestStateProvider)
                 }
             }
@@ -841,6 +866,8 @@ internal fun ConversationComposer(
     promptSuggestions: PromptSuggestionUi = PromptSuggestionUi(),
     /** `/side`: a start is in flight; the last failure to show; and how to start one with the question the composer holds. */
     sideInFlight: Boolean = false, sideNotice: String? = null, onStartSideChat: (String) -> Unit = {},
+    /** `/fork`: whether the thread can be forked, whether a fork is in flight, and how to start one (false when it did not start). */
+    forkAvailable: Boolean = false, forkInFlight: Boolean = false, onFork: () -> Boolean = { false },
     /** Non-null holds every send (the primary button except Stop, steering and "Send now" of queued messages) and says why. */
     sendHeldNotice: String? = null,
     /** Non-null while a pending request's question is answered here: the field edits that answer and the button steps through the questions. */
@@ -870,9 +897,17 @@ internal fun ConversationComposer(
     val sideQuestion = if (answerMode != null) null else sideChatQuestion(fullText, state, draft != null)
     val resolved = if (sideQuestion != null) ComposerButton(ComposerPrimary.Send, state.canWrite && sideQuestion.isNotBlank() && !sideInFlight && !waiting)
         else resolveComposerButton(state, draft != null, fullText, waiting, stopPending)
-    val button = if (sendHeldNotice != null) heldComposerButton(resolved, state, stopPending) else resolved
-    val send: (FollowUpMode?) -> Unit = { mode -> if (answerMode != null) answerMode.onAdvance() else if (sideQuestion != null) onStartSideChat(sideQuestion) else onSend(mode) }
-    val canSendKey = if (answerMode != null) answerMode.canAdvance else button.enabled && button.action != ComposerPrimary.Stop
+    // `/fork` as the whole message forks the thread instead of sending; with attachments it is an ordinary message.
+    val composerAttachments = LocalComposerAttachments.current
+    val hasAttachments = composerAttachments.of(state.environment?.id?.let { environment -> state.selectedThreadId?.let { ComposerDraftKey.Reply(environment, it) } }).isNotEmpty()
+    val forkTyped = draft == null && answerMode == null && !hasAttachments && isForkCommand(fullText)
+    val button = when {
+        forkTyped -> ComposerButton(ComposerPrimary.Send, state.canWrite && !forkInFlight && !waiting)
+        sendHeldNotice != null -> heldComposerButton(resolved, state, stopPending)
+        else -> resumeComposerButton(resolved, state, draft != null, fullText.isBlank() && !hasAttachments, waiting, queueBusy || !canWriteNow) ?: resolved
+    }
+    val send: (FollowUpMode?) -> Unit = { mode -> if (answerMode != null) answerMode.onAdvance() else if (forkTyped) { if (onFork()) onFullText("") } else if (sideQuestion != null) onStartSideChat(sideQuestion) else onSend(mode) }
+    val canSendKey = if (answerMode != null) answerMode.canAdvance else button.enabled && button.action != ComposerPrimary.Stop && button.action != ComposerPrimary.Resume
     // The field edits a TextFieldValue (selection, IME composition) that follows the caller's text: a change made elsewhere
     // (a settled send clears it, a restored draft fills it) replaces the value and puts the cursor at the end.
     // Only the caret is saved, never the text (that is the caller's draft), so a rotation or fold keeps the cursor where it was.
@@ -923,7 +958,7 @@ internal fun ConversationComposer(
     // selection); Escape or Back hides the list for that trigger until it changes, and it goes away with the trigger. An answer takes none.
     val menuTarget = composerCatalogTarget(state, draft)
     val menu = rememberComposerMenu(value, answerMode == null, commands, state.environment?.id, menuTarget) { trigger ->
-        composerMenuContext(trigger, split, state, draft, menuTarget?.instanceId)
+        composerMenuContext(trigger, split, state, draft, menuTarget?.instanceId, forkAvailable = forkAvailable && !forkInFlight && !hasAttachments)
     }
     var modelPickerRequests by remember { mutableIntStateOf(0) }
     fun selectMenuItem(item: ComposerMenuItem) {
@@ -931,8 +966,10 @@ internal fun ConversationComposer(
         val selection = applyComposerMenuSelection(value.text, trigger, item)
         // The row is only offered while the picker can open; recheck so a state change since cannot eat the trigger for nothing.
         if (selection.openModelPicker && !composerModelPickerAvailable(state)) return
+        if (selection.fork && (!forkAvailable || forkInFlight)) return
         edited(composerSelectionValue(selection))
-        if (selection.openModelPicker) { keyboard?.hide(); modelPickerRequests++ } else focus.requestFocus()
+        if (selection.fork) onFork()
+        else if (selection.openModelPicker) { keyboard?.hide(); modelPickerRequests++ } else focus.requestFocus()
     }
     var dragX by remember { mutableFloatStateOf(0f) }
     // 0 -> 1 while an accepted suggestion turns from ghost colour into the draft's colour.
@@ -1047,7 +1084,7 @@ internal fun ConversationComposer(
                             if (sideQuestion == null) AttachButton(dictationKey)
                             DictationMicButton(dictationTarget, enabled = true,
                                 hints = { dictationHintInput(latestState(), dictationKey!!, value.text.substring(0, value.selection.min.coerceIn(0, value.text.length))) })
-                            PrimaryComposerButton(button, state.canSteer, stop, send)
+                            PrimaryComposerButton(button, state.canSteer, stop, send, onResumeQueue)
                         }
                     }
                 }
@@ -1100,10 +1137,10 @@ private fun AnswerComposerButton(mode: AnswerComposerMode) {
     }
 }
 
-/** Stop, Send, Steer or Queue. While a follow-up can be sent, a long press offers both delivery modes. */
+/** Stop, Send, Steer, Queue or Resume. While a follow-up can be sent, a long press offers both delivery modes. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PrimaryComposerButton(button: ComposerButton, canSteer: Boolean, stop: () -> Unit, onSend: (FollowUpMode?) -> Unit) {
+private fun PrimaryComposerButton(button: ComposerButton, canSteer: Boolean, stop: () -> Unit, onSend: (FollowUpMode?) -> Unit, resume: () -> Unit) {
     val c = Tf.colors
     var menu by remember { mutableStateOf(false) }
     val (icon, container, content) = when (button.action) {
@@ -1111,6 +1148,7 @@ private fun PrimaryComposerButton(button: ComposerButton, canSteer: Boolean, sto
         ComposerPrimary.Steer -> Triple(TfIcons.Steer, c.accent, c.onAccent)
         ComposerPrimary.Queue -> Triple(TfIcons.Queue, c.accent, c.onAccent)
         ComposerPrimary.Send -> Triple(TfIcons.Send, c.accent, c.onAccent)
+        ComposerPrimary.Resume -> Triple(TfIcons.Play, c.accent, c.onAccent)
     }
     // The menu only makes sense while a follow-up can be sent: close it when the run ends or writes stop.
     LaunchedEffect(button.offersAlternate, button.enabled) { if (!button.offersAlternate || !button.enabled) menu = false }
@@ -1122,7 +1160,11 @@ private fun PrimaryComposerButton(button: ComposerButton, canSteer: Boolean, sto
                     enabled = button.enabled,
                     onLongClickLabel = if (button.offersAlternate) "Choose steer or queue" else null,
                     onLongClick = if (button.offersAlternate) ({ menu = true }) else null,
-                    onClick = { if (button.action == ComposerPrimary.Stop) stop() else onSend(button.action.followUp) },
+                    onClick = { when (button.action) {
+                        ComposerPrimary.Stop -> stop()
+                        ComposerPrimary.Resume -> resume()
+                        else -> onSend(button.action.followUp)
+                    } },
                 )) {
             Box(contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(22.dp)) }
         }
@@ -1152,7 +1194,7 @@ internal fun QueuedMessagesStrip(state: ClientState, canWrite: Boolean, onCancel
         Column(Modifier.padding(vertical = 4.dp)) {
             if (state.queueHeld) Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Queue paused", Modifier.weight(1f), style = TrefoilType.meta, color = c.amber)
-                TextButton(onClick = onResume, enabled = canSendNow) { Text("Resume") }
+                TextButton(onClick = onResume, enabled = canSendNow && state.runResume?.blocked != true) { Text("Resume") }
             }
             Column(Modifier.heightIn(max = QUEUE_STRIP_MAX_HEIGHT).verticalScroll(rememberScrollState())) {
                 state.queuedMessages.forEachIndexed { index, queued ->

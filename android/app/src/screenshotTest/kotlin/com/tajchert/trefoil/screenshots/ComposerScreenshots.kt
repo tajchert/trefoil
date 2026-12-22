@@ -1,6 +1,7 @@
 package com.tajchert.trefoil.screenshots
 
 import android.content.res.Configuration
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -17,7 +18,12 @@ import com.tajchert.trefoil.core.model.ComposerTriggerKind
 import com.tajchert.trefoil.core.model.ProviderSkill
 import com.tajchert.trefoil.core.model.ProviderSlashCommand
 import com.tajchert.trefoil.ui.ComposerCommandMenu
+import com.tajchert.trefoil.core.model.ConversationMessage
 import com.tajchert.trefoil.core.model.ConversationRun
+import com.tajchert.trefoil.core.model.RunResume
+import com.tajchert.trefoil.ui.ForkReply
+import com.tajchert.trefoil.ui.LocalForkReply
+import com.tajchert.trefoil.ui.MessageRow
 import com.tajchert.trefoil.core.model.PromptSuggestion
 import com.tajchert.trefoil.ui.PromptSuggestionUi
 import com.tajchert.trefoil.ui.adaptive.LocalCompactHeight
@@ -348,3 +354,45 @@ fun Composer_CommandMenu_Loading_Light() = CommandMenu(ComposerTriggerKind.Slash
 @Preview(showBackground = true, widthDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 fun Composer_CommandMenu_Loading_Dark() = CommandMenu(ComposerTriggerKind.Slash, emptyList(), loading = true, dark = true)
+
+/** The thread's last run was stopped: the empty composer's button resumes it. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400)
+@Composable
+fun Composer_Resume_Light() = Composer(fx.chatState().copy(runResume = RunResume("run-fixture")))
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun Composer_Resume_Dark() = Composer(fx.chatState().copy(runResume = RunResume("run-fixture")), dark = true)
+
+/** `/fo` typed where the thread can be forked. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400)
+@Composable
+fun Composer_CommandMenu_Fork_Light() = CommandMenu(ComposerTriggerKind.Slash, listOf(ComposerMenuItem.Fork))
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun Composer_CommandMenu_Fork_Dark() = CommandMenu(ComposerTriggerKind.Slash, listOf(ComposerMenuItem.Fork), dark = true)
+
+@Composable
+private fun ForkableReply(dark: Boolean) = PinnedTheme(darkTheme = dark) {
+    Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.background) {
+        CompositionLocalProvider(LocalForkReply provides ForkReply("a1", enabled = true, onFork = {})) {
+            Column(Modifier.padding(16.dp)) { MessageRow(ConversationMessage("a1", "assistant", "The tests pass now."), stacked = false, showMetadata = true, readAloud = null) }
+        }
+    }
+}
+
+/** The last completed reply carries the fork button after its other actions. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400)
+@Composable
+fun Conversation_ForkableReply_Light() = ForkableReply(dark = false)
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun Conversation_ForkableReply_Dark() = ForkableReply(dark = true)

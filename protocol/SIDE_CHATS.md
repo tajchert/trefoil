@@ -69,6 +69,22 @@ Each command is sent once, through the mutation path. Nothing is replayed.
 
 The call returns the new thread id. The selected thread stays selected, and the new side chat is not opened automatically.
 
+## Forking a thread (`forkThread`)
+
+`/fork` and "Fork from this response" send the same `thread.fork`, without `sideChat`, at the run of the last completed
+assistant reply:
+
+```json
+{"type":"thread.fork","commandId":"<uuid>","createdBy":"user","creationSource":"mobile","sourceThreadId":"<thread that ran the reply>",
+ "targetThreadId":"<client uuid>","sourcePoint":{"type":"run","runId":"<run>"},"title":"<source title> fork"}
+```
+
+- `ClientState.forkPoint` (`threadForkPoint`) is null, and nothing is sent, when: the thread is archived; a request is pending; the
+  reply's run is still going (`waiting` and ended runs are fine); or the agent supports neither a fork from a turn with strong native ids nor a full
+  thread handoff. Missing capabilities allow it, as upstream. An inherited reply forks its own source thread.
+- Sent once. After the receipt the client waits up to 10 s for the shell to list the thread. If it does not, the error says the
+  fork was created; nothing is deleted or resent.
+
 ## Thread context records and references
 
 ### Marker in the composer text

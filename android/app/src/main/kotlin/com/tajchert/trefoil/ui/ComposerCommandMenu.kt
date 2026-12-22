@@ -107,11 +107,12 @@ internal fun composerMenuTrigger(value: TextFieldValue): ComposerTrigger? =
 /**
  * Message-level commands (`/side`, provider commands) only complete at the very start of the words with no quote or thread
  * chip before them: a chip makes the words a continuation, not a message start. `/side` and `/btw` are offered only where a
- * side chat can start ([sideChatsAvailable]); `/model` only while the model picker can open ([modelPickerAvailable]).
+ * side chat can start ([sideChatsAvailable]); `/model` only while the model picker can open ([modelPickerAvailable]); `/fork`
+ * only while the thread can be forked ([forkAvailable]).
  */
 internal fun composerMenuContext(
     trigger: ComposerTrigger, parts: ComposerParts, state: ClientState, draft: ThreadDraft?, instanceId: String?,
-    modelPickerAvailable: Boolean = composerModelPickerAvailable(state),
+    modelPickerAvailable: Boolean = composerModelPickerAvailable(state), forkAvailable: Boolean = false,
 ): ComposerMenuContext =
     ComposerMenuContext(
         atMessageStart = trigger.rangeStart == 0 && parts.citations.isEmpty() && parts.references.isEmpty(),
@@ -120,6 +121,7 @@ internal fun composerMenuContext(
         driver = instanceId?.let { id -> state.providers.firstOrNull { it.instanceId == id }?.driver },
         offersSideChat = sideChatsAvailable(state, draft != null),
         offersModel = modelPickerAvailable,
+        offersFork = forkAvailable,
     )
 
 /** Whether the composer's model pill (and so `/model`) can open the picker: models are loading, or writable and listed. */
@@ -234,10 +236,11 @@ internal enum class ComposerMenuIcon { Command, App, Project, Personal, System, 
 /** One row as shown: [prefix] is the muted lead of a skill in the slash menu, [description] may be empty. */
 internal data class ComposerMenuRow(val key: String, val icon: ComposerMenuIcon, val prefix: String?, val label: String, val description: String)
 
-/** The row for [item] in the menu opened by [kind]; [modelDescription] and [sideDescription] describe the two built-in commands. */
-internal fun composerMenuRow(item: ComposerMenuItem, kind: ComposerTriggerKind, modelDescription: String, sideDescription: String, skillPrefix: String = "skill:"): ComposerMenuRow = when (item) {
+/** The row for [item] in the menu opened by [kind]; [modelDescription], [sideDescription] and [forkDescription] describe the built-in commands. */
+internal fun composerMenuRow(item: ComposerMenuItem, kind: ComposerTriggerKind, modelDescription: String, sideDescription: String, skillPrefix: String = "skill:", forkDescription: String = ""): ComposerMenuRow = when (item) {
     is ComposerMenuItem.Model -> ComposerMenuRow(item.key, ComposerMenuIcon.Command, null, "/model", modelDescription)
     is ComposerMenuItem.SideChat -> ComposerMenuRow(item.key, ComposerMenuIcon.Command, null, "/${item.alias}", sideDescription)
+    is ComposerMenuItem.Fork -> ComposerMenuRow(item.key, ComposerMenuIcon.Command, null, "/fork", forkDescription)
     is ComposerMenuItem.Command -> ComposerMenuRow(item.key, ComposerMenuIcon.Command, null, "/${item.command.name}", item.command.description ?: item.command.inputHint ?: "")
     is ComposerMenuItem.Skill -> ComposerMenuRow(
         item.key,
@@ -272,6 +275,7 @@ internal fun ComposerCommandMenu(kind: ComposerTriggerKind, items: List<Composer
     val header = stringResource(if (kind == ComposerTriggerKind.Slash) R.string.composer_menu_commands else R.string.composer_menu_skills)
     val modelDescription = stringResource(R.string.composer_menu_model_description)
     val sideDescription = stringResource(R.string.composer_menu_side_description)
+    val forkDescription = stringResource(R.string.composer_menu_fork_description)
     val skillPrefix = stringResource(R.string.composer_menu_skill_prefix)
     Surface(modifier.fillMaxWidth().testTag("composer-command-menu"), shape = RoundedCornerShape(16.dp), color = c.s1, contentColor = c.text, border = BorderStroke(1.dp, c.line)) {
         Column {
@@ -287,7 +291,7 @@ internal fun ComposerCommandMenu(kind: ComposerTriggerKind, items: List<Composer
             } else {
                 LazyColumn(Modifier.heightIn(max = MenuMaxHeight)) {
                     itemsIndexed(items, key = { _, item -> item.key }) { index, item ->
-                        val row = composerMenuRow(item, kind, modelDescription, sideDescription, skillPrefix)
+                        val row = composerMenuRow(item, kind, modelDescription, sideDescription, skillPrefix, forkDescription)
                         ComposerCommandRow(row) { onSelect(item) }
                         if (index < items.lastIndex) HorizontalDivider(color = c.line)
                     }

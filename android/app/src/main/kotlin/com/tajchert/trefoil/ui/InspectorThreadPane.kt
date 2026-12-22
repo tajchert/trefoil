@@ -85,7 +85,7 @@ internal fun inspectorConversationState(state: ClientState, inspector: Inspector
         selectedThreadId = threadId,
         messages = own?.messages.orEmpty(), activities = own?.activities.orEmpty(), requests = own?.requests.orEmpty(),
         runs = own?.runs.orEmpty(), attempts = own?.attempts.orEmpty(), subagents = own?.subagents.orEmpty(), activeRunId = own?.activeRunId,
-        backgroundWork = emptyList(), queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false,
+        backgroundWork = emptyList(), queuedMessages = emptyList(), queueHeld = false, runResume = null, forkPoint = null, canSteer = false, canStop = false,
         promptSuggestion = null, selectedRuntimeMode = null, selectedModel = null, selectedModelOptions = emptyMap(), selectedProviderLocked = false,
         busy = false, canWrite = false, canWriteThreads = false, settlementUndo = null,
     )

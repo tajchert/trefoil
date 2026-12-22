@@ -105,6 +105,7 @@ object TfIcons {
     /** Two people: the thread's agents. */
     val Agents by lazy { strokeIcon("agents", circle(9f, 8f, 3f), "M3 20a6 6 0 0 1 12 0", circle(17f, 9f, 2.4f), "M16.5 14.2A5 5 0 0 1 21 19") }
     val Stop by lazy { strokeIcon("stop", filled = listOf(rect(5f, 5f, 14f, 14f, 3f))) }
+    val Play by lazy { strokeIcon("play", filled = listOf("M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z")) }
     val Close by lazy { strokeIcon("close", "M6 6l12 12M18 6L6 18") }
     val Check by lazy { strokeIcon("check", "M5 12l5 5 9-10") }
     /** Access / runtime mode. */

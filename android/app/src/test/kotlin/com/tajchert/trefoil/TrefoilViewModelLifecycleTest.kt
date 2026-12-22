@@ -89,6 +89,26 @@ class TrefoilViewModelLifecycleTest {
         assertEquals(setOf("fixture:thread"), model.queueOperationPending.value)
     }
 
+    @Test fun resumeContinuesAStoppedRunOnceInsteadOfOnlyReleasingTheQueue() {
+        T3Client::class.java.getDeclaredField("authorized").apply { isAccessible = true }.setBoolean(client, true)
+        mutable.value = mutable.value.copy(runResume = RunResume("run-stopped"))
+        model.resumeQueue()
+        model.resumeQueue()
+        advance(500)
+        assertEquals(1, sent.count { it.contains("manualContinuationOfRunId") && it.contains("run-stopped") })
+        assertEquals("the queue waits for the continuation's outcome", 0, sent.count { it.contains("queue.resume") })
+    }
+
+    @Test fun aSecondForkWhileOneIsInFlightSendsNothing() {
+        T3Client::class.java.getDeclaredField("authorized").apply { isAccessible = true }.setBoolean(client, true)
+        mutable.value = mutable.value.copy(forkPoint = ThreadForkPoint("thread", "run-1", "msg-1"))
+        model.forkThread()
+        model.forkThread()
+        advance(500)
+        assertEquals(1, sent.count { it.contains("thread.fork") })
+        assertTrue(model.fork.value.inFlight)
+    }
+
     @Test fun stalePongReconnectsEvenWhenStateIsConnected() {
         model.pause()
         setPongAge(20_001)

@@ -3,8 +3,8 @@ package com.tajchert.trefoil.ui
 import com.tajchert.trefoil.core.model.ClientState
 import kotlinx.coroutines.flow.StateFlow
 
-/** What a queue command changes: the rows waiting, and whether the queue is held. */
-internal fun ClientState.queueSignature(): List<Any> = listOf(queueHeld, queuedMessages.map { Pair(it.runId, it.canSendNow) })
+/** What a queue command changes: the rows waiting, whether the queue is held, and the run Resume continues. */
+internal fun ClientState.queueSignature(): List<Any> = listOf(queueHeld, runResume?.runId.orEmpty(), queuedMessages.map { Pair(it.runId, it.canSendNow) })
 
 /**
  * One queue operation (Resume, Send now, Remove) in flight per thread. The guard is taken synchronously at the tap, so a

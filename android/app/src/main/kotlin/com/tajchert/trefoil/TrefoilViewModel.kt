@@ -8,6 +8,8 @@ import com.tajchert.trefoil.core.model.*
 import com.tajchert.trefoil.ui.addproject.AddProjectController
 import com.tajchert.trefoil.ui.ComposerSubmission
 import com.tajchert.trefoil.ui.SendOutcome
+import com.tajchert.trefoil.ui.ForkCreated
+import com.tajchert.trefoil.ui.ForkState
 import com.tajchert.trefoil.ui.SideChatResult
 import com.tajchert.trefoil.ui.SideChatState
 import com.tajchert.trefoil.ui.QueueOperationGuard
@@ -1061,6 +1063,9 @@ class TrefoilViewModel internal constructor(
     private val _sideChat = MutableStateFlow(SideChatState())
     /** `/side`: whether a side chat is being started (one at a time) and how the last start came out, until its composer consumes it. */
     internal val sideChat: StateFlow<SideChatState> = _sideChat.asStateFlow()
+    private val _fork = MutableStateFlow(ForkState())
+    /** `/fork`: whether one is being sent (one at a time) and the thread the last one created, until a conversation consumes it. */
+    internal val fork: StateFlow<ForkState> = _fork.asStateFlow()
     /** The selected thread's missing workspace folder (`state`) and its "Check again" read (`checkAgain`); never a mutation. */
     val workspaceRecovery = WorkspaceRecoveryController(viewModelScope, client)
     /** "Change project" (`threads.moveWorkspace`, project and scratch targets); each move is a counted mutation, sent once. */
@@ -1137,6 +1142,23 @@ class TrefoilViewModel internal constructor(
             _sideChat.value = SideChatState(inFlight = false, result = result)
         }
     }
+    internal fun consumeFork() = _fork.update { it.copy(created = null) }
+    /** Forks the selected thread from its last completed reply. Never replayed; a second call while one is in flight is ignored. */
+    internal fun forkThread() {
+        val current = client.state.value
+        val environmentId = current.environment?.id ?: return
+        val sourceId = current.selectedThreadId ?: return
+        val idle = _fork.value
+        if (idle.inFlight || !_fork.compareAndSet(idle, ForkState(inFlight = true))) return
+        viewModelScope.launch {
+            var created: ForkCreated? = null
+            try { created = ForkCreated(environmentId, sourceId, mutationsInFlight.tracked { client.forkThread() }) }
+            catch (e: CancellationException) { coroutineContext.ensureActive(); _notice.value = FORK_UNCERTAIN }
+            catch (_: UncertainOutcomeException) { _notice.value = FORK_UNCERTAIN }
+            catch (e: Exception) { _notice.value = e.message ?: "Could not fork thread." }
+            finally { _fork.value = ForkState(created = created) }
+        }
+    }
     /**
      * Stops the selected thread (run, background work, subagents) and holds its queue. One Stop per thread is in flight at a
      * time, checked here at dispatch: a second tap, or a re-entered conversation, cannot send another.
@@ -1170,7 +1192,10 @@ class TrefoilViewModel internal constructor(
     fun cancelQueued(runId: String) = queueOperation("Could not remove the queued message. Check the queue before trying again.") { client.cancelQueuedMessage(runId) }
     fun steerQueued(runId: String) = queueOperation("Could not send the queued message now. Check the queue before trying again.") { client.steerQueuedMessage(runId) }
     fun reorderQueued(runId: String, beforeRunId: String?) = queueOperation("Could not move the queued message. Check the queue before trying again.") { client.reorderQueuedMessage(runId, beforeRunId) }
-    fun resumeQueue() = queueOperation("Could not resume the queue. Check the thread status before trying again.") { client.resumeQueue() }
+    /** Resume, from the composer or the paused queue: continues a stopped run (which also releases a held queue), else only releases the queue. */
+    fun resumeQueue() =
+        if (client.state.value.runResume != null) queueOperation("Could not resume the thread. Check the thread status before trying again.") { client.resumeThread() }
+        else queueOperation("Could not resume the queue. Check the thread status before trying again.") { client.resumeQueue() }
     fun loadActivity(id: String) = action("Could not load activity output. Reconnect and try again.") { client.loadActivity(id) }
     // A read, never queued or replayed; failures show in the history row from `ClientState.threadHistory`.
     // Leaves the notice alone (a scroll-triggered load must not wipe an unread one) and ignores the Result.
@@ -2144,6 +2169,8 @@ internal class ComposerDraftSettlingClient(private val inner: TrefoilClient, pri
         const val UNCONFIRMED_LAUNCH = "An earlier start of this draft is not confirmed yet. Reconnect so it can be checked, send the original prompt again, or discard the draft."
     }
 }
+
+private const val FORK_UNCERTAIN = "Could not confirm fork. Reconnect and check the thread list before trying again."
 
 /** Counts the mutations [ThreadDraftController] sends, so a route switch can wait for them to settle. */
 internal class MutationTrackingClient(private val inner: TrefoilClient, private val inFlight: AtomicInteger) : TrefoilClient by inner {

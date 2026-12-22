@@ -117,7 +117,7 @@ internal fun providerSessionError(projection: JsonObject): String? {
 private fun endMillis(run: JsonObject): Long = run.trimmed("completedAt")?.let(::instant) ?: Long.MAX_VALUE
 
 /** T3 `latestExecutedRun` with `runRanAfter`: held queues can execute out of ordinal order; unfinished runs count as latest. */
-private fun latestExecutedRun(runs: List<JsonObject>): JsonObject? = runs
+internal fun latestExecutedRun(runs: List<JsonObject>): JsonObject? = runs
     .filterNot { it.string("status") == "queued" || (it.string("status") == "cancelled" && it.trimmed("startedAt") == null) }
     .fold<JsonObject, JsonObject?>(null) { latest, run ->
         if (latest == null) run
@@ -126,7 +126,7 @@ private fun latestExecutedRun(runs: List<JsonObject>): JsonObject? = runs
     }
 
 /** T3 `latestRootProviderFailure`: the newest failed root `error` item of a failed run. */
-private fun latestRootProviderFailure(run: JsonObject, turnItems: List<JsonObject>): JsonObject? {
+internal fun latestRootProviderFailure(run: JsonObject, turnItems: List<JsonObject>): JsonObject? {
     if (run.string("status") != "failed") return null
     return turnItems.filter {
         it.string("type") == "error" && it.string("status") == "failed" && it.string("runId") == run.string("id") &&

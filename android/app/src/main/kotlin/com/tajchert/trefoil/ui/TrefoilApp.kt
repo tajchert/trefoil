@@ -235,6 +235,7 @@ fun TrefoilApp(
     promptSuggestions: PromptSuggestionUi = PromptSuggestionUi(),
     composerCommands: ComposerCommandsUi = ComposerCommandsUi(),
     sideChat: SideChatUi = SideChatUi(),
+    fork: ForkUi = ForkUi(),
     handoff: HandoffUi = HandoffUi(),
     workspace: ThreadWorkspaceUi = ThreadWorkspaceUi(),
     /** "Add project" from the new-thread sheet and clone progress; without actions both stay hidden (previews, tests). */
@@ -841,7 +842,7 @@ fun TrefoilApp(
                                     newThreadEnabled = navModel.entries.newThreadEnabled, onOpenThread = select, onNewThread = { creatingProject = null; creating = true },
                                     leading = if (listHidden) ({ ShowThreadListButton(otherNeedsYou, showList, showListFocus) }) else null,
                                 ) else Conversation(state, onSend, onStop, onRespond, submitMessage = onSubmitMessage, sendOutcomes = sendOutcomes, sendsInFlight = sendsInFlight, onConsumeSendOutcome = onConsumeSendOutcome, stopPendingKeys = stopPendingKeys, queueOperationKeys = queueOperationKeys, onCancelQueued = onCancelQueued, onSteerQueued = onSteerQueued, onReorderQueued = onReorderQueued, onResumeQueue = onResumeQueue, onLoadActivity = onLoadActivity, history = history, onLoadEarlierHistory = onLoadEarlierHistory, composerDrafts = composerDrafts, promptSuggestions = promptSuggestions, commands = composerCommands, fileDownloadUi = fileDownloadUi,
-                                    sideChat = sideChat, handoff = handoff, workspace = workspace, answer = onAnswer, answersPending = answersPending, threadReferenceInsert = referenceInsert, onThreadReferenceInserted = { referenceInsert = null },
+                                    sideChat = sideChat, fork = fork, handoff = handoff, workspace = workspace, answer = onAnswer, answersPending = answersPending, threadReferenceInsert = referenceInsert, onThreadReferenceInserted = { referenceInsert = null },
                                     fileMentionInsert = fileInsert, onFileMentionInserted = { fileInsert = null },
                                     onOpenIssueLink = openIssueLink(canDock),
                                     draft = draft, onSetRuntimeMode = onSetRuntimeMode, onSetEnvMode = onSetEnvMode, onSetModel = onSetModel, onSetModelOption = onSetModelOption, onSetModelFavorite = onSetModelFavorite, sendFailed = sendFailed,

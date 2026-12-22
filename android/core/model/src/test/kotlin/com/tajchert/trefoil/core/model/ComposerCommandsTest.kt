@@ -207,6 +207,20 @@ class ComposerCommandsTest {
         assertEquals(ComposerMenuSelection("", 0, openModelPicker = true), applyComposerMenuSelection("/m", slash("m"), ComposerMenuItem.Model))
     }
 
+    @Test fun forkIsOfferedOnlyWhereItCanRunAndTheProvidersOwnIsHidden() {
+        val catalog = ProviderCommandCatalog("codex", "/repo", listOf(ProviderSlashCommand("fork"), ProviderSlashCommand("Fork ")), emptyList())
+        fun keys(offers: Boolean) = composerMenuItems(slash("fo"), catalog, ComposerMenuContext(atMessageStart = true, hasConversation = true, hasThread = true, driver = "codex", offersModel = false, offersFork = offers)).map { it.key }
+        assertEquals(listOf("cmd:fork"), keys(true))
+        assertEquals(emptyList<String>(), keys(false))
+        assertEquals(ComposerMenuSelection("", 0, fork = true), applyComposerMenuSelection("/fo", slash("fo"), ComposerMenuItem.Fork))
+        assertEquals(ComposerMenuSelection("keep  this", 5, fork = true), applyComposerMenuSelection("keep /fo this", slash("fo", 5), ComposerMenuItem.Fork))
+    }
+
+    @Test fun forkIsACommandOnlyAsTheWholeMessage() {
+        assertTrue(isForkCommand("/fork")); assertTrue(isForkCommand("  /Fork\n"))
+        assertFalse(isForkCommand("/fork now")); assertFalse(isForkCommand("fork")); assertFalse(isForkCommand("/forks"))
+    }
+
     @Test fun selectionClampsStaleRanges() {
         val result = applyComposerMenuSelection("/r", ComposerTrigger(ComposerTriggerKind.Slash, "rev", 0, 9), ComposerMenuItem.Command(ProviderSlashCommand("review")))
         assertEquals(ComposerMenuSelection("/review ", 8), result)
