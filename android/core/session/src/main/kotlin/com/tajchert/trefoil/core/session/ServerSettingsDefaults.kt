@@ -1,5 +1,5 @@
 /*
- * The JSON-encoded `DEFAULT_SERVER_SETTINGS` of T3 Code at 53262fd9d93 (packages/contracts/src/settings.ts, MIT),
+ * The JSON-encoded `DEFAULT_SERVER_SETTINGS` of T3 Code at 9b7e660fe (packages/contracts/src/settings.ts, MIT),
  * pinned so sparse wire settings (`sparseSettings`) rebuild to the full form. Regenerate it together with
  * [SERVER_SETTINGS_DEFAULTS_DIGEST] when the pinned upstream SHA moves (see protocol/CONFIG_SHELL_OPT_INS.md).
  * Copyright (c) 2026 T3 Tools Inc. See licenses/T3-Code-MIT.txt.
@@ -26,7 +26,7 @@ internal const val ENCODED_DEFAULT_SERVER_SETTINGS_JSON: String = """
       "previousWorktreesDirectories": [],
       "responseStreamingMode": "paragraph",
       "agentFeedback": {
-        "mode": "off"
+        "mode": "on-request"
       },
       "enableProviderUpdateChecks": true,
       "autoUpdateProviders": false,
@@ -103,6 +103,7 @@ internal const val ENCODED_DEFAULT_SERVER_SETTINGS_JSON: String = """
       "promptSuggestionsEnabled": true,
       "backgroundCompactionEnabled": false,
       "mcpGatewayEnabled": false,
+      "eagerMcpServers": [],
       "dismissedMcpSignIns": [],
       "disabledAgentMcpServers": [],
       "sidebarAutoSettleKeepPullRequests": false,

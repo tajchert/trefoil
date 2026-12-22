@@ -1,7 +1,7 @@
 /*
  * Sparse settings wire adapted from T3 Code's `encodeSparseServerSettings`, `decodeSparseServerSettings`,
  * `applyServerSettingsWirePatch` (packages/contracts/src/settings.ts) and `canonicalJsonDigest`
- * (packages/contracts/src/canonicalDigest.ts) at 53262fd9d93, MIT.
+ * (packages/contracts/src/canonicalDigest.ts) at 9b7e660fe, MIT.
  * Copyright (c) 2026 T3 Tools Inc. See licenses/T3-Code-MIT.txt.
  */
 package com.tajchert.trefoil.core.session
@@ -15,12 +15,12 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 
 /**
- * Upstream `SERVER_SETTINGS_DEFAULTS_DIGEST` at 53262fd9d93: `canonicalJsonDigest({defaults, nested, legacy})` of
+ * Upstream `SERVER_SETTINGS_DEFAULTS_DIGEST` at 9b7e660fe: `canonicalJsonDigest({defaults, nested, legacy})` of
  * [ENCODED_DEFAULT_SERVER_SETTINGS_JSON], [SPARSE_NESTED_SETTINGS_KEYS] (sorted) and [LEGACY_PROJECT_OVERRIDE_KEYS].
  * The server sends sparse settings only when a client echoes exactly its own digest, so a server with other defaults
  * keeps sending full settings and these pinned defaults are never applied to it.
  */
-internal const val SERVER_SETTINGS_DEFAULTS_DIGEST = "2bd44d3be6f0d002"
+internal const val SERVER_SETTINGS_DEFAULTS_DIGEST = "5f0c4c91809e1934"
 
 /** Keys whose defaults are stripped per sub-key, not as a whole object. */
 internal val SPARSE_NESTED_SETTINGS_KEYS: List<String> =
