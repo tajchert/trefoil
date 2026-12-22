@@ -74,6 +74,16 @@ fun renameThreadGroupWrites(environmentId: String, threads: List<ThreadSummary>,
         if (current.name == name) null else ThreadWrite.Group(ThreadTarget(environmentId, thread.id), current.copy(name = name), current)
     }
 
+/** Pins [members] above the existing pins, keeping their order: keys are handed out from the last to the first. */
+fun pinThreadWrites(environmentId: String, members: List<ThreadSummary>, threads: List<ThreadSummary>): List<ThreadWrite> {
+    var first = threads.filter { it.pinnedAt != null }.mapNotNull { it.pinOrderKey }.minOrNull()
+    return members.asReversed().map { thread ->
+        val key = pinOrderKeyBefore(first)
+        if (key != null) first = key
+        ThreadWrite.Action(ThreadTarget(environmentId, thread.id), ThreadAction.Pin, key)
+    }.asReversed()
+}
+
 /** The group [name] stands for: a listed one with that name (any case), else a new one with [newId]. */
 fun threadGroupNamed(listed: List<ThreadGroup>, name: String, newId: String): ThreadGroup =
     listed.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: ThreadGroup(newId, name)

@@ -20,15 +20,31 @@ import java.util.UUID
 
 /** The overflow of a group heading. */
 @Composable
-internal fun ThreadGroupMenu(heading: String, enabled: Boolean, onRename: () -> Unit, onUngroup: () -> Unit) {
+internal fun ThreadGroupMenu(
+    heading: String, enabled: Boolean, onRename: () -> Unit, onUngroup: () -> Unit,
+    actions: GroupHeadingMenu, configured: Boolean, onPin: () -> Unit, onSettle: () -> Unit, onSnooze: () -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
     Box {
         TfIconButton(TfIcons.More, "Group actions for $heading", { open = true }, iconSize = 18.dp, tint = Tf.colors.muted, tooltip = "Group actions")
         DropdownMenu(open, { open = false }) {
-            DropdownMenuItem(text = { Text("Rename group") }, enabled = enabled, onClick = { open = false; onRename() })
-            DropdownMenuItem(text = { Text("Ungroup") }, enabled = enabled, onClick = { open = false; onUngroup() })
+            ThreadGroupMenuItems(actions, enabled, configured, { open = false }, onPin, onSettle, onSnooze, onRename, onUngroup)
         }
     }
+}
+
+/** The menu's items; split out so previews can render them without a popup. */
+@Composable
+internal fun ThreadGroupMenuItems(
+    actions: GroupHeadingMenu, enabled: Boolean, configured: Boolean, close: () -> Unit,
+    onPin: () -> Unit, onSettle: () -> Unit, onSnooze: () -> Unit, onRename: () -> Unit, onUngroup: () -> Unit,
+) {
+    actions.pin?.let { DropdownMenuItem(text = { Text(it) }, enabled = configured, onClick = { close(); onPin() }) }
+    actions.settle?.let { DropdownMenuItem(text = { Text(it) }, enabled = enabled, onClick = { close(); onSettle() }) }
+    actions.snooze?.let { DropdownMenuItem(text = { Text(it) }, enabled = configured, onClick = { close(); onSnooze() }) }
+    if (actions.pin != null || actions.settle != null || actions.snooze != null) HorizontalDivider()
+    DropdownMenuItem(text = { Text("Rename group") }, enabled = enabled, onClick = { close(); onRename() })
+    DropdownMenuItem(text = { Text("Ungroup") }, enabled = enabled, onClick = { close(); onUngroup() })
 }
 
 /** A tapped row is that very group, even beside another of the same name; a typed name joins a listed match or starts one. */
@@ -74,4 +90,11 @@ internal fun UngroupDialog(name: String, count: Int, enabled: Boolean, onDismiss
             "Older settled threads that are not loaded stay grouped.") },
         confirmButton = { TextButton(enabled = enabled, onClick = onUngroup) { Text("Ungroup") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
+}
+
+
+@Composable
+internal fun GroupSnoozeBlockedDialog(reason: String, onDismiss: () -> Unit) {
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Could not snooze group") }, text = { Text(reason) },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } })
 }

@@ -553,6 +553,9 @@ internal fun ThreadList(
     var addingToGroup by rememberSaveable(state.environment?.id) { mutableStateOf(false) }
     var renamingGroup by rememberSaveable(state.environment?.id) { mutableStateOf<String?>(null) }
     var ungrouping by rememberSaveable(state.environment?.id) { mutableStateOf<String?>(null) }
+    // The threads under the heading being snoozed, and why a group could not snooze.
+    var snoozingGroup by rememberSaveable(state.environment?.id) { mutableStateOf(emptyList<String>()) }
+    var snoozeBlocked by rememberSaveable(state.environment?.id) { mutableStateOf<String?>(null) }
     val liveState by rememberUpdatedState(state)
     fun write(writes: List<ThreadWrite>) {
         selection = emptySet()
@@ -621,7 +624,13 @@ internal fun ThreadList(
                                 onCheck = if (state.environment == null) null else ({ selection = if (thread.id in selection) selection - thread.id else selection + thread.id }),
                                 swipes = swipes,
                                 groupMenu = if (heading == null || selecting || !state.threadGroupsEnabled) null else ({
-                                    ThreadGroupMenu(thread.group?.name.orEmpty(), groupsWritable, onRename = { renamingGroup = outline.groupId }, onUngroup = { ungrouping = outline.groupId })
+                                    val environment = state.environment?.id.orEmpty()
+                                    val members = section.threads.filter { it.group?.id == outline.groupId }
+                                    ThreadGroupMenu(thread.group?.name.orEmpty(), groupsWritable, onRename = { renamingGroup = outline.groupId }, onUngroup = { ungrouping = outline.groupId },
+                                        actions = groupHeadingMenu(section.title, members), configured = groupsWritable && state.threadActionsConfigured,
+                                        onPin = { write(groupPinWrites(environment, section.title, outline.groupId, members, state.threads)) },
+                                        onSettle = { write(groupSettleWrites(environment, section.title, members)) },
+                                        onSnooze = { if (section.title == "Snoozed") write(actionWrites(environment, members, ThreadAction.Wake)) else snoozingGroup = members.map { it.id } })
                                 })) { recents.remember(query); select(thread.id) }
                         }
                         if (section.title == "Settled" && older != null && older.canLoadMore(projectId, state.threads)) {
@@ -649,6 +658,17 @@ internal fun ThreadList(
             if (now.environment?.id == environment) write(actionWrites(environment, now.threads.filter { it.id in picked }, ThreadAction.Snooze, until))
         }
     }
+    if (snoozingGroup.isNotEmpty()) {
+        val picked = snoozingGroup.toSet()
+        SnoozeDialog("Snooze group", enabled = writable && state.threadActionsConfigured, onDismiss = { snoozingGroup = emptyList() }) { until ->
+            val now = liveState
+            if (now.environment?.id != environment) return@SnoozeDialog
+            val members = now.threads.filter { it.id in picked && it.group != null }
+            val blocked = groupSnoozeBlocked(members)
+            if (blocked != null) snoozeBlocked = blocked else write(actionWrites(environment, members, ThreadAction.Snooze, until))
+        }
+    }
+    snoozeBlocked?.let { GroupSnoozeBlockedDialog(it) { snoozeBlocked = null } }
     if (addingToGroup) {
         AddToGroupDialog(listedThreadGroups(state.threads), enabled = groupsWritable && chosen.isNotEmpty(), onDismiss = { addingToGroup = false }) { group ->
             addingToGroup = false

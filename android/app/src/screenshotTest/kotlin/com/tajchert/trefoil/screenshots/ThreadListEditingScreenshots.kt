@@ -2,6 +2,7 @@ package com.tajchert.trefoil.screenshots
 
 import android.content.res.Configuration
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
@@ -13,6 +14,8 @@ import com.android.tools.screenshot.PreviewTest
 import com.tajchert.trefoil.core.model.ClientState
 import com.tajchert.trefoil.core.model.ThreadGroup
 import com.tajchert.trefoil.ui.AddToGroupContent
+import com.tajchert.trefoil.ui.GroupHeadingMenu
+import com.tajchert.trefoil.ui.ThreadGroupMenuItems
 import com.tajchert.trefoil.ui.SwipeAction
 import com.tajchert.trefoil.ui.SwipeActions
 import com.tajchert.trefoil.ui.SwipeActionsSettings
@@ -81,6 +84,28 @@ fun ThreadList_AddToGroup_Light() {
     PinnedTheme(darkTheme = false) {
         DialogBody {
             AddToGroupContent(listOf(launch, ThreadGroup("cleanup", "Release polish")), enabled = true, name = "", onNameChange = {}, onPick = { _ -> })
+        }
+    }
+}
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 360, heightDp = 320)
+@Composable
+fun ThreadList_GroupMenu_Light() {
+    PinnedTheme(darkTheme = false) {
+        DialogBody {
+            Column { ThreadGroupMenuItems(GroupHeadingMenu("Pin group", "Settle group", "Snooze group…"), enabled = true, configured = true, {}, {}, {}, {}, {}, {}) }
+        }
+    }
+}
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 360, heightDp = 320, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun ThreadList_GroupMenu_Dark() {
+    PinnedTheme(darkTheme = true) {
+        DialogBody {
+            Column { ThreadGroupMenuItems(GroupHeadingMenu("Pin group", "Settle group", "Snooze group…"), enabled = true, configured = true, {}, {}, {}, {}, {}, {}) }
         }
     }
 }
