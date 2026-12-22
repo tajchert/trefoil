@@ -292,6 +292,12 @@ class ThreadPresentationTest {
         assertEquals("Back to threads, 3 threads need you", backDescription(3))
     }
 
+    @Test fun aPendingGuestMessageTakesARunningThreadOutOfWorking() {
+        val running = ThreadSummary("t", "p", "Login", "running")
+        assertTrue(threadIsWorking(running))
+        assertFalse(threadIsWorking(running.copy(pendingGuestMessageCount = 1)))
+    }
+
     @Test fun backgroundWorkNeedsUserActionShowsInputNotWorkingAndWakesSnoozeOnlyOnFreshMark() {
         val plain = ThreadSummary("t", "p", "Login", "completed", completionHeldBackgroundWork = true)
         assertTrue(threadIsWorking(plain))

@@ -177,6 +177,7 @@ private fun threadIsSnoozed(thread: ThreadSummary, now: Long): Boolean {
 }
 
 internal fun threadIsWorking(thread: ThreadSummary): Boolean {
+    if (thread.pendingGuestMessageCount > 0) return false
     if (thread.pendingRequestKind != null && thread.pendingRequestKind != "auth_refresh" || thread.backgroundWorkNeedsUserAction || thread.pendingChildRequestKind != null) return false
     val status = if (thread.completionHeldBackgroundWork && thread.status != "failed") "idle" else thread.activityRunStatus ?: thread.status
     val active = status in setOf("preparing", "queued", "starting", "running", "waiting", "working", "streaming")
