@@ -4,6 +4,7 @@ import com.tajchert.trefoil.core.model.*
 import com.tajchert.trefoil.core.protocol.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.*
 import okhttp3.*
 import okhttp3.mockwebserver.*
@@ -165,8 +166,10 @@ class ShellOlderSettledTest {
             client.selectThread("child")
             val (familySocket, familyId, familyPayload) = withTimeout(30_000) { families.receive() }
             assertEquals("child", familyPayload["threadId"]!!.jsonPrimitive.content)
+            assertEquals("Not complete while the read is in flight", emptySet<String>(), client.state.value.olderSettled!!.familiesRead)
             familySocket.send("""{"_tag":"Exit","requestId":"$familyId","exit":{"_tag":"Success","value":{"snapshotSequence":13,"threads":[{"id":"child","projectId":"p","title":"Child","lineage":{"parentThreadId":"recent","relationshipToParent":"subagent","rootThreadId":"recent"}}]}}}""")
-            withTimeout(30_000) { while (client.state.value.threads.none { it.id == "child" }) delay(10) }
+            val withChild = withTimeout(30_000) { client.state.first { state -> state.threads.any { it.id == "child" } } }
+            assertEquals("Marked read in the update that lists the rows", setOf("child"), withChild.olderSettled!!.familiesRead)
 
             // A notification for an omitted thread (an older settled one) opens it once its family confirms it.
             val opening = async { client.selectThreadIn("env", "ancient") }
@@ -181,6 +184,16 @@ class ShellOlderSettledTest {
             goneSocket.send("""{"_tag":"Exit","requestId":"$goneId","exit":{"_tag":"Success","value":{"snapshotSequence":14,"threads":[]}}}""")
             assertFalse(withTimeout(30_000) { missing.await() })
             assertEquals("ancient", client.state.value.selectedThreadId)
+            assertEquals(setOf("child", "ancient"), client.state.value.olderSettled!!.familiesRead)
+
+            // A new snapshot starts over: the open thread's family is read again even though the snapshot lists it.
+            chunk("""{"kind":"snapshot","snapshot":{"snapshotSequence":20,"projects":[{"id":"p","title":"Project"}],"threads":[{"id":"ancient","projectId":"p","title":"Ancient"}],
+                "olderSettled":{"before":"$cut","asOfSequence":20,"counts":[]}}}, {"kind":"synchronized"}""")
+            val (againSocket, againId, againPayload) = withTimeout(30_000) { families.receive() }
+            assertEquals("ancient", againPayload["threadId"]!!.jsonPrimitive.content)
+            assertEquals(emptySet<String>(), client.state.value.olderSettled!!.familiesRead)
+            againSocket.send("""{"_tag":"Exit","requestId":"$againId","exit":{"_tag":"Success","value":{"snapshotSequence":20,"threads":[{"id":"ancient","projectId":"p","title":"Ancient"}]}}}""")
+            withTimeout(30_000) { client.state.first { it.olderSettled?.familiesRead == setOf("ancient") } }
 
             // On-demand rows and slim cursors are never handed to the on-device cache.
             val cached = client.shellCacheEntry("env")!!

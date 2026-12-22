@@ -7,7 +7,7 @@ import org.junit.Test
 class SubagentPresentationTest {
     private fun at(sec: Int) = "2026-06-20T00:00:%02d.000Z".format(sec)
     private fun agent(id: String, status: String = "running", runId: String? = "run-1", startedAt: String? = at(0), updatedAt: String? = at(1), workflow: SubagentWorkflow? = null) =
-        Subagent(id, "thread-1", runId, "app_owned", "codex", childThreadId = "child", prompt = "Do the thing", title = "Worker", status = status, startedAt = startedAt, updatedAt = updatedAt, workflow = workflow)
+        Subagent(id, "thread-1", runId, "app_owned", "codex", childThreadId = "child-$id", prompt = "Do the thing", title = "Worker", status = status, startedAt = startedAt, updatedAt = updatedAt, workflow = workflow)
     private fun run(id: String, status: String, ordinal: Int = id.removePrefix("run-").toInt(), started: Boolean = true) =
         ConversationRun(id, status, startedAt = if (started) at(0) else null, ordinal = ordinal)
     private val finished = run("run-1", "completed")
@@ -116,6 +116,52 @@ class SubagentPresentationTest {
         assertEquals(SubagentPill("1 done", "1 agent done"), subagentPill(r))
     }
 
+    @Test fun aFollowUpInTheSameChildThreadIsOneAgent() {
+        val first = agent("first", "completed", startedAt = at(1)).copy(childThreadId = "child")
+        val followUp = agent("follow-up", startedAt = at(5)).copy(childThreadId = "child")
+        assertEquals("1/1", pill(listOf(active), first, followUp))
+        assertEquals("1/2", pill(listOf(active), first, followUp.copy(childThreadId = "other")))
+        assertEquals(listOf("follow-up"), ids(subagentRoster(listOf(active), listOf(followUp, first))))
+        // A run still going outranks a queued follow-up, in either order.
+        val running = first.copy(id = "running", status = "running")
+        val queued = followUp.copy(id = "queued", status = "pending")
+        assertEquals(listOf("running"), ids(subagentRoster(listOf(active), listOf(running, queued))))
+        assertEquals(listOf("running"), ids(subagentRoster(listOf(active), listOf(queued, running))))
+    }
+
+    @Test fun remoteChildrenAreOnePerMachineAndThread() {
+        fun remote(id: String, env: String, status: String, startedAt: String) = agent(id, status, startedAt = startedAt).copy(childThreadId = null, remoteChild = SubagentRemoteChild(env, "t", "Mini"))
+        val r = subagentRoster(listOf(active), listOf(remote("a", "env-1", "completed", at(1)), remote("b", "env-1", "pending", at(5)), remote("c", "env-1", "running", at(3)), remote("d", "env-2", "completed", at(1))))
+        assertEquals(listOf("c", "d"), ids(r))
+        val plain = agent("x").copy(childThreadId = null)
+        assertEquals("Agents without a thread are never merged", 2, subagentRoster(listOf(active), listOf(plain, plain.copy(id = "y")))!!.subagents.size)
+    }
+
+    @Test fun settledChildrenMissingFromACompleteShellAreHidden() {
+        val agents = listOf(agent("archived", "completed"), agent("kept", "completed"), agent("live"))
+        assertEquals(listOf("live", "kept"), ids(subagentRoster(listOf(active), agents, setOf("child-kept"))))
+        assertEquals("Incomplete hides nothing", 3, subagentRoster(listOf(active), agents, null)!!.subagents.size)
+        assertNull(subagentRoster(listOf(finished), agents.take(1), emptySet()))
+        val remote = agent("remote", "completed").copy(childThreadId = null, remoteChild = SubagentRemoteChild("env", "t", "Mini"))
+        assertEquals("A linked machine's thread is never in this shell", listOf("remote"), ids(subagentRoster(listOf(finished), listOf(remote), emptySet())))
+        // The pill follows the turn whose agents are still listed.
+        val r = subagentRoster(listOf(finished, run("run-2", "completed")), listOf(agent("old", "completed"), agent("gone", "completed", "run-2", updatedAt = at(9))), setOf("child-old"))
+        assertEquals(listOf("old"), ids(r))
+    }
+
+    @Test fun shellIdsAreKnownOnlyOnceTheFamilyWasRead() {
+        val state = ClientState(connection = ConnectionStatus.Connected, shellLive = true, selectedThreadId = "t",
+            threads = listOf(ThreadSummary("t", "p", "T"), ThreadSummary("a", "p", "A", archived = true), ThreadSummary("b", "p", "B", archivedAt = at(1))))
+        assertEquals("A complete shell", setOf("t"), completeShellThreadIds(state))
+        assertNull(completeShellThreadIds(state.copy(shellLive = false)))
+        assertNull(completeShellThreadIds(state.copy(connection = ConnectionStatus.Reconnecting)))
+        assertNull(completeShellThreadIds(state.copy(selectedThreadId = null)))
+        val slim = OlderSettledThreads(at(0), 0L)
+        assertNull(completeShellThreadIds(state.copy(olderSettled = slim)))
+        assertNull(completeShellThreadIds(state.copy(olderSettled = slim.copy(familiesRead = setOf("other")))))
+        assertEquals(setOf("t"), completeShellThreadIds(state.copy(olderSettled = slim.copy(familiesRead = setOf("t")))))
+    }
+
     @Test fun rowTitleRules() {
         val base = agent("a")
         assertEquals("Worker", subagentRowTitle(base))
@@ -199,7 +245,7 @@ class SubagentPresentationTest {
     }
 
     @Test fun openThreadId() {
-        assertEquals("child", subagentOpenThreadId(agent("a")))
+        assertEquals("child-a", subagentOpenThreadId(agent("a")))
         assertNull(subagentOpenThreadId(agent("a").copy(childThreadId = " ")))
         assertNull(subagentOpenThreadId(agent("a").copy(childThreadId = null, remoteChild = SubagentRemoteChild("env", "t", "Box"))))
     }

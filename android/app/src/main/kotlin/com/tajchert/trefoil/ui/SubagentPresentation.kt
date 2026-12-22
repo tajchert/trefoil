@@ -5,6 +5,8 @@
  */
 package com.tajchert.trefoil.ui
 
+import com.tajchert.trefoil.core.model.ClientState
+import com.tajchert.trefoil.core.model.ConnectionStatus
 import com.tajchert.trefoil.core.model.ConversationRun
 import com.tajchert.trefoil.core.model.ModelOption
 import com.tajchert.trefoil.core.model.ProviderInstance
@@ -34,10 +36,52 @@ private const val DETAIL_LIMIT = 280
 
 private fun subagentOrderKey(subagent: Subagent): Long = validThreadInstant(subagent.startedAt ?: subagent.updatedAt) ?: 0L
 
-/** Port of `deriveThreadTurnSubagents`; null when the list is empty. */
-internal fun subagentRoster(runs: List<ConversationRun>, subagents: List<Subagent>): SubagentRoster? {
+/**
+ * The ids of the threads listed for the open thread's environment (archived ones left out), or null while they are not
+ * known to be complete: offline or replaying, or a slim shell (which leaves idle subagents out) before the open thread's
+ * family was read. T3 `childShellsComplete`.
+ */
+internal fun completeShellThreadIds(state: ClientState): Set<String>? {
+    val open = state.selectedThreadId ?: return null
+    if (state.connection != ConnectionStatus.Connected || !state.shellLive) return null
+    if (state.olderSettled?.let { open !in it.familiesRead } == true) return null
+    return state.threads.mapNotNullTo(HashSet()) { thread -> thread.id.takeIf { !thread.archived && thread.archivedAt == null } }
+}
+
+/** T3 `selectLatestSubagentsByChildThread`: whether [next] replaces [previous] as the row of the child thread both ran in. */
+private fun replacesLocal(previous: Subagent, next: Subagent): Boolean {
+    fun running(s: Subagent) = s.isActive && s.status != "pending"
+    if (running(previous) != running(next)) return running(next)
+    return subagentOrderKey(next) >= subagentOrderKey(previous)
+}
+
+/** T3 `isPreferredRemoteSubagent`. */
+private fun replacesRemote(previous: Subagent, next: Subagent): Boolean {
+    fun rank(s: Subagent) = if (!s.isActive) 0 else if (s.status == "pending") 1 else 2
+    return compareValuesBy(next, previous, { rank(it) }, { subagentOrderKey(it) }, { validThreadInstant(it.updatedAt) ?: 0L }, { it.id }) >= 0
+}
+
+/** T3 `deduplicateSubagentsByThread`: one row per child thread, here or on a linked machine; agents without one all stay. */
+private fun onePerChildThread(subagents: List<Subagent>): List<Subagent> {
+    val kept = LinkedHashMap<Any, Subagent>()
+    subagents.forEachIndexed { index, next ->
+        val child = next.childThreadId?.takeIf { it.isNotBlank() }
+        val remote = next.remoteChild
+        val key: Any = child ?: remote?.let { it.environmentId to it.threadId } ?: index
+        val previous = kept[key]
+        if (previous == null || (if (child != null) replacesLocal(previous, next) else replacesRemote(previous, next))) kept[key] = next
+    }
+    return kept.values.toList()
+}
+
+/**
+ * Port of `deriveThreadTurnSubagents`; null when the list is empty. [shellThreadIds] (see [completeShellThreadIds]) hides
+ * settled agents whose child thread was archived or deleted; null hides nothing.
+ */
+internal fun subagentRoster(runs: List<ConversationRun>, subagents: List<Subagent>, shellThreadIds: Set<String>? = null): SubagentRoster? {
     val rolledBack = runs.filter { it.status == "rolled_back" }.map { it.id }.toSet()
-    val eligible = subagents.filter { it.runId == null || it.runId !in rolledBack }
+    fun gone(s: Subagent) = shellThreadIds != null && !s.childThreadId.isNullOrBlank() && s.childThreadId !in shellThreadIds && !s.isActive
+    val eligible = subagents.filter { (it.runId == null || it.runId !in rolledBack) && !gone(it) }
     val first = eligible.firstOrNull() ?: return null
     val activeRun = runs.lastOrNull { it.status in ACTIVE_RUN_STATUSES }
     fun updated(s: Subagent) = validThreadInstant(s.updatedAt) ?: 0L
@@ -48,7 +92,7 @@ internal fun subagentRoster(runs: List<ConversationRun>, subagents: List<Subagen
     }
     val latestStartedRunHasAgents = latestStartedRun != null && eligible.any { it.runId == latestStartedRun.id }
     val runId = activeRun?.id ?: if (latestStartedRunHasAgents) latestStartedRun?.id else latestUpdated.runId
-    val roster = eligible.filter { it.runId == runId || it.isActive || it.workflow != null }
+    val roster = onePerChildThread(eligible.filter { it.runId == runId || it.isActive || it.workflow != null })
         .sortedWith(compareBy<Subagent> { !it.isActive }.thenBy { subagentOrderKey(it) }.thenBy { it.id })
     if (roster.isEmpty()) return null
     val live = roster.count { it.isActive }

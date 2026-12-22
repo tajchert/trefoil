@@ -7,12 +7,15 @@ import java.time.Instant
  * left out per project (T3 `OrchestrationV2OlderSettledThreads`). [counts] holds every older settled thread per project,
  * sent or not; [pages] the older threads read so far per scope (a project id, or null for every project). Null on
  * [ClientState.olderSettled] when the shell holds every settled thread (older servers, or before a slim snapshot).
+ * [familiesRead] holds the threads whose family was read for this snapshot: a slim shell also leaves idle subagents out,
+ * so a child missing from the rows is only known to be gone when its parent is in here.
  */
 data class OlderSettledThreads(
     val before: String,
     val beforeMillis: Long,
     val counts: Map<String, Int> = emptyMap(),
     val pages: Map<String?, OlderSettledPages> = emptyMap(),
+    val familiesRead: Set<String> = emptySet(),
 ) {
     /** Where listing stops for [projectId]'s scope: the scope's frontier, the cut until its first page. Null: all loaded. */
     fun frontier(projectId: String?): OlderSettledCursor? =

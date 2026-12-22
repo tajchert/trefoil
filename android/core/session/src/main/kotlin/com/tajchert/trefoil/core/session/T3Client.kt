@@ -809,13 +809,15 @@ class T3Client(
             rawShellThreads = retainedRawThreads[environment.id] ?: retained.threads
             olderCountJob?.cancel()
             if (shellExtrasEnvironment != environment.id) { shellExtras.clear(); familiesRead.clear(); shellExtrasEnvironment = environment.id }
+            // A read the old connection dropped is asked again; a finished one stays with the rows it read.
+            else familiesRead.retainAll(retained.olderSettled?.familiesRead.orEmpty())
             slimShell = false
             threadGroupsEnabled = false
             clearProjection()
             // The inspector's stream ended with the old connection; a reconnect to the same environment keeps its stale rows.
             val staleInspector = state.value.inspector?.takeIf { state.value.environment?.id == environment.id }?.copy(ready = false)
             update { retained.copy(inspector = staleInspector, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, canManageProviders = false, usageAccessAnswers = null, environment = environment, connection = ConnectionStatus.Connecting, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), projectClonesLoaded = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = null, settlementUndo = null, threadActionsConfigured = false, activeRoute = null,
-                localServers = LocalServerCatalog(), previewTunnelSetting = null, previewTunnelDisabled = false, portForwards = emptyList(), promptSuggestion = null, threads = shownShellThreads(rawShellThreads, false), olderSettled = retained.olderSettled?.let { if (shellExtras.isEmpty) it.copy(pages = emptyMap()) else it.idle() }, threadGroupsSupported = false, threadGroupsEnabled = false) }
+                localServers = LocalServerCatalog(), previewTunnelSetting = null, previewTunnelDisabled = false, portForwards = emptyList(), promptSuggestion = null, threads = shownShellThreads(rawShellThreads, false), olderSettled = retained.olderSettled?.let { if (shellExtras.isEmpty) it.copy(pages = emptyMap()) else it.idle() }?.copy(familiesRead = familiesRead.toSet()), threadGroupsSupported = false, threadGroupsEnabled = false) }
         }
         // Set once the session check succeeded: any later failure is [ConnectFailure.AfterSession].
         var sessionChecked = false
@@ -1892,7 +1894,7 @@ class T3Client(
             if (superseded(token)) return false
             if (snapshots == shellSnapshots) {
                 familiesRead.add(threadId)
-                if (shellExtras.add(reply.objects("threads").map { threadSummary(it) }, reply.replySequence())) update { it.copy(threads = shownShellThreads(rawShellThreads)) }
+                applyThreadFamily(threadId, reply)
             }
             if (state.value.threads.none { it.id == threadId }) return false
             selectThreadNow(threadId)
@@ -2458,6 +2460,16 @@ class T3Client(
         slimShell -> readThreadFamily(threadId, select = true)
         else -> clearThreadSelection()
     }
+    /** Lists the family's rows and marks it read in one update, so nothing sees it complete without them. Caller holds [lifecycleLock]. */
+    private fun applyThreadFamily(threadId: String, reply: JsonObject) {
+        val rows = reply.objects("threads").map { threadSummary(it) }
+        val changed = shellExtras.add(rows, reply.replySequence())
+        val known = rows.any { it.id == threadId }
+        if (changed || known) update {
+            it.copy(threads = if (changed) shownShellThreads(rawShellThreads) else it.threads,
+                olderSettled = if (known) it.olderSettled?.let { older -> older.copy(familiesRead = older.familiesRead + threadId) } else it.olderSettled)
+        }
+    }
     /**
      * Reads [threadId]'s family on a slim shell (`orchestration.getThreadFamily`: the root, its forks and their subagent
      * trees, in any run state), once per authoritative snapshot, and lists the rows the shell left out. With [select] the
@@ -2477,7 +2489,7 @@ class T3Client(
                 if (epoch != generation) return@synchronized
                 if (snapshots == shellSnapshots) {
                     if (reply == null) familiesRead.remove(threadId)
-                    else if (shellExtras.add(reply.objects("threads").map { threadSummary(it) }, reply.replySequence())) update { it.copy(threads = shownShellThreads(rawShellThreads)) }
+                    else applyThreadFamily(threadId, reply)
                 }
                 if (select && state.value.selectedThreadId == threadId && state.value.connection == ConnectionStatus.Connected) when {
                     state.value.threads.any { it.id == threadId } -> selectThreadNow(threadId)
@@ -2699,8 +2711,8 @@ class T3Client(
                         deferredThread = null
                         if (state.value.selectedThreadId == id && state.value.connection == ConnectionStatus.Connected) settleSelection(id)
                     }
-                    // A slim snapshot may leave out the open thread (an older settled one, an idle subagent): read it back.
-                    state.value.selectedThreadId?.takeIf { id -> id != deferred && slimShell && state.value.threads.none { it.id == id } }?.let { readThreadFamily(it) }
+                    // A slim snapshot may leave out the open thread (an older settled one, an idle subagent) or its children: read them back.
+                    state.value.selectedThreadId?.takeIf { id -> id != deferred && slimShell }?.let { readThreadFamily(it) }
                     shellResume.applied(item, ShellRows(state.value.projects, rawShellThreads))
                     if (shellSynced) { checkpointShell(marker = true); inspector.shellChanged(state.value.threads) }
                 }
