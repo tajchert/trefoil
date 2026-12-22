@@ -15,6 +15,7 @@ import com.tajchert.trefoil.core.model.PrCheckStatus
 import com.tajchert.trefoil.core.model.PrChecksState
 import com.tajchert.trefoil.core.model.PrDetail
 import com.tajchert.trefoil.core.model.PrMergeMethod
+import com.tajchert.trefoil.core.model.PrMergeability
 import com.tajchert.trefoil.core.model.PrPanelState
 import com.tajchert.trefoil.core.model.PrSnapshot
 import com.tajchert.trefoil.core.model.PrState
@@ -38,7 +39,7 @@ class PullRequestModelTest {
         methods: List<PrMergeMethod> = listOf(PrMergeMethod.Squash), comment: Boolean = true, checks: List<PrCheck> = emptyList(),
     ) = PrDetail(
         title = "t", url = "https://example.test/pr/7", state = state, isDraft = draft, headRef = "h", baseRef = "main", actions = actions,
-        mergeMethods = methods, canComment = comment, checks = checks,
+        mergeMethods = methods, canComment = comment, checks = checks, mergeability = PrMergeability.Mergeable,
     )
 
     private fun snapshot(state: PrState = PrState.Open, draft: Boolean = false, checks: PrChecksState? = null) =

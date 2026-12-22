@@ -79,6 +79,10 @@ class PullRequestSessionTest {
         permComment: Boolean? = true,
         behindBy: Int? = null,
         viewedFiles: String? = null,
+        baseComparison: String? = null,
+        mergeability: String = "mergeable",
+        capUpdateMethods: List<String>? = null,
+        permUpdateMethods: List<String>? = null,
     ): JsonObject = buildJsonObject {
         put("provider", "github")
         putJsonObject("capabilities") {
@@ -86,16 +90,19 @@ class PullRequestSessionTest {
             put("diff", true); put("comment", comment); put("search", true)
             putJsonArray("actions") { capActions.forEach { add(it) } }
             putJsonArray("mergeMethods") { mergeMethods.forEach { add(it) } }
+            capUpdateMethods?.let { list -> putJsonArray("updateMethods") { list.forEach { add(it) } } }
         }
         putJsonObject("viewerPermissions") {
             permActions?.let { list -> putJsonArray("actions") { list.forEach { add(it) } } }
             permComment?.let { put("comment", it) }
+            permUpdateMethods?.let { list -> putJsonArray("updateMethods") { list.forEach { add(it) } } }
             put("resolve", true)
         }
         put("projectId", "project-1"); put("repository", "acme/widgets"); put("number", 7)
         put("title", title); put("body", "synthetic body"); put("url", "https://github.com/acme/widgets/pull/7")
         putJsonObject("author") { put("login", "octo"); put("name", JsonNull); put("avatarUrl", JsonNull) }
-        put("state", state); put("isDraft", isDraft); put("mergeability", "mergeable")
+        put("state", state); put("isDraft", isDraft); put("mergeability", mergeability)
+        baseComparison?.let { put("baseComparison", it) }
         put("additions", 3); put("deletions", 1); put("changedFiles", 2)
         put("headBranch", "feature"); put("baseBranch", "main")
         headSha?.let { put("headSha", it) }
@@ -319,6 +326,29 @@ class PullRequestSessionTest {
 
         assertNull(decodePullRequestDetail(buildJsonObject { put("title", "x") }, null))
         assertNull(decodePullRequestChecks(JsonNull))
+    }
+
+    @Test fun actionsAreGatedByDraftMergeabilityBaseComparisonAndUpdateMethods() {
+        fun runs(action: PrAction, json: JsonObject) = decodePullRequestDetail(json, null)!!.canRun(action)
+        assertTrue(runs(PrAction.Merge, detailJson()))
+        assertFalse(runs(PrAction.Merge, detailJson(isDraft = true)))
+        assertFalse(runs(PrAction.Merge, detailJson(mergeability = "conflicting")))
+        assertTrue(runs(PrAction.Merge, detailJson(mergeability = "unknown")))
+
+        fun update(baseComparison: String? = "behind", mergeability: String = "mergeable", cap: List<String>? = listOf("merge", "rebase"), perm: List<String>? = listOf("merge"), behindBy: Int? = null) =
+            runs(PrAction.UpdateBranch, detailJson(baseComparison = baseComparison, mergeability = mergeability, capUpdateMethods = cap, permUpdateMethods = perm, behindBy = behindBy))
+        assertTrue(update())
+        assertFalse(update(baseComparison = "up-to-date"))
+        assertFalse(update(baseComparison = "unknown"))
+        assertFalse(update(mergeability = "unknown"))
+        assertFalse(update(mergeability = "conflicting"))
+        assertFalse(update(cap = emptyList()))
+        assertFalse(update(perm = listOf()))
+        assertFalse(update(perm = null))
+        // Older servers report none of these: the action stays unless they say the branch is current.
+        assertTrue(update(baseComparison = null, cap = null, perm = null))
+        assertTrue(update(baseComparison = null, cap = null, perm = null, behindBy = 2))
+        assertFalse(update(baseComparison = null, cap = null, perm = null, behindBy = 0))
     }
 
     @Test fun checksSkippedWhenUnsupported() = runTest {

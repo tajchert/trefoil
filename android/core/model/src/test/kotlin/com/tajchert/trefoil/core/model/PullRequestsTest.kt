@@ -11,7 +11,7 @@ class PullRequestsTest {
         title = "Add a feature", url = "https://example.test/acme/widgets/pull/7", state = PrState.Open, isDraft = false,
         headRef = "feature", baseRef = "main", headSha = "abc123",
         actions = setOf(PrAction.Merge, PrAction.UpdateBranch, PrAction.Ready, PrAction.Draft),
-        mergeMethods = listOf(PrMergeMethod.Squash), canComment = true,
+        mergeMethods = listOf(PrMergeMethod.Squash), canComment = true, mergeability = PrMergeability.Mergeable,
     )
     private val live = ClientState(
         connection = ConnectionStatus.Connected, canWrite = true, canWriteSourceControl = true, pullRequestsSupported = true,

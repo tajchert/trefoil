@@ -31,6 +31,18 @@ enum class PrMergeability(val wire: String) {
     companion object { fun fromWire(value: String?): PrMergeability = entries.firstOrNull { it.wire == value } ?: Unknown }
 }
 
+/** Upstream `PullRequestBaseComparison`; anything unrecognised maps to [Unknown]. */
+enum class PrBaseComparison(val wire: String) {
+    UpToDate("up-to-date"), Behind("behind"), Unknown("unknown");
+    companion object { fun fromWire(value: String): PrBaseComparison = entries.firstOrNull { it.wire == value } ?: Unknown }
+}
+
+/** Upstream `PullRequestUpdateMethod`. */
+enum class PrUpdateMethod(val wire: String) {
+    Merge("merge"), Rebase("rebase");
+    companion object { fun fromWire(value: String?): PrUpdateMethod? = entries.firstOrNull { it.wire == value } }
+}
+
 /** Upstream `PullRequestMergeMethod`. [FastForward] refuses unless the head contains the base. */
 enum class PrMergeMethod(val wire: String) {
     Merge("merge"), Squash("squash"), Rebase("rebase"), FastForward("fast-forward");
@@ -141,6 +153,10 @@ data class PrDetail(
     val checks: List<PrCheck> = emptyList(),
     val actions: Set<PrAction> = emptySet(),
     val mergeMethods: List<PrMergeMethod> = emptyList(),
+    /** How the head compares with the base; null when not reported. */
+    val baseComparison: PrBaseComparison? = null,
+    /** Update-branch methods the host and viewer both allow; null when the server does not report any. */
+    val updateMethods: List<PrUpdateMethod>? = null,
     val canComment: Boolean = false,
     /** `capabilities.diff`: the host can serve `POST /api/pull-requests/diff`. */
     val canViewDiff: Boolean = false,
@@ -154,12 +170,16 @@ data class PrDetail(
     /** `capabilities.artifacts`: the host lists PR artifacts (`pullRequests.artifacts`). */
     val artifactsSupported: Boolean = false,
 ) {
-    /** The PR reports [action] as allowed and its state permits it (merge also needs a merge method). */
+    /**
+     * The PR reports [action] as allowed and its state permits it, as upstream `canPerformPullRequestAction`. A server that
+     * omits [baseComparison] or [updateMethods] does not block update-branch unless it says the branch is not behind.
+     */
     fun canRun(action: PrAction): Boolean {
         if (action !in actions || state != PrState.Open) return false
         return when (action) {
-            PrAction.Merge -> mergeMethods.isNotEmpty()
-            PrAction.UpdateBranch -> true
+            PrAction.Merge -> !isDraft && mergeability != PrMergeability.Conflicting && mergeMethods.isNotEmpty()
+            PrAction.UpdateBranch -> mergeability == PrMergeability.Mergeable &&
+                (baseComparison?.let { it == PrBaseComparison.Behind } ?: (behindBy != 0)) && updateMethods?.isEmpty() != true
             PrAction.Ready -> isDraft
             PrAction.Draft -> !isDraft
         }

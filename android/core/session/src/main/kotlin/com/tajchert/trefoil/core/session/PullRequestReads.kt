@@ -8,7 +8,9 @@ import com.tajchert.trefoil.core.model.PrCheckStatus
 import com.tajchert.trefoil.core.model.PrDetail
 import com.tajchert.trefoil.core.model.PrDiffPage
 import com.tajchert.trefoil.core.model.PrFilesViewed
+import com.tajchert.trefoil.core.model.PrBaseComparison
 import com.tajchert.trefoil.core.model.PrMergeMethod
+import com.tajchert.trefoil.core.model.PrUpdateMethod
 import com.tajchert.trefoil.core.model.PrMergeability
 import com.tajchert.trefoil.core.model.PrPanelState
 import com.tajchert.trefoil.core.model.PrSnapshot
@@ -422,6 +424,8 @@ internal fun decodePullRequestDetail(element: JsonElement, snapshot: PrSnapshot?
     val mergeMethods = caps?.strings("mergeMethods").orEmpty()
         .filter { mergeCaps?.bool(it) == true }
         .mapNotNull(PrMergeMethod::fromWire).distinct()
+    val viewerUpdateMethods = perms?.strings("updateMethods").orEmpty()
+    val updateMethods = caps?.strings("updateMethods")?.filter { it in viewerUpdateMethods }?.mapNotNull(PrUpdateMethod::fromWire)
     return PrDetail(
         title = obj.str("title") ?: snapshot?.title.orEmpty(),
         url = obj.str("url").orEmpty(),
@@ -442,6 +446,8 @@ internal fun decodePullRequestDetail(element: JsonElement, snapshot: PrSnapshot?
         checks = decodeCheckList(obj["checks"]),
         actions = actions,
         mergeMethods = mergeMethods,
+        baseComparison = obj.str("baseComparison")?.let(PrBaseComparison::fromWire),
+        updateMethods = updateMethods,
         canComment = caps?.bool("comment") == true && perms?.bool("comment") != false,
         canViewDiff = caps?.bool("diff") == true,
         viewedFilesStore = caps?.str("viewedFiles")?.takeIf { it.isNotBlank() },
