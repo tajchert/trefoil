@@ -3,13 +3,28 @@ package com.tajchert.trefoil.ui
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.text.TextRange
 import com.tajchert.trefoil.core.model.*
+import com.tajchert.trefoil.core.session.ComposerDraft
+import com.tajchert.trefoil.core.session.ComposerDraftKey
+import com.tajchert.trefoil.voice.CredentialCheck
+import com.tajchert.trefoil.voice.DictationController
+import com.tajchert.trefoil.voice.DictationState
+import com.tajchert.trefoil.voice.Transcript
+import com.tajchert.trefoil.voice.VoiceSettings
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -26,7 +41,7 @@ class PastedKeysUiTest {
     private val file = "/srv/t3/secrets/files/" + "0123456789abcdef".repeat(2)
     private val secret = SecretRequest("s", "t", SecretRequestStatus.Pending, "Example API key")
 
-    private var offers by mutableStateOf(emptyMap<String, PastedKeyOffer>())
+    private var offer by mutableStateOf<PastedKeyOffer?>(null)
     private var canStore by mutableStateOf(true)
     private var saves = 0
     /** Every text the composer handed to its owner, which is what a draft stores. */
@@ -34,15 +49,14 @@ class PastedKeysUiTest {
     private var text by mutableStateOf("")
     private val sent = mutableListOf<String>()
 
-    private fun ui() = PastedKeysUi(canStore, if (canStore) null else "Reconnect to save privately.", offers,
-        onOffer = { thread, offer -> offers = offers + (thread to offer) }, onSave = { saves++ },
-        onTake = { thread, offer -> (offers[thread] === offer).also { if (it) offers = offers - thread } })
+    private fun ui(target: ThreadTarget? = null) = PastedKeysUi(canStore, if (canStore) null else "Reconnect to save privately.", offer, target,
+        onOffer = { offer = it }, onSave = { saves++ }, onTake = { taken -> (offer === taken).also { if (it) offer = null } })
     private fun state(vararg activities: ToolActivity) = ClientState(selectedThreadId = "t", canWrite = true, canWriteThreads = true, connection = ConnectionStatus.Connected,
         activities = activities.toList(), threads = listOf(ThreadSummary("t", "p", "T")))
-    private fun composer(start: String = "", state: ClientState = state(), secrets: SecretDrafts = SecretDrafts(), cards: RequestCardsUi = RequestCardsUi(canAnswer = true)) {
+    private fun composer(start: String = "", state: ClientState = state()) {
         text = start
         compose.setContent {
-            CompositionLocalProvider(LocalPastedKeys provides ui(), LocalRequestCards provides cards, LocalSecretDrafts provides secrets) {
+            CompositionLocalProvider(LocalPastedKeys provides ui()) {
                 MaterialTheme {
                     ConversationComposer(state, null, text, { drafts += it; text = it }, waiting = false, stopPending = false, onSetRuntimeMode = {}, onSetModel = {},
                         onSetModelOption = { _, _ -> }, stop = {}, onSend = { sent += text }, onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = { _, _ -> })
@@ -50,8 +64,15 @@ class PastedKeysUiTest {
             }
         }
     }
+    private fun conversation(state: ClientState, voice: VoiceDictationUi? = null, stored: MutableMap<ComposerDraftKey, String>? = null) = compose.setContent {
+        CompositionLocalProvider(LocalPastedKeys provides ui(), LocalRequestCards provides RequestCardsUi(canAnswer = true), LocalVoiceDictation provides voice) {
+            MaterialTheme { Conversation(state, { sent += it }, {}, { _, _, _ -> }, composerDrafts = if (stored == null) ComposerDraftUi() else ComposerDraftUi(get = { key -> stored[key]?.let { ComposerDraft(key, it, updatedAtMillis = 0) } }, updateText = { key, value -> stored[key] = value }, loaded = true)) }
+        }
+    }
+    /** The composer's field next to cards that have fields of their own. */
+    private fun message() = compose.onNode(hasSetTextAction() and !SemanticsMatcher("is a card's field") { node -> node.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("secret-field:") == true })
     private fun field() = compose.onNode(hasSetTextAction())
-    private fun move(change: (PastedKeyOffer) -> PastedKeyOffer) = compose.runOnIdle { offers = offers + ("t" to change(offers.getValue("t"))) }
+    private fun move(change: (PastedKeyOffer) -> PastedKeyOffer) = compose.runOnIdle { offer = change(offer!!) }
 
     @Test fun aPastedKeyWaitsOutsideTheDraftUntilItIsSaved() {
         composer("Use  now")
@@ -68,7 +89,7 @@ class PastedKeysUiTest {
         move { it.with(listOf(file), PastedKeyStatus.Saved) }
         compose.runOnIdle {
             assertEquals("Use ${pastedSecretReference("GITHUB_TOKEN", file)}  now", text)
-            assertTrue(offers.isEmpty())
+            assertTrue(offer == null)
             assertTrue("The key never reached the draft", drafts.none { key in it })
         }
         compose.onAllNodesWithTag("pasted-key-card").assertCountEquals(0)
@@ -79,10 +100,10 @@ class PastedKeysUiTest {
         field().performTextReplacement("Use $key")
         compose.runOnIdle { assertTrue(drafts.none { key in it }) }
         compose.onNodeWithText("Paste as text").performClick()
-        compose.runOnIdle { assertEquals("Use $key", text); assertTrue(offers.isEmpty()); assertEquals(0, saves) }
+        compose.runOnIdle { assertEquals("Use $key", text); assertTrue(offer == null); assertEquals(0, saves) }
         // Editing on does not ask about the same key again.
         field().performTextInput("!")
-        compose.runOnIdle { assertTrue(offers.isEmpty()) }
+        compose.runOnIdle { assertTrue(offer == null) }
     }
 
     @Test fun aFailureAnUnknownOutcomeAndADisconnectKeepBothTheWordsAndTheWayOut() {
@@ -104,36 +125,135 @@ class PastedKeysUiTest {
         canStore = false
         composer()
         field().performTextReplacement(key)
-        compose.runOnIdle { assertEquals(key, text); assertTrue(offers.isEmpty()) }
+        compose.runOnIdle { assertEquals(key, text); assertTrue(offer == null) }
     }
 
-    @Test fun aLoneKeyFillsThePendingRequestInstead() {
-        val secrets = SecretDrafts()
-        composer("Words", state(ToolActivity("s", "Secret", kind = "secret_request", status = "running", secretRequest = secret)), secrets)
+    private fun row(request: SecretRequest, ordinal: Int? = null) = ToolActivity(request.itemId, "Secret", kind = "secret_request", status = "running", ordinal = ordinal, secretRequest = request)
+
+    @Test fun removingDropsTheKeyAndLeavesTheWords() {
+        composer("Words ")
         field().performTextReplacement("Words $key")
+        move { it.with(status = PastedKeyStatus.Saving) }
+        compose.onAllNodesWithText("Remove").assertCountEquals(0)
+        move { it.with(status = PastedKeyStatus.Unknown) }
+        compose.runOnIdle { canStore = false }
+        compose.onNodeWithText("Remove").assertIsEnabled().performClick()
         compose.runOnIdle {
-            assertEquals(key, secrets["s", ""])
-            assertEquals("Words", text)
-            assertTrue(offers.isEmpty() && drafts.isEmpty())
+            assertNull(offer)
+            assertEquals("Words ", text)
+            assertEquals("An unknown save is not repeated", 0, saves)
+            assertTrue(drafts.none { key in it })
         }
     }
 
-    @Test fun onlyAnOpenRequestWithAnEmptySecretFieldIsFilled() {
-        fun row(request: SecretRequest) = ToolActivity(request.itemId, "Secret", kind = "secret_request", status = "running", secretRequest = request)
+    @Test fun openingAnOfferCountsAsAnEditEvenWhenTheWordsStay() {
+        composer("Words ")
+        field().performTextReplacement("Words $key")
+        compose.runOnIdle { assertEquals(listOf("Words "), drafts) }
+    }
+
+    @Test fun theCommandMenuWaitsForTheChoice() {
+        composer("/")
+        field().performTextInputSelection(TextRange(1))
+        compose.onNodeWithTag("composer-command-menu").assertExists()
+        compose.runOnIdle { offer = PastedKeyOffer("/", "", key, listOf(PastedSecret(key, "KEY", key))) }
+        compose.onAllNodesWithTag("composer-command-menu").assertCountEquals(0)
+    }
+
+    @Test fun onlyTheConversationAKeyWasPastedInShowsItAndAStaleOneCannotSave() {
+        offer = PastedKeyOffer("", "", key, listOf(PastedSecret(key, "KEY", key)))
+        val mine = ui(ThreadTarget("e", "t"))
+        assertSame(mine, mine.forConversation("e", "t", fresh = true))
+        for (other in listOf(mine.forConversation("e", "u", true), mine.forConversation("other", "t", true), mine.forConversation("e", null, false))) {
+            assertNull(other.offer); assertFalse(other.canStore)
+        }
+        val stale = mine.forConversation("e", "t", fresh = false)
+        assertFalse(stale.canStore)
+        assertEquals("Catching up with this thread…", stale.blockedReason)
+        assertTrue("Still there to remove", stale.onTake(stale.offer!!))
+        canStore = false
+        assertEquals("The first reason wins", "Reconnect to save privately.", ui(ThreadTarget("e", "t")).forConversation("e", "t", fresh = false).blockedReason)
+    }
+
+    @Test fun aLoneKeyFillsThePendingRequestInstead() {
+        conversation(state(row(secret)))
+        message().performTextInput("Words")
+        message().performTextInput("\n")
+        message().performTextInput(key)
+        compose.onNodeWithTag("secret-field:s:").assert(hasTextLength(key.length))
+        compose.runOnIdle { assertNull(offer) }
+        compose.onAllNodesWithTag("pasted-key-card").assertCountEquals(0)
+    }
+
+    @Test fun aCardOffScreenScrollsIntoViewWhenItIsFilled() {
+        val messages = List(30) { ConversationMessage("m$it", "assistant", "Line $it\n\nmore\n\nmore", ordinal = it + 2) }
+        conversation(state(row(secret, ordinal = 1)).copy(messages = messages))
+        compose.onAllNodesWithTag("secret-request:s").assertCountEquals(0)
+        message().performTextInput(key)
+        compose.waitForIdle()
+        compose.onNodeWithTag("secret-field:s:").assertIsDisplayed().assert(hasTextLength(key.length))
+        compose.runOnIdle { assertNull(offer) }
+    }
+
+    @Test fun aCardBehindLoadEarlierTurnsIsNotFilled() {
+        val messages = List(60) { ConversationMessage("m$it", if (it % 2 == 0) "user" else "assistant", "Words $it", ordinal = it + 2) }
+        conversation(state(row(secret, ordinal = 1)).copy(messages = messages))
+        message().performTextInput(key)
+        compose.onNodeWithTag("pasted-key-card").assertExists()
+        compose.runOnIdle { assertNotNull(offer) }
+    }
+
+    @Test fun aLateTranscriptIsKeptWhileAKeyWaits() {
+        val stored = mutableStateMapOf<ComposerDraftKey, String>()
+        val router = DictationRouter({ stored[it] }, { k, v -> stored[k] = v })
+        val controller = IdleDictation()
+        val target = ComposerDraftKey.Reply("e", "t")
+        conversation(state().copy(environment = SavedEnvironment("e", "Here", "https://here.example", "unused")), voice = VoiceDictationUi(controller, { it() }, {}, router), stored = stored)
+        message().performTextInput("Words ")
+        message().performTextInput(key)
+        compose.onNodeWithContentDescription("Start dictation").assertIsNotEnabled()
+        compose.runOnIdle { assertTrue(router.route(Transcript(target.dictationTarget(), "spoken"))) }
+        compose.onNodeWithText("Words spoken").assertExists()
+        compose.runOnIdle { assertEquals("Words spoken", stored[target]) }
+        compose.onNodeWithText("Remove").performClick()
+        compose.onNodeWithText("Words spoken").assertExists()
+        compose.onNodeWithContentDescription("Start dictation").assertIsEnabled()
+    }
+
+    private class IdleDictation : DictationController {
+        override val state: StateFlow<DictationState> = MutableStateFlow(DictationState.Idle)
+        override val settings: StateFlow<VoiceSettings> = MutableStateFlow(VoiceSettings())
+        override val transcripts: Flow<Transcript> = emptyFlow()
+        override fun start(target: String, prompt: String?) = Unit
+        override fun stop() = Unit
+        override fun cancel() = Unit
+        override fun retry() = Unit
+        override fun dismiss() = Unit
+        override suspend fun saveSettings(accountId: String, token: String?, language: DictationLanguage, useThreadHints: Boolean) = Unit
+        override suspend fun verifyCredentials(): CredentialCheck = CredentialCheck.Ok
+    }
+
+    private fun hasTextLength(length: Int) = SemanticsMatcher("has $length characters") { it.config.getOrNull(SemanticsProperties.EditableText)?.length == length }
+
+    @Test fun onlyAnOpenRequestOfThisThreadWithAnEmptySecretFieldIsFilled() {
+        fun entry(request: SecretRequest) = ConversationEntry.Activities(listOf(row(request)))
         val ready = RequestCardsUi(canAnswer = true)
-        fun fill(request: SecretRequest, ui: RequestCardsUi = ready, drafts: SecretDrafts = SecretDrafts()) = fillPendingSecretRequest(listOf(row(request)), ui, drafts, key)
+        fun fill(request: SecretRequest, ui: RequestCardsUi = ready, drafts: SecretDrafts = SecretDrafts()) = fillPendingSecretRequest(listOf(entry(request)), "t", ui, drafts, key) != null
         assertTrue(fill(secret))
         assertFalse(fill(secret, RequestCardsUi()))
         assertFalse(fill(secret.copy(status = SecretRequestStatus.Saved)))
         assertFalse(fill(secret.copy(inherited = true)))
-        assertFalse(fill(secret, drafts = SecretDrafts().apply { this["s", ""] = "typed" }))
+        assertFalse(fill(secret.copy(threadId = "u")))
+        for (typed in listOf("typed", " ")) assertFalse(fill(secret, drafts = SecretDrafts().apply { this["s", ""] = typed }))
         assertFalse(fill(secret, RequestCardsUi(canAnswer = true, answers = mapOf(requestCardKey("t", "s") to RequestAnswerState.Sending(RequestAnswer.Accept)))))
         val drafts = SecretDrafts()
         assertTrue(fill(secret.copy(fields = listOf(SecretRequestField("user", "Email", secret = false), SecretRequestField("password", "Password"))), drafts = drafts))
         assertEquals("" to key, drafts["s", "user"] to drafts["s", "password"])
         val newest = SecretDrafts()
-        assertTrue(fillPendingSecretRequest(listOf(row(secret), row(secret.copy(itemId = "s2"))), ready, newest, key))
+        val rows = listOf(entry(secret), entry(secret.copy(itemId = "s2")))
+        assertSame(rows[1], fillPendingSecretRequest(rows, "t", ready, newest, key))
         assertEquals("" to key, newest["s", ""] to newest["s2", ""])
+        assertNull("Folded into completed work", fillPendingSecretRequest(listOf(ConversationEntry.Work("r", listOf(entry(secret)), "Worked")), "t", ready, SecretDrafts(), key))
     }
 
     @Test fun theWholeConversationNeverSavesOrSendsAWaitingKey() {

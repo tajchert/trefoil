@@ -72,7 +72,7 @@ private fun matchPastedKey(value: String): String? {
 
 /** T3 `detectPastedSecret`: the key when the whole [text] is one known API key shape, optionally as a single `NAME=value`. */
 fun detectPastedSecret(text: String): PastedSecret? {
-    val trimmed = text.trim()
+    val trimmed = jsTrim(text)
     if (trimmed.isEmpty() || trimmed.length > MAX_DETECTED_CHARS) return null
     val assignment = ASSIGNMENT.matchEntire(trimmed)
     val assigned = assignment?.groupValues?.get(1)
@@ -92,7 +92,7 @@ fun detectPastedSecrets(text: String): PastedSecrets? {
         val secret = detectPastedSecret(line.groupValues[1])
         if (secret == null) remaining.append(line.value) else secrets += secret
     }
-    return if (secrets.isEmpty()) null else PastedSecrets(secrets, if (remaining.isBlank()) "" else remaining.toString())
+    return if (secrets.isEmpty()) null else PastedSecrets(secrets, if (remaining.all(::isJsWhitespace)) "" else remaining.toString())
 }
 
 // The shortest recognized key is longer than this, so typing never pays for detection.
@@ -167,20 +167,22 @@ sealed interface PastedKeyStatus {
 
 /**
  * Keys taken out of a paste before it reached the draft, waiting for the user's choice. Memory only: it holds the raw [pasted]
- * text, so it never goes into saved state, a draft or a log. [before] and [rest] are the draft up to the paste and what stayed
- * of the paste itself; [files] are the stored files of the first keys, in order.
+ * text, so it never goes into saved state, a draft or a log. [before], [rest] and [after] are the draft up to the paste, what
+ * stayed of the paste itself, and the draft past it; [files] are the stored files of the first keys, in order.
  */
 class PastedKeyOffer(
     val before: String, val rest: String, val pasted: String, val secrets: List<PastedSecret>,
-    val files: List<String> = emptyList(), val status: PastedKeyStatus = PastedKeyStatus.Offered,
+    val files: List<String> = emptyList(), val status: PastedKeyStatus = PastedKeyStatus.Offered, val after: String = "",
 ) {
-    fun with(files: List<String> = this.files, status: PastedKeyStatus = this.status) = PastedKeyOffer(before, rest, pasted, secrets, files, status)
+    fun with(files: List<String> = this.files, status: PastedKeyStatus = this.status) = PastedKeyOffer(before, rest, pasted, secrets, files, status, after)
     override fun toString() = "PastedKeyOffer(${secrets.size}, ${status::class.simpleName}, redacted)"
+
+    /** Where the paste landed in [words]; null when they are no longer the draft it was taken out of. */
+    private fun landing(words: String): Int? = (before.length + rest.length).takeIf { words == before + rest + after }
 
     /** [words] with the paste back exactly as it was, and the caret after it. If they changed meanwhile, the keys go at the end. */
     fun pastedAsText(words: String): Pair<String, Int> {
-        val landed = before + rest
-        if (words.startsWith(landed)) return before + pasted + words.substring(landed.length) to before.length + pasted.length
+        if (landing(words) != null) return before + pasted + after to before.length + pasted.length
         val text = words + gap(words) + secrets.joinToString("\n") { it.text }
         return text to text.length
     }
@@ -189,14 +191,13 @@ class PastedKeyOffer(
     fun withReferences(words: String): Pair<String, Int> {
         val taken = pastedSecretReferenceNames(words).toHashSet()
         val references = secrets.zip(files) { secret, file -> pastedSecretReference(uniquePastedSecretName(secret.name, taken).also(taken::add), file) }
-        val landed = before + rest
-        val caret = if (words.startsWith(landed)) landed.length else words.length
+        val caret = landing(words) ?: words.length
         val head = words.substring(0, caret)
         val inserted = head + gap(head) + references.joinToString(" ") + " "
         return inserted + words.substring(caret) to inserted.length
     }
 
-    private fun gap(text: String) = if (text.isEmpty() || text.last().isWhitespace()) "" else " "
+    private fun gap(text: String) = if (text.isEmpty() || isJsWhitespace(text.last())) "" else " "
 }
 
 /** The server refused to store a pasted key; [message] is its reason and never holds the key. */

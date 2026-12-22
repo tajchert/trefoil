@@ -17,32 +17,35 @@ class PastedKeysState(val offers: Map<String, Map<String, PastedKeyOffer>> = emp
     override fun toString() = "PastedKeysState(redacted)"
 }
 
-/** Whether a pasted key can be stored now: T3 needs `orchestration:operate` and the server's `pastedSecretFiles`. */
-internal fun canStorePastedKeys(state: ClientState): Boolean =
-    state.connection == ConnectionStatus.Connected && state.canWriteThreads && state.pastedSecretFilesSupported
+/** Why a pasted key cannot be stored on the connected machine now, or null: T3 needs `orchestration:operate` and the server's `pastedSecretFiles`. */
+private fun pastedKeysBlockedReason(client: ClientState): String? = when {
+    client.connection != ConnectionStatus.Connected -> "Reconnect to save privately."
+    !client.shellLive -> "Catching up with this machine…"
+    !client.canWriteThreads -> "Only someone who can run agents on this machine can save privately."
+    !client.pastedSecretFilesSupported -> "This machine can't save keys privately."
+    else -> null
+}
 
-/** The composer's view of [state] on the connected machine. */
+/** The composer's view of [state] for the thread open on the connected machine; its callbacks stay bound to that thread. */
 internal fun pastedKeysUi(state: PastedKeysState, client: ClientState, controller: PastedKeysController): PastedKeysUi {
     val environmentId = client.environment?.id ?: return PastedKeysUi()
+    val threadId = client.selectedThreadId ?: return PastedKeysUi()
+    val blocked = pastedKeysBlockedReason(client)
     return PastedKeysUi(
-        canStore = canStorePastedKeys(client),
-        blockedReason = when {
-            client.connection != ConnectionStatus.Connected -> "Reconnect to save privately."
-            !client.canWriteThreads -> "Only someone who can run agents on this machine can save privately."
-            !client.pastedSecretFilesSupported -> "This machine can't save keys privately."
-            else -> null
-        },
-        offers = state.offers[environmentId].orEmpty(),
-        onOffer = { threadId, offer -> controller.offer(environmentId, threadId, offer) },
-        onSave = { threadId -> controller.save(environmentId, threadId) },
-        onTake = { threadId, offer -> controller.take(environmentId, threadId, offer) },
+        canStore = blocked == null,
+        blockedReason = blocked,
+        offer = state.offers[environmentId]?.get(threadId),
+        target = ThreadTarget(environmentId, threadId),
+        onOffer = { controller.offer(environmentId, threadId, it) },
+        onSave = { controller.save(environmentId, threadId) },
+        onTake = { controller.take(environmentId, threadId, it) },
     )
 }
 
 /**
  * Holds keys taken out of a paste until the user saves them or keeps them as text. A key is stored only on the user's tap, one
  * after another, each sent once through [track] (counted as a mutation in flight) and never replayed. A failure or an unknown
- * outcome keeps the keys here, so they can be saved again or pasted as text; nothing puts them in a draft by itself.
+ * outcome keeps the keys here, so they can be saved again, pasted as text or removed; nothing puts them in a draft by itself.
  */
 class PastedKeysController(
     private val scope: CoroutineScope,
@@ -55,9 +58,13 @@ class PastedKeysController(
     /** Opens [offer]; an open one stays. */
     fun offer(environmentId: String, threadId: String, offer: PastedKeyOffer) { change(environmentId, threadId) { it ?: offer } }
 
-    /** Stores the keys that have no file yet. */
+    private fun canSave(environmentId: String, threadId: String): Boolean = client.state.value.let {
+        it.environment?.id == environmentId && it.selectedThreadId == threadId && pastedKeysBlockedReason(it) == null
+    }
+
+    /** Stores the keys that have no file yet, while [threadId] stays open on [environmentId]. */
     fun save(environmentId: String, threadId: String) {
-        if (client.state.value.environment?.id != environmentId || !canStorePastedKeys(client.state.value)) return
+        if (!canSave(environmentId, threadId)) return
         val saving = change(environmentId, threadId) { offer ->
             if (offer == null || offer.status == PastedKeyStatus.Saving || offer.status == PastedKeyStatus.Saved) return
             offer.with(status = PastedKeyStatus.Saving)
@@ -71,6 +78,7 @@ class PastedKeysController(
                 return change(environmentId, threadId) { if (it === expected) next else it }?.takeIf { it === next }
             }
             for (secret in saving.secrets.drop(saving.files.size)) {
+                if (!canSave(environmentId, threadId)) { move(current.with(status = PastedKeyStatus.Failed(STOPPED))); return@launch }
                 var file: String? = null
                 val failure = try { track { file = client.storePastedSecret(environmentId, threadId, secret.value) }; null }
                 catch (e: CancellationException) { throw e }
@@ -86,7 +94,7 @@ class PastedKeysController(
         }
     }
 
-    /** Removes [offer] for the composer that puts its text in; false when it is no longer the open one, or is being saved. */
+    /** Removes [offer], for the composer that puts its text in or for good; false when it is no longer the open one, or is being saved. */
     fun take(environmentId: String, threadId: String, offer: PastedKeyOffer): Boolean {
         if (offer.status == PastedKeyStatus.Saving) return false
         change(environmentId, threadId) { if (it === offer) null else return false }
@@ -110,5 +118,8 @@ class PastedKeysController(
         }
     }
 
-    private companion object { const val FAILED = "Could not save the secret. Try again." }
+    private companion object {
+        const val FAILED = "Could not save the secret. Try again."
+        const val STOPPED = "Saving stopped before it was done. Save again to finish."
+    }
 }

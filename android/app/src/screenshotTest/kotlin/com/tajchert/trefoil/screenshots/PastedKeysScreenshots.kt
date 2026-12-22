@@ -43,18 +43,18 @@ private fun Frame(dark: Boolean, content: @Composable () -> Unit) {
 @Composable
 private fun States(dark: Boolean) = Frame(dark) {
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        PastedKeyCard(offer(), ready, {}, {})
-        PastedKeyCard(offer(PastedKeyStatus.Offered, "OPENAI_API_KEY", "STRIPE_SECRET_KEY"), ready, {}, {})
-        PastedKeyCard(offer(PastedKeyStatus.Saving), ready, {}, {})
-        PastedKeyCard(offer(PastedKeyStatus.Failed("Could not save the secret. Try again.")), ready, {}, {})
-        PastedKeyCard(offer(PastedKeyStatus.Unknown), ready, {}, {})
-        PastedKeyCard(offer(), PastedKeysUi(blockedReason = "Reconnect to save privately."), {}, {})
+        PastedKeyCard(offer(), ready, {}, {}, {})
+        PastedKeyCard(offer(PastedKeyStatus.Offered, "OPENAI_API_KEY", "STRIPE_SECRET_KEY"), ready, {}, {}, {})
+        PastedKeyCard(offer(PastedKeyStatus.Saving), ready, {}, {}, {})
+        PastedKeyCard(offer(PastedKeyStatus.Failed("Could not save the secret. Try again.")), ready, {}, {}, {})
+        PastedKeyCard(offer(PastedKeyStatus.Unknown), ready, {}, {}, {})
+        PastedKeyCard(offer(), PastedKeysUi(blockedReason = "Reconnect to save privately."), {}, {}, {})
     }
 }
 
-@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 1360)
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 1640)
 @Composable fun PastedKey_States_Light() = States(false)
-@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 1360, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 1640, uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable fun PastedKey_States_Dark() = States(true)
 
 /** The offer above the composer, under a sent message whose saved key shows as its name. */
@@ -63,7 +63,7 @@ private fun Thread(dark: Boolean) = Frame(dark) {
     val base = fx.chatState()
     val file = "/home/demo/.t3/userdata/secrets/files/" + "0123456789abcdef".repeat(2)
     val message = ConversationMessage("pasted", "user", "Use ${pastedSecretReference("OPENAI_API_KEY", file)} for the smoke test.", createdAt = base.messages.last().createdAt)
-    CompositionLocalProvider(LocalPastedKeys provides PastedKeysUi(canStore = true, offers = mapOf(base.selectedThreadId!! to offer()))) {
+    CompositionLocalProvider(LocalPastedKeys provides PastedKeysUi(canStore = true, offer = offer())) {
         Conversation(base.copy(messages = base.messages + message), send = {}, interrupt = {}, respond = { _, _, _ -> }, onBack = {}, onOpenAgents = null)
     }
 }

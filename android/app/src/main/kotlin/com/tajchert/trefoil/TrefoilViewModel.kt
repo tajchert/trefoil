@@ -214,7 +214,7 @@ class TrefoilViewModel internal constructor(
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
     /** Reply drafts with content reduced to their first line (the thread-row preview); unchanged while typing past it. */
     val replyDraftPreviews: StateFlow<Map<ComposerDraftKey, ComposerDraft>> = composerDraftStore.drafts
-        .map { all -> all.filterKeys { it is ComposerDraftKey.Reply }.mapValues { (_, d) -> d.copy(text = assistantCitationsToPlainText(d.text).lineSequence().map { it.trim() }.first { it.isNotEmpty() }, updatedAtMillis = 0) } }
+        .map { all -> all.filterKeys { it is ComposerDraftKey.Reply }.mapValues { (_, d) -> d.copy(text = pastedSecretReferencesToNames(assistantCitationsToPlainText(d.text)).lineSequence().map { it.trim() }.first { it.isNotEmpty() }, updatedAtMillis = 0) } }
         .distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
     /** Voice dictation for every composer; process-independent of the T3 connection. */
     private val cloudflareDictation = com.tajchert.trefoil.voice.CloudflareDictationController(

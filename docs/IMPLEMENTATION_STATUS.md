@@ -242,7 +242,7 @@ The thread list asks the server for compact shell rows (`compactShell`, `compact
 
 ## Slash commands and skills (0.33.0)
 
-The composer opens a command menu on `/` and a skills menu on `$` (or another currency sign), matching T3 Code mobile: `/model`, `/side` and `/btw` (only where side chats can start), `/fork` (unreleased, see below), provider slash commands at the message start, and user-invocable skills anywhere, ranked like upstream. No trigger inside code, inside paths such as `/usr/bin`, or on money amounts. Selection inserts plain text. Per-cwd lists are fetched on demand with `server.refreshProviders` (5-minute TTL, 10 s retry cooldown up to 3 attempts, reset on reconnect or catalog digest change). Wire details in [SPEC](../protocol/SPEC.md). Covered by JVM, Robolectric and screenshot tests; not yet exercised on a device against a live T3 server. The New thread prompt offers the same menu (0.33.1), using the selected project and model, without side-chat rows.
+The composer opens a command menu on `/` and a skills menu on `$` (or another currency sign), matching T3 Code mobile: `/model`, `/side` and `/btw` (only where side chats can start), `/fork` (0.39.0, see below), provider slash commands at the message start, and user-invocable skills anywhere, ranked like upstream. No trigger inside code, inside paths such as `/usr/bin`, or on money amounts. Selection inserts plain text. Per-cwd lists are fetched on demand with `server.refreshProviders` (5-minute TTL, 10 s retry cooldown up to 3 attempts, reset on reconnect or catalog digest change). Wire details in [SPEC](../protocol/SPEC.md). Covered by JVM, Robolectric and screenshot tests; not yet exercised on a device against a live T3 server. The New thread prompt offers the same menu (0.33.1), using the selected project and model, without side-chat rows.
 
 ## Live thread deltas (0.34.0)
 
@@ -289,7 +289,7 @@ Agent (provider) updates: below it Machines shows an "Agents" card (the phone me
 - "Update all" shows with 2+ offerable agents and, as on T3 web, covers every one-click agent of the machine; requests go one after the other here. Buttons wait while any update runs. Nothing appears in onboarding.
 - Tests: `ProviderUpdateControllerTest`; previews `ProviderUpdateScreenshots` (behind, update all, manual command, running/queued, failed, up to date, stale, no permission; light and dark; tablet inspector).
 
-## Group actions and upload restart (unreleased)
+## Group actions and upload restart (0.39.0)
 
 A group heading's menu pins, settles (reopens) and snoozes (wakes) the threads under it, through the same one-command-per-thread bulk path as multi-select, with its failure report and settle undo. Snoozed and Settled headings offer no Pin; Unpin also reaches pinned members the heading does not show; one thread that cannot snooze keeps the whole group awake. Tests: `ThreadGroupActionsTest`.
 
@@ -299,7 +299,7 @@ An attachment upload that fails because its connection dropped starts over (new 
 
 A markdown link in a conversation that names a file inside the thread's workspace (relative, absolute under the root, or a local `file:` URL) is tappable. It opens Changes at the latest turn whose checkpoint lists the file, scrolled to it (also as a hidden test file), and otherwise the Files viewer; a bare name is looked up like T3 does. Anything else, including paths that leave the workspace and non-http schemes, stays plain text, and a file link never reaches the platform URI handler. Differences from T3: T3 opens the viewer on tap and offers "Open diff" in the long-press menu; inline code paths and nested-repository diffs are not linked. Tests: `FileLinksTest`, `FileLinksUiTest`.
 
-## Secret and feedback requests (unreleased)
+## Secret and feedback requests (0.39.0)
 
 An agent's `secret_request` and `feedback_request` items are cards in the thread, beside the handoff request. See `protocol/REQUEST_CARDS.md`.
 
@@ -310,7 +310,7 @@ An agent's `secret_request` and `feedback_request` items are cards in the thread
 - Not supported: answering with a secret provider reference.
 - Tests: `RequestCardsTest`, `RequestCardSessionTest`, `RequestCardsControllerTest`, `RequestCardsUiTest`; previews `RequestCardsScreenshots`.
 
-## Resume a stopped run, and fork a thread (unreleased)
+## Resume a stopped run, and fork a thread (0.39.0)
 
 - When the last run was stopped, hit a usage limit or failed because its folder was missing, the empty composer's button is "Resume thread". It continues that run and then releases a held queue; the paused queue's Resume does the same. A paused queue without such a run is only released. Typing brings Send back, held until a Resume in flight is done. Neither Resume is available while a request blocks the run, the folder is missing, the thread is at work or loading, or writes are disabled. Once the run is continued, a failed queue release is not reported as a failed resume; the queue simply stays paused.
 - `/fork` (whole message, or chosen in the `/` menu) and "Fork from this response" on the last completed reply create a fork and open it, unless the conversation was left meanwhile. A thread at work cannot be forked, except from a reply whose own run is only waiting. With attachments `/fork` is ordinary text; in a new thread it starts nothing and says it cannot fork.
@@ -318,12 +318,12 @@ An agent's `secret_request` and `feedback_request` items are cards in the thread
 - Both are counted mutations, sent once. An unknown outcome is reported and never resent. Wire details in [SPEC](../protocol/SPEC.md) and [side chats](../protocol/SIDE_CHATS.md).
 - Tests: `ThreadResumeForkTest`, `ThreadResumeForkSessionTest`, `ResumeForkUiTest`; previews in `ComposerScreenshots`. Not exercised against a live T3 server.
 
-## Saving pasted keys (unreleased)
+## Saving pasted keys (0.39.0)
 
-A paste into a thread's composer that holds a known API key shape is kept out of the draft, and a card offers "Save privately" or "Paste as text". See "Pasted keys" in `protocol/REQUEST_CARDS.md`.
+A paste into a thread's composer that holds a known API key shape is kept out of the draft, and a card offers "Save privately", "Paste as text" or "Remove". See "Pasted keys" in `protocol/REQUEST_CARDS.md`.
 
-- Detection is T3's (`PastedSecrets.kt`): whole lines of documented key shapes, alone or as `NAME=value`; names a build tool publishes are left alone. A lone key fills the empty field of a pending secret card instead.
-- Needs a connected server with `pastedSecretFiles` and `orchestration:operate`; otherwise a paste stays text and nothing is offered.
-- `PastedKeysController` holds the keys in memory only and stores each once, as a counted mutation. A refusal or an unknown outcome keeps the card; nothing is resent or put in the draft without a tap. Sending waits for the choice. If the app's process ends first, the key has to be pasted again; the other words stay.
+- Detection is T3's (`PastedSecrets.kt`): whole lines of documented key shapes, alone or as `NAME=value`; names a build tool publishes are left alone. A lone key fills the empty field of this thread's pending secret card instead, if that card is loaded in the list (not behind "Load earlier turns"); the list scrolls to it.
+- Needs a connected server with `pastedSecretFiles` and `orchestration:operate`, and the thread open and up to date; otherwise a paste stays text and nothing is offered.
+- `PastedKeysController` holds the keys in memory only and stores each once, as a counted mutation. A refusal or an unknown outcome keeps the card; nothing is resent or put in the draft without a tap. Sending, dictation and the `/` and `$` menus wait for the choice. The keys belong to the machine and thread they were pasted in: leaving it stops the keys not yet saved. "Remove" drops them and leaves the draft as it is. If the app's process ends first, the key has to be pasted again; the other words stay.
 - As on T3 mobile, not offered in a new thread's first message or in typed answers. Not supported: secret provider references and adding a secret by hand.
 - Tests: `PastedSecretsTest`, `PastedSecretSessionTest`, `PastedKeysControllerTest`, `PastedKeysUiTest`; previews `PastedKeysScreenshots`.

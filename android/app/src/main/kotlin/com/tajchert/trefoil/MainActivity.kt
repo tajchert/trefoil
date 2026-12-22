@@ -347,7 +347,7 @@ class MainActivity : ComponentActivity() {
                 requestCardsUi(requestCardsState, state, model.requestCards)
             }
             val pastedKeysState by model.pastedKeys.state.collectAsStateWithLifecycle()
-            val pastedKeys = remember(pastedKeysState, state.environment?.id, state.connection, state.canWriteThreads, state.pastedSecretFilesSupported) {
+            val pastedKeys = remember(pastedKeysState, state.environment?.id, state.selectedThreadId, state.connection, state.shellLive, state.canWriteThreads, state.pastedSecretFilesSupported) {
                 pastedKeysUi(pastedKeysState, state, model.pastedKeys)
             }
             val mcpSettingsState by model.mcpSettings.state.collectAsStateWithLifecycle()

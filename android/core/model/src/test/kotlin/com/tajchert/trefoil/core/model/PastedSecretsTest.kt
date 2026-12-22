@@ -87,7 +87,7 @@ class PastedSecretsTest {
     private fun offer(previous: String, next: String, files: Int = 0): Pair<PastedKeyOffer, String> {
         val edit = pastedSecretsInEdit(previous, next)!!
         val before = next.substring(0, edit.start)
-        return PastedKeyOffer(before, edit.text, next.substring(edit.start, edit.end), edit.secrets, List(files, ::file)) to before + edit.text + next.substring(edit.end)
+        return PastedKeyOffer(before, edit.text, next.substring(edit.start, edit.end), edit.secrets, List(files, ::file), after = next.substring(edit.end)) to before + edit.text + next.substring(edit.end)
     }
 
     @Test fun pastingAsTextGivesBackExactlyWhatWasPasted() {
@@ -99,6 +99,24 @@ class PastedSecretsTest {
         val (offer, _) = offer("Use  now", "Use $github now")
         assertEquals("Use $github now".length - 4, offer.pastedAsText("Use  now").second)
         assertEquals("Changed words are kept", "Other $github", offer.pastedAsText("Other").first)
+        assertEquals("Use  now and more $github", offer.pastedAsText("Use  now and more").first)
+    }
+
+    @Test fun aKeyPastedIntoAnEmptyComposerIsNeverGluedToADraftThatCameLater() {
+        val (offer, _) = offer("", github, files = 1)
+        assertEquals(github, offer.pastedAsText("").first)
+        assertEquals("Loaded $github", offer.pastedAsText("Loaded").first)
+        assertEquals("Loaded\u00A0$github", offer.pastedAsText("Loaded\u00A0").first)
+        assertEquals("Loaded ${pastedSecretReference("GITHUB_TOKEN", file(0))} ", offer.withReferences("Loaded").first)
+    }
+
+    @Test fun whitespaceIsWhatJavaScriptTrims() {
+        for (blank in listOf("\u00A0", "\uFEFF", "\u202F", " \t")) {
+            assertEquals(github, detectPastedSecret("$blank$github$blank")?.value)
+            assertEquals("", detectPastedSecrets("$blank\n$github\n$blank")!!.text)
+            assertEquals(github, pastedSecretsInEdit("", "$blank$github")!!.secrets.single().value)
+        }
+        assertNull("Not whitespace there", detectPastedSecret("\u0085$github"))
     }
 
     @Test fun referencesLandWhereTheKeyWas() {

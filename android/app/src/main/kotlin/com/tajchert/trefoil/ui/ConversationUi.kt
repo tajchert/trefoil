@@ -263,8 +263,12 @@ internal fun Conversation(
         submitted = null
     }
     // Keys just pasted hold the message until the user saves them or keeps them as text; see PastedKeysUi.
-    val pastedKeyHold = !readOnly && draft == null && state.selectedThreadId in LocalPastedKeys.current.offers
     val resumeInFlight = draft == null && stopKey(state.environment?.id, state.selectedThreadId) in resumeKeys
+    val appPastedKeys = LocalPastedKeys.current
+    val pastedKeys = remember(appPastedKeys, readOnly, draft == null, state.environment?.id, state.selectedThreadId, steadyWrite) {
+        if (readOnly || draft != null) PastedKeysUi() else appPastedKeys.forConversation(state.environment?.id, state.selectedThreadId, fresh = steadyWrite)
+    }
+    val pastedKeyHold = pastedKeys.offer != null
     /** The send settled: the composer clears unless the text was edited since the submission. */
     fun settle(clear: Boolean) {
         if (clear) {
@@ -673,11 +677,25 @@ internal fun Conversation(
         if (readOnly) InspectorRequestCards else appRequestCards.forConversation(state.environment?.id, state.selectedThreadId, fresh = steadyWrite)
     }
     val secretDrafts = rememberSecretDrafts(state.environment?.id, state.selectedThreadId)
+    /** A lone pasted key goes into the newest open secret card among the rows, which then scrolls into view; false when there is none. */
+    fun fillSecretCard(value: String): Boolean {
+        val entry = fillPendingSecretRequest(shown, state.selectedThreadId, requestCards, secretDrafts, value) ?: return false
+        val layout = list.layoutInfo
+        val row = layout.visibleItemsInfo.find { it.key == entry.key }
+        if (row == null || row.offset < layout.viewportStartOffset || row.offset + row.size > layout.viewportEndOffset) {
+            val position = shown.indexOf(entry)
+            following = false
+            scope.launch { list.animateScrollToItem(position + (if (window.hasEarlier || historyRowShown) 1 else 0) + if (liveHeaderAt != null && position >= liveHeaderAt) 1 else 0) }
+        }
+        return true
+    }
+    val latestFillSecretCard by rememberUpdatedState<(String) -> Boolean>({ value -> fillSecretCard(value) })
+    val onFillSecretCard = remember { { value: String -> latestFillSecretCard(value) } }
     // The layout follows the width of the pane this conversation is given, never the window: a pane under 600dp is the phone UI.
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val layout = remember(maxWidth) { conversationLayoutFor(maxWidth.value) }
         val compactHeight = LocalCompactHeight.current
-        CompositionLocalProvider(LocalFileDownloadUi provides fileDownloadUi, LocalContentColor provides c.text, LocalConversationLayout provides layout, LocalAssistantCiting provides assistantCiting, LocalForkReply provides forkReply?.takeIf { selectedHandoff?.closesComposer != true }, LocalThreadReferenceLinks provides referenceLinks, LocalMcpSignIn provides mcpSignIn, LocalRequestCards provides requestCards, LocalSecretDrafts provides secretDrafts) {
+        CompositionLocalProvider(LocalFileDownloadUi provides fileDownloadUi, LocalContentColor provides c.text, LocalConversationLayout provides layout, LocalAssistantCiting provides assistantCiting, LocalForkReply provides forkReply?.takeIf { selectedHandoff?.closesComposer != true }, LocalThreadReferenceLinks provides referenceLinks, LocalMcpSignIn provides mcpSignIn, LocalRequestCards provides requestCards, LocalSecretDrafts provides secretDrafts, LocalPastedKeys provides pastedKeys) {
             val citedMessage = citingMessageId?.let { id -> state.messages.find { it.id == id && it.role == "assistant" && !it.streaming } }
             if (citedMessage != null && citeEnvironment != null && citeThread != null) {
                 CiteSheet(remember(citedMessage.text, fileDownloadUi.imageLoader != null) { renderedAssistantText(citedMessage.text, fileDownloadUi.imageLoader != null) }, { citingMessageId = null }) { selector, comment ->
@@ -777,7 +795,7 @@ internal fun Conversation(
                     else ConversationComposer(composerState, draft, text, onComposerText, submitted != null, stopPending, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, onSetEnvMode = onSetEnvMode,
                         stop = onComposerStop, onSend = onComposerSend, canWriteNow = rawState.canWrite, queueBusy = stopKey(state.environment?.id, state.selectedThreadId) in queueOperationKeys, onCancelQueued = onCancelQueued, onSteerQueued = onSteerQueued, onReorderQueued = onReorderQueued, onResumeQueue = onResumeQueue, promptSuggestions = promptSuggestions, commands = commands,
                         sideInFlight = sideChat.inFlight, sideNotice = sideNotice, onStartSideChat = onComposerSideChat, forkAvailable = canFork, forkBusy = forkBusy, resumeInFlight = resumeInFlight, onFork = onComposerFork, sendHeldNotice = WORKSPACE_MISSING_SEND_NOTICE.takeIf { workspaceHold } ?: attachmentHold,
-                        latestState = latestStateProvider)
+                        latestState = latestStateProvider, fillSecretCard = onFillSecretCard)
                 }
             }
         }
@@ -895,6 +913,8 @@ internal fun ConversationComposer(
      * (see [composerView]) that leaves the transcript out, so streaming deltas do not recompose the composer.
      */
     latestState: () -> ClientState = { state },
+    /** Puts a lone pasted key into an open secret card of the conversation; false when it shows none. */
+    fillSecretCard: (String) -> Boolean = { false },
 ) {
     LocalRecompositionProbe.current?.invoke("ConversationComposer")
     val c = Tf.colors
@@ -915,7 +935,7 @@ internal fun ConversationComposer(
         else resolveComposerButton(state, draft != null, fullText, waiting, stopPending)
     // Keys pasted here wait outside the draft until the user chooses; only a thread's message takes them (T3), never a new thread or an answer.
     val pastedKeys = if (draft != null || answerMode != null) PastedKeysUi() else LocalPastedKeys.current
-    val keyOffer = state.selectedThreadId?.let(pastedKeys.offers::get)
+    val keyOffer = pastedKeys.offer
     // `/fork` as the whole message forks the thread instead of sending; with attachments it is an ordinary message.
     val composerAttachments = LocalComposerAttachments.current
     val hasAttachments = composerAttachments.of(state.environment?.id?.let { environment -> state.selectedThreadId?.let { ComposerDraftKey.Reply(environment, it) } }).isNotEmpty()
@@ -941,23 +961,24 @@ internal fun ConversationComposer(
     var edit by remember { mutableStateOf(TextFieldValue(text, TextRange(caretStart.coerceIn(0, text.length), caretEnd.coerceIn(0, text.length)))) }
     val value = if (edit.text == text) edit else TextFieldValue(text, TextRange(text.length))
     fun edited(next: TextFieldValue) { edit = next; caretStart = next.selection.start; caretEnd = next.selection.end; if (next.text != text) onText(next.text) }
-    val requestCards = LocalRequestCards.current
-    val secretDrafts = LocalSecretDrafts.current
     /** The field's own edits. A pasted key never gets past here into the draft: it fills a pending request, or waits in an offer. */
     fun typed(next: TextFieldValue) {
         if (keyOffer != null) return
-        val threadId = state.selectedThreadId
-        val paste = if (threadId == null || draft != null || answerMode != null) null else pastedSecretsInEdit(value.text, next.text)
+        val paste = if (state.selectedThreadId == null || draft != null || answerMode != null) null else pastedSecretsInEdit(value.text, next.text)
         if (paste == null) return edited(next)
-        if (paste.text.isEmpty() && paste.secrets.size == 1 && fillPendingSecretRequest(latestState().activities, requestCards, secretDrafts, paste.secrets.single().value)) return
+        if (paste.text.isEmpty() && paste.secrets.size == 1 && fillSecretCard(paste.secrets.single().value)) return
         if (!pastedKeys.canStore) return edited(next)
         val before = next.text.substring(0, paste.start)
-        pastedKeys.onOffer(threadId!!, PastedKeyOffer(before, paste.text, next.text.substring(paste.start, paste.end), paste.secrets))
-        edited(TextFieldValue(before + paste.text + next.text.substring(paste.end), TextRange(before.length + paste.text.length)))
+        val after = next.text.substring(paste.end)
+        pastedKeys.onOffer(PastedKeyOffer(before, paste.text, next.text.substring(paste.start, paste.end), paste.secrets, after = after))
+        val words = before + paste.text + after
+        val same = words == text
+        edited(TextFieldValue(words, TextRange(before.length + paste.text.length)))
+        if (same) onText(words) // an edit all the same: a draft loading late, or a send settling, must not replace the words the keys belong to
     }
     fun replaceWith(result: Pair<String, Int>) = edited(TextFieldValue(result.first, TextRange(result.second)))
     LaunchedEffect(keyOffer) {
-        if (keyOffer?.status == PastedKeyStatus.Saved && pastedKeys.onTake(state.selectedThreadId!!, keyOffer)) replaceWith(keyOffer.withReferences(value.text))
+        if (keyOffer?.status == PastedKeyStatus.Saved && pastedKeys.onTake(keyOffer)) replaceWith(keyOffer.withReferences(value.text))
     }
     // Voice dictation: this composer's draft key is its target; a transcript lands at the selection (replacing it). See VoiceDictationUi.kt.
     val dictationKey = state.environment?.id?.let { environment ->
@@ -1000,7 +1021,7 @@ internal fun ConversationComposer(
     // "/" commands and "$" skills complete from a list above the field. The trigger is read from the field's value (caret only, no
     // selection); Escape or Back hides the list for that trigger until it changes, and it goes away with the trigger. An answer takes none.
     val menuTarget = composerCatalogTarget(state, draft)
-    val menu = rememberComposerMenu(value, answerMode == null, commands, state.environment?.id, menuTarget) { trigger ->
+    val menu = rememberComposerMenu(value, answerMode == null && keyOffer == null, commands, state.environment?.id, menuTarget) { trigger ->
         composerMenuContext(trigger, split, state, draft, menuTarget?.instanceId, forkAvailable = forkAvailable && !forkBusy && !hasAttachments)
     }
     var modelPickerRequests by remember { mutableIntStateOf(0) }
@@ -1082,8 +1103,8 @@ internal fun ConversationComposer(
         else if (sideQuestion != null) Text(stringResource(if (sideInFlight) R.string.side_chat_starting else R.string.side_chat_hint), Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("side-chat-hint"), style = noticeStyle)
         if (draft == null && answerMode == null && (state.queuedMessages.isNotEmpty() || state.queueHeld)) QueuedMessagesStrip(state, canWriteNow && !queueBusy, onCancelQueued, onSteerQueued, resume, onReorder = onReorderQueued, canSendNow = canWriteNow && !queueBusy && sendHeldNotice == null,
             canResume = canWriteNow && !queueBusy && sendHeldNotice == null && keyOffer == null && !waiting)
-        if (keyOffer != null) PastedKeyCard(keyOffer, pastedKeys, onSave = { pastedKeys.onSave(state.selectedThreadId!!) },
-            onKeepText = { if (pastedKeys.onTake(state.selectedThreadId!!, keyOffer)) replaceWith(keyOffer.pastedAsText(value.text)) }, Modifier.padding(bottom = 8.dp))
+        if (keyOffer != null) PastedKeyCard(keyOffer, pastedKeys, onSave = pastedKeys.onSave,
+            onKeepText = { if (pastedKeys.onTake(keyOffer)) replaceWith(keyOffer.pastedAsText(value.text)) }, onRemove = { pastedKeys.onTake(keyOffer) }, Modifier.padding(bottom = 8.dp))
         ComposerMenuPopover(menu, ::selectMenuItem, Modifier.padding(bottom = 6.dp))
         Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = c.s1, contentColor = c.text, border = BorderStroke(1.dp, c.line)) {
             Column {
@@ -1122,7 +1143,8 @@ internal fun ConversationComposer(
                 val actionRowPadding = Modifier.padding(start = 10.dp, end = 6.dp, top = if (layout.wide) 2.dp else 4.dp, bottom = if (layout.wide) 4.dp else 6.dp)
                 // While this composer dictates, the recording, transcribing or failed bar takes the action row's place at the same height.
                 // Answer mode never takes a transcript: one started for the message lands in the message draft, not in the answer.
-                DictationActionRow(dictationTarget, ::insertDictation, actionRowPadding, editable = answerMode == null) {
+                // The same while pasted keys wait: the transcript is added to the end of the stored draft, which the field then shows.
+                DictationActionRow(dictationTarget, ::insertDictation, actionRowPadding, editable = answerMode == null && keyOffer == null) {
                     Row(Modifier.fillMaxWidth().then(actionRowPadding), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         ComposerPickers(state, draft, onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, onSetEnvMode, Modifier.weight(1f), openModelRequest = modelPickerRequests)
                         // Wide: the two follow-up deliveries are visible next to the button instead of behind its long press.
@@ -1130,7 +1152,7 @@ internal fun ConversationComposer(
                         else {
                             if (layout.wide && button.offersAlternate && fullText.isNotBlank()) FollowUpChoice(button.action, state.canSteer, button.enabled, send)
                             if (sideQuestion == null) AttachButton(dictationKey)
-                            DictationMicButton(dictationTarget, enabled = true,
+                            DictationMicButton(dictationTarget, enabled = keyOffer == null,
                                 hints = { dictationHintInput(latestState(), dictationKey!!, value.text.substring(0, value.selection.min.coerceIn(0, value.text.length))) })
                             PrimaryComposerButton(button, state.canSteer, stop, send, resume)
                         }

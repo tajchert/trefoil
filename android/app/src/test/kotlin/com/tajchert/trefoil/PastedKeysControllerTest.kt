@@ -106,16 +106,55 @@ class PastedKeysControllerTest {
         controller.offer("other", "t", keys("one"))
         controller.save("other", "t")
         val good = fake.state.value
-        for (state in listOf(good.copy(connection = ConnectionStatus.Disconnected), good.copy(canWriteThreads = false), good.copy(pastedSecretFilesSupported = false))) {
+        for (state in listOf(good.copy(connection = ConnectionStatus.Disconnected), good.copy(shellLive = false), good.copy(canWriteThreads = false), good.copy(pastedSecretFilesSupported = false))) {
             fake.state.value = state
             controller.save("env", "t")
             val ui = pastedKeysUi(controller.state.value, state, controller)
             assertFalse(ui.canStore); assertNotNull(ui.blockedReason)
-            assertNotNull("Still there to paste as text", ui.offers["t"])
+            assertNotNull("Still there to paste as text", ui.offer)
         }
         assertTrue(fake.stored.isEmpty())
         assertEquals(PastedKeyStatus.Offered, controller.open()!!.status)
         assertEquals(PastedKeyStatus.Offered, controller.open("other")!!.status)
+    }
+
+    @Test fun theComposerIsToldWhatItWaitsForAndNeverLacksAPermissionItOnlyHasNotReadYet() = run { fake, controller ->
+        val good = fake.state.value
+        fun reason(state: ClientState) = pastedKeysUi(controller.state.value, state, controller).blockedReason
+        assertNull(reason(good))
+        assertEquals("Reconnect to save privately.", reason(good.copy(connection = ConnectionStatus.Reconnecting, shellLive = false, canWriteThreads = false)))
+        assertEquals("Catching up with this machine…", reason(good.copy(shellLive = false, canWriteThreads = false)))
+        assertEquals("Only someone who can run agents on this machine can save privately.", reason(good.copy(canWriteThreads = false)))
+    }
+
+    @Test fun aComposersCallbacksStayWithItsOwnThread() = run { fake, controller ->
+        val ui = pastedKeysUi(controller.state.value, fake.state.value, controller)
+        assertEquals(ThreadTarget("env", "t"), ui.target)
+        fake.state.value = fake.state.value.copy(selectedThreadId = "u")
+        ui.onOffer(keys("one"))
+        ui.onSave()
+        assertEquals(PastedKeyStatus.Offered, controller.open()!!.status)
+        assertTrue(fake.stored.isEmpty())
+        assertNull("Not in the other thread", pastedKeysUi(controller.state.value, fake.state.value, controller).offer)
+        assertTrue(ui.onTake(controller.open()!!))
+    }
+
+    @Test fun leavingTheThreadStopsTheKeysThatAreLeft() = run { fake, controller ->
+        fake.gate = CompletableDeferred()
+        controller.offer("env", "t", keys("one", "two", "three"))
+        controller.save("env", "t")
+        while (fake.stored.isEmpty()) yield()
+        fake.state.value = fake.state.value.copy(selectedThreadId = "u")
+        fake.gate.complete(Unit)
+        val stopped = controller.settled()
+        assertTrue(stopped.status is PastedKeyStatus.Failed)
+        assertEquals(listOf("file-of-one"), stopped.files)
+        assertEquals(listOf("one"), fake.stored.toList())
+        fake.state.value = fake.state.value.copy(selectedThreadId = "t")
+        assertEquals("Coming back sends nothing", 1, fake.stored.size)
+        controller.save("env", "t")
+        assertEquals(listOf("file-of-one", "file-of-two", "file-of-three"), controller.settled().files)
+        assertEquals(listOf("one", "two", "three"), fake.stored.toList())
     }
 
     @Test fun forgettingAMachineDropsItsKeysAndIgnoresLateResults() = run { fake, controller ->
