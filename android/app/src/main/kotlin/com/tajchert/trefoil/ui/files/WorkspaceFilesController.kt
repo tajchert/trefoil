@@ -14,6 +14,7 @@ import com.tajchert.trefoil.core.model.WorkspaceFileContent
 import com.tajchert.trefoil.core.model.WorkspaceFileKind
 import com.tajchert.trefoil.core.model.WorkspaceFilesException
 import com.tajchert.trefoil.core.model.WorkspaceFilesFailure
+import com.tajchert.trefoil.core.model.pickWorkspaceBasenameMatch
 import com.tajchert.trefoil.core.model.workspaceFileKind
 import com.tajchert.trefoil.downloads.InlineImageLoader
 import kotlinx.coroutines.CancellationException
@@ -32,6 +33,9 @@ import kotlinx.coroutines.launch
 
 /** T3's own mobile search cap (`FilesScreen`): `projects.searchEntries` `limit`. */
 internal const val FILES_SEARCH_LIMIT = 200
+
+/** T3 `WORKSPACE_BASENAME_LOOKUP_LIMIT`. */
+private const val BASENAME_LOOKUP_LIMIT = 25
 
 /** The workspace root a thread works in: its own worktree, else its project's root (upstream `threadWorkspace.ts`). Null when it has neither. */
 internal fun threadWorkspaceCwd(state: ClientState, thread: ThreadSummary): String? =
@@ -276,6 +280,23 @@ internal class WorkspaceFilesController(
             }
             if (closed || _preview.value?.path != path) return@launch
             _preview.value = if (isLive()) next else FilePreviewState.Failed(path, WorkspaceFilesFailure.Offline)
+        }
+    }
+
+    /** Opens the file a chat link names; a bare name (`user.ts`) may sit anywhere in the tree (T3's basename lookup). */
+    fun openLinked(path: String) {
+        if ('/' in path) return openFile(path)
+        previewJob?.cancel()
+        _preview.value = FilePreviewState.Loading(path)
+        previewJob = scope.launch {
+            val match = try {
+                pickWorkspaceBasenameMatch(path, client.searchWorkspaceEntries(environmentId, cwd, path, BASENAME_LOOKUP_LIMIT).entries)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null // The open below reports what is wrong.
+            }
+            if (!closed && _preview.value?.path == path) openFile(match ?: path)
         }
     }
 

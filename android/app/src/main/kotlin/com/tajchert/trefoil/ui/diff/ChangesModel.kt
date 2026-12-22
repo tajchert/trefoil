@@ -27,10 +27,10 @@ internal fun filesLabel(count: Int): String = if (count == 1) "1 file" else "$co
 
 /**
  * [this] with its files in review order ([orderDiffFilesForReview]) and, with [hideTests], without test files. Returns [this]
- * when that changes nothing. Rows are renumbered ([DiffFile.index], [DiffFile.firstRowIndex] and [DiffRow.fileIndex]) so the
+ * when that changes nothing. [include] is kept even as a test file. Rows are renumbered ([DiffFile.index], [DiffFile.firstRowIndex] and [DiffRow.fileIndex]) so the
  * result is a valid document of its own; row ids stay unique. Rows that belong to no file (the row-cap notice) stay at the end.
  */
-internal fun DiffDocument.arrangedForReview(hideTests: Boolean): DiffDocument {
+internal fun DiffDocument.arrangedForReview(hideTests: Boolean, include: String? = null): DiffDocument {
     if (files.isEmpty()) return this
     val queues = HashMap<String, ArrayDeque<DiffFile>>()
     for (file in files) queues.getOrPut(file.path) { ArrayDeque() }.addLast(file)
@@ -38,7 +38,7 @@ internal fun DiffDocument.arrangedForReview(hideTests: Boolean): DiffDocument {
     for (path in orderDiffFilesForReview(files.map { it.path })) queues[path]?.removeFirstOrNull()?.let(ordered::add)
     // A path the ordering dropped is never lost: it follows the ordered ones, in its original position.
     queues.values.flatten().sortedBy { it.index }.forEach(ordered::add)
-    val kept = if (hideTests) ordered.filterNot { it.isTest } else ordered
+    val kept = if (hideTests) ordered.filterNot { it.isTest && it.path != include } else ordered
     if (kept == files) return this
 
     val rebuilt = ArrayList<DiffRow>(rows.size)

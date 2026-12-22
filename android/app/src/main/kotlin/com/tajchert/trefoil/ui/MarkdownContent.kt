@@ -389,13 +389,13 @@ private fun mayHaveInlineMarkup(text: String): Boolean {
     return text.contains("://")
 }
 
-private fun AnnotatedString.Builder.appendInline(text: String, c: TrefoilColors, codeSize: TextUnit, codeBg: Color, onLink: (String) -> Unit) {
+private fun AnnotatedString.Builder.appendInline(text: String, c: TrefoilColors, codeSize: TextUnit, codeBg: Color, files: FileLinks? = null, onLink: (String) -> Unit) {
     if (!mayHaveInlineMarkup(text)) { append(text); return }
     var cursor = 0
     inlineRegex.findAll(text).forEach { m ->
         append(text.substring(cursor, m.range.first))
         val g = m.groups
-        fun inner(s: String) = appendInline(s, c, codeSize, codeBg, onLink)
+        fun inner(s: String) = appendInline(s, c, codeSize, codeBg, files, onLink)
         when {
             g[1] != null -> append(g[1]!!.value)
             g[2] != null -> withStyle(SpanStyle(fontFamily = MonoFamily, fontSize = codeSize, background = codeBg)) { append(g[2]!!.value) }
@@ -403,7 +403,11 @@ private fun AnnotatedString.Builder.appendInline(text: String, c: TrefoilColors,
                 val url = g[4]!!.value
                 if (isSafeLink(url)) {
                     appendLink(url, c, onLink) { inner(g[3]!!.value) }
-                } else inner(g[3]!!.value)
+                } else {
+                    val file = files?.resolve?.invoke(url)
+                    // A file link opens in the app; it never reaches [onLink], which hands links to the platform.
+                    if (file != null) appendLink(file, c, { files.open(file) }) { inner(g[3]!!.value) } else inner(g[3]!!.value)
+                }
             }
             g[5] != null -> g[5]!!.value.let { url -> appendLink(url, c, onLink) { append(url) } }
             g[6] != null -> {
@@ -432,7 +436,8 @@ internal fun inlinePlainText(text: String): String = buildAnnotatedString { appe
 private fun rememberInline(text: String, codeSize: TextUnit = 13.sp, codeBg: Color = Tf.colors.s2): AnnotatedString {
     val c = Tf.colors
     val uri = LocalUriHandler.current
-    return remember(text, c, codeSize, codeBg) { buildAnnotatedString { appendInline(text, c, codeSize, codeBg) { runCatching { uri.openUri(it) } } } }
+    val files = LocalFileLinks.current
+    return remember(text, c, codeSize, codeBg, files) { buildAnnotatedString { appendInline(text, c, codeSize, codeBg, files) { runCatching { uri.openUri(it) } } } }
 }
 
 @Composable

@@ -292,6 +292,9 @@ fun TrefoilApp(
         var screenFullscreen by rememberSaveable { mutableStateOf(false) }
         // The turn the Changes screen shows (null: the newest); it belongs to the selected thread.
         var changesTurn by rememberSaveable(state.selectedThreadId) { mutableStateOf<Int?>(null) }
+        // What a tapped chat file link asks for: the file Changes scrolls to, and the file the Files viewer opens.
+        var changesFile by remember(state.selectedThreadId) { mutableStateOf<String?>(null) }
+        var linkedFile by remember(state.selectedThreadId) { mutableStateOf<String?>(null) }
         // The side panel beside the conversation: the open tab and the last used one, saved by enum name only. It belongs to one machine.
         var sidePanelTabName by rememberSaveable { mutableStateOf(start.sidePanelTab) }
         var lastPanelTabName by rememberSaveable { mutableStateOf(start.sidePanelTab) }
@@ -724,6 +727,7 @@ fun TrefoilApp(
                 // Changes: docked beside the conversation where a panel fits, otherwise a full-screen route. A run opens its own turn when it has a checkpoint.
                 val openChanges: (String?) -> Unit = { runId ->
                     changesTurn = runId?.let { id -> latestState.runs.firstOrNull { it.id == id }?.ordinal }
+                    changesFile = null
                     if (canDock) openPanelTab(SidePanelTab.Changes) else openPanel(SidePanelTab.Changes)
                 }
                 val latestOpenChanges by rememberUpdatedState(openChanges)
@@ -735,8 +739,18 @@ fun TrefoilApp(
                 val prChipInHeader = hasPullRequests && (maxWidth.value < 600f || panes.conversation >= HeaderChipsBelow)
                 val changesEntry = remember(hasCheckpoints) { if (hasCheckpoints) ChangesEntry { runId -> latestOpenChanges(runId) } else null }
                 val changesSurface: @Composable (Modifier, (() -> Unit)?) -> Unit = { modifier, onClose ->
-                    ChangesScreen(state, changes, changesTurn, { changesTurn = it }, onClose, modifier)
+                    ChangesScreen(state, changes, changesTurn, { changesTurn = it; changesFile = null }, onClose, modifier, focusFile = changesFile)
                 }
+                val fileLinks = rememberFileLinks(
+                    cwd = selectedThread?.takeIf { draft == null }?.let { com.tajchert.trefoil.ui.files.threadWorkspaceCwd(state, it) },
+                    checkpoints = state.checkpoints,
+                    openDiff = { turn ->
+                        changesTurn = turn.turnCount
+                        changesFile = turn.path
+                        if (canDock) openPanelTab(SidePanelTab.Changes) else openPanel(SidePanelTab.Changes)
+                    },
+                    openViewer = if (workspaceFiles != null) ({ path -> linkedFile = path; showFiles = true }) else null,
+                )
                 val toggleOpen: () -> Unit = { if (docked) closePanelToToggle() else sidePanelOpenTarget(SidePanelTab.entries.firstOrNull { it.name == lastPanelTabName }, panelTabs, panelDisabled)?.let(openPanelTab) }
                 val trackFocus: (PaneFocus) -> Modifier = { pane ->
                     Modifier.onFocusChanged { if (it.hasFocus) paneFocus = pane else if (paneFocus == pane) paneFocus = PaneFocus.None }
@@ -816,7 +830,7 @@ fun TrefoilApp(
                         .then(if (twoPane) Modifier.paneGroup(detailPaneTitle(destination, detailTitle), PaneOrder.Detail).then(trackFocus(PaneFocus.Conversation)) else Modifier)) {
                         if (!twoPane || split) ConnectionBanner(shellState, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain)
                         Box(Modifier.weight(1f)) {
-                            CompositionLocalProvider(LocalTimelineFoldMemo provides timelineFolds, LocalChangesEntry provides changesEntry) { conversationState.SaveableStateProvider("${state.environment?.id}:${if (draft != null) draftComposerKey(draft) else state.selectedThreadId}") {
+                            CompositionLocalProvider(LocalTimelineFoldMemo provides timelineFolds, LocalChangesEntry provides changesEntry, LocalFileLinks provides fileLinks) { conversationState.SaveableStateProvider("${state.environment?.id}:${if (draft != null) draftComposerKey(draft) else state.selectedThreadId}") {
                                 if (twoPane && draft == null && state.selectedThreadId == null) EmptyDetail(
                                     needsYou = if (state.connection == ConnectionStatus.Connected) needsYouThreads else emptyList(),
                                     newThreadEnabled = navModel.entries.newThreadEnabled, onOpenThread = select, onNewThread = { creatingProject = null; creating = true },
@@ -1016,6 +1030,7 @@ fun TrefoilApp(
                 val filesEnvironment = state.environment?.id
                 if (filesThread != null && filesCwd != null && filesEnvironment != null && workspaceFiles != null) {
                     val controller = remember(workspaceFiles, filesEnvironment, filesThread.id, filesCwd) { workspaceFiles.open(filesEnvironment, filesThread.id, filesCwd) }
+                    LaunchedEffect(controller, linkedFile) { linkedFile?.let { controller.openLinked(it); linkedFile = null } }
                     com.tajchert.trefoil.ui.files.WorkspaceFilesHost(
                         controller = controller, connected = controller.isLive(state), workspaceName = filesCwd.trimEnd('/', '\\').substringAfterLast('/').ifEmpty { filesCwd },
                         onAddToDraft = { mention -> fileInsert = com.tajchert.trefoil.ui.files.FileMentionInsert(filesEnvironment, filesThread.id, mention); showFiles = false },

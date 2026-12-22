@@ -126,6 +126,17 @@ class WorkspaceFilesControllerTest {
         assertNull(c.preview.value)
     }
 
+    @Test fun aLinkedBareNameOpensTheOneFileThatHasIt() {
+        val c = controller(Fake())
+        c.openLinked("a.kt")
+        assertEquals("src/a.kt", c.preview.value?.path)
+        // No match (or a path): opened as written.
+        c.openLinked("Missing.kt")
+        assertEquals("Missing.kt", c.preview.value?.path)
+        c.openLinked("docs/a.kt")
+        assertEquals("docs/a.kt", c.preview.value?.path)
+    }
+
     @Test fun unsupportedTypesAreNotReadAndFailuresStayOnTheFile() {
         val fake = Fake()
         val c = controller(fake)

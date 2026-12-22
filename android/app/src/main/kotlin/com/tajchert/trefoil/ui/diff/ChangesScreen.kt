@@ -106,6 +106,8 @@ val LocalChangesEntry = compositionLocalOf<ChangesEntry?> { null }
 @Composable
 internal fun ChangesScreen(
     state: ClientState, ui: ChangesUi, selectedTurn: Int?, onSelectTurn: (Int) -> Unit, onClose: (() -> Unit)?, modifier: Modifier = Modifier,
+    /** A file of the selected turn to scroll to (from a chat file link); it stays shown even as a hidden test file. */
+    focusFile: String? = null,
 ) {
     val scope = rememberCoroutineScope()
     val load = rememberUpdatedState(ui.loadTurnDiff)
@@ -120,7 +122,7 @@ internal fun ChangesScreen(
         turns = turns, selectedTurn = current, onSelectTurn = onSelectTurn,
         diff = current?.let(loader::stateOf), offline = !live, onReload = { current?.let(loader::reload) },
         hideTests = ui.hideTests, onHideTestsChange = ui.onHideTestsChange, wrap = wrap, onWrapChange = { wrap = it },
-        onClose = onClose, modifier = modifier,
+        onClose = onClose, modifier = modifier, focusFile = focusFile,
     )
 }
 
@@ -131,16 +133,20 @@ internal fun ChangesContent(
     diff: TurnDiffState?, offline: Boolean, onReload: () -> Unit,
     hideTests: Boolean, onHideTestsChange: (Boolean) -> Unit,
     wrap: Boolean, onWrapChange: (Boolean) -> Unit,
-    onClose: (() -> Unit)?, modifier: Modifier = Modifier, twoPane: Boolean? = null,
+    onClose: (() -> Unit)?, modifier: Modifier = Modifier, twoPane: Boolean? = null, focusFile: String? = null,
 ) {
     val c = Tf.colors
     val selected = turns.firstOrNull { it.turnCount == selectedTurn }
     val document = (diff as? TurnDiffState.Loaded)?.document
-    val arranged = remember(document, hideTests) { document?.arrangedForReview(hideTests) }
+    val arranged = remember(document, hideTests, focusFile) { document?.arrangedForReview(hideTests, focusFile) }
     val listState = remember(arranged) { LazyListState() }
     val collapse = rememberDiffCollapseState(arranged ?: DiffDocument.Empty)
     val scope = rememberCoroutineScope()
     val jump: (Int) -> Unit = { fileIndex -> arranged?.let { doc -> scope.launch { listState.scrollToFile(doc, fileIndex, collapse) } } }
+    LaunchedEffect(arranged, focusFile) {
+        val file = arranged?.files?.firstOrNull { it.path == focusFile } ?: return@LaunchedEffect
+        listState.scrollToFile(arranged, file.index, collapse)
+    }
     BoxWithConstraints(modifier.fillMaxSize().background(c.bg)) {
         val sideBySide = twoPane ?: (maxWidth >= TWO_PANE_MIN_WIDTH_DP.dp)
         Column(Modifier.fillMaxSize()) {

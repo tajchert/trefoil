@@ -94,6 +94,12 @@ class ChangesModelTest {
         assertEquals("capped", (arranged.rows.last() as DiffRow.Notice).text)
     }
 
+    @Test fun aLinkedTestFileStaysShownWhileTestsAreHidden() {
+        val arranged = document("src/Foo.test.ts", "src/Bar.test.ts", "src/Foo.ts").arrangedForReview(hideTests = true, include = "src/Foo.test.ts")
+        assertEquals(setOf("src/Foo.test.ts", "src/Foo.ts"), arranged.files.map { it.path }.toSet())
+        assertConsistent(arranged)
+    }
+
     @Test fun anAlreadyOrderedDocumentIsReturnedAsIs() {
         val doc = document("lib/Bar.ts")
         assertSame(doc, doc.arrangedForReview(hideTests = true))
