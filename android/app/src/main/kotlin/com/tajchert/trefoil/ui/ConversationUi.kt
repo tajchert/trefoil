@@ -227,10 +227,12 @@ internal fun Conversation(
     var editRevision by rememberSaveable(state.environment?.id, composerKey) { mutableStateOf(0) }
     // The last `/side` failure (or a reference that did not fit), shown above the composer until the text is edited again.
     var sideNotice by rememberSaveable(state.environment?.id, composerKey) { mutableStateOf<String?>(null) }
-    fun editText(value: String) {
+    /** Shows [value]; [stored] is the draft to keep for it, which differs only while a message in flight left the composer early. */
+    fun editTextStoring(value: String, stored: String) {
         text = value; edited = true; editRevision++; sideNotice = null
-        if (composerDrafts.loaded) editorKey?.let { composerDrafts.updateText(it, value); syncedDraft = composerDrafts.get(it)?.text.orEmpty() }
+        if (composerDrafts.loaded) editorKey?.let { composerDrafts.updateText(it, stored); syncedDraft = composerDrafts.get(it)?.text.orEmpty() }
     }
+    fun editText(value: String) = editTextStoring(value, value)
     var submitted by rememberSaveable(state.environment?.id, composerKey) { mutableStateOf<String?>(null) }
     // Every message and queued message present at submission: a confirmation must be something new (an older identical one moving into the timeline is not).
     var idsAtSend by rememberSaveable(state.environment?.id, composerKey) { mutableStateOf(arrayListOf<String>()) }
@@ -248,22 +250,29 @@ internal fun Conversation(
     val attachmentHold = LocalComposerAttachments.current.sendHold(editorKey)
     // Typed answers put after the text of the submission in flight; they stay when the sent part clears.
     var answersSinceSend by rememberSaveable(state.environment?.id, composerKey) { mutableStateOf(arrayListOf<String>()) }
-    fun clearSentText() {
-        if (editRevision == revisionAtSend) text = ""
-        else if (answersSinceSend.isNotEmpty() && text == appendUnsentAnswers(sentText, answersSinceSend)) editText(appendUnsentAnswers("", answersSinceSend))
+    /** The composer shows only what came after the sent text: it was cleared on a message that looked like ours, before the outcome. */
+    fun clearedEarly() = submitted == null && submissionId != null && (editRevision == revisionAtSend || answersSinceSend.isNotEmpty()) && text == appendUnsentAnswers("", answersSinceSend)
+    /** Clears the sent text on screen only: the stored draft keeps it, and it can come back, until the send's own outcome is known. */
+    fun clearSentTextEarly() {
+        if (editRevision == revisionAtSend || (answersSinceSend.isNotEmpty() && text == appendUnsentAnswers(sentText, answersSinceSend))) text = appendUnsentAnswers("", answersSinceSend)
+        submitted = null
     }
     /** The send settled: the composer clears unless the text was edited since the submission. */
     fun settle(clear: Boolean) {
-        if (clear) clearSentText()
+        if (clear) {
+            if (answersSinceSend.isNotEmpty()) { if (clearedEarly() || text == appendUnsentAnswers(sentText, answersSinceSend)) editText(appendUnsentAnswers("", answersSinceSend)) }
+            else if (editRevision == revisionAtSend) text = ""
+        }
+        answersSinceSend = arrayListOf()
         submitted = null
         submissionId?.let(onConsumeSendOutcome)
         submissionId = null
     }
     /** The send failed (or its outcome was lost): the composer frees up, and its text comes back unless it was edited since. */
     fun failSubmission() {
-        val restore = editRevision == revisionAtSend && text.isEmpty() && sentText.isNotEmpty()
+        val restore = if (clearedEarly() && sentText.isNotEmpty()) appendUnsentAnswers(sentText, answersSinceSend) else null
         settle(clear = false)
-        if (restore) editText(sentText)
+        if (restore != null) editText(restore)
     }
     /**
      * The one send path: the Send button and the seeded first prompt both go through here. [requested] is the delivery the
@@ -273,6 +282,7 @@ internal fun Conversation(
         if (value.isBlank() || submitted != null || !canSend || workspaceHold || attachmentHold != null) return false
         val route = routeSend(state, draft != null, requested)
         if (route == SendRoute.Refused) return false
+        if (clearedEarly()) editText(text) // the earlier message is superseded: the stored draft is what is sent now
         edited = true // the accepted send clears the stored draft; a late-loading one must not refill the composer
         idsAtSend = ArrayList(state.messages.map { it.id } + state.queuedMessages.map { it.messageId })
         revisionAtSend = editRevision
@@ -295,16 +305,29 @@ internal fun Conversation(
     fun answerDraft(requestId: String) = answerDrafts[requestId] ?: PendingAnswerDraft()
     // Typed answers an option replaced, on their way into the message draft; they wait here until the stored draft loaded and has room.
     var displacedAnswers by rememberSaveable(state.environment?.id, composerKey) { mutableStateOf(arrayListOf<String>()) }
+    // Before the stored drafts loaded they wait in the view model instead, which stores them if this composer is gone by then.
+    val waitingAnswers = composerDrafts.waitingAnswers
     fun keepDisplacedAnswers() {
         if (displacedAnswers.isEmpty() || !composerDrafts.loaded) return
         val current = if (!edited && text.isBlank()) editorKey?.let { composerDrafts.get(it)?.text }.orEmpty() else text
         val next = appendUnsentAnswers(current, displacedAnswers)
-        if (next.length > ComposerDraftStore.MAX_TEXT) { sideNotice = ANSWER_DRAFT_FULL_NOTICE; return }
-        val sending = submitted != null && (editRevision == revisionAtSend || answersSinceSend.isNotEmpty())
+        val stored = if (clearedEarly()) appendUnsentAnswers(sentText, answersSinceSend + displacedAnswers) else next
+        if (stored.length > ComposerDraftStore.MAX_TEXT) { sideNotice = ANSWER_DRAFT_FULL_NOTICE; return }
+        val sending = (submitted != null || submissionId != null) && (editRevision == revisionAtSend || answersSinceSend.isNotEmpty())
         val moved = displacedAnswers
         displacedAnswers = arrayListOf()
-        editText(next)
+        editTextStoring(next, stored)
         if (sending) answersSinceSend = ArrayList(answersSinceSend + moved)
+    }
+    if (waitingAnswers != null && editorKey != null) DisposableEffect(waitingAnswers, editorKey) {
+        waitingAnswers.show(editorKey)
+        // Text typed before the load is not stored either and wins over the stored draft on return: its answers wait for it.
+        onDispose { waitingAnswers.leave(editorKey, store = !edited) }
+    }
+    LaunchedEffect(waitingAnswers, editorKey, composerDrafts.loaded) {
+        if (!composerDrafts.loaded || editorKey == null) return@LaunchedEffect
+        val answers = waitingAnswers?.take(editorKey).orEmpty()
+        if (answers.isNotEmpty()) { displacedAnswers = ArrayList(displacedAnswers + answers); keepDisplacedAnswers() }
     }
     LaunchedEffect(editorKey, composerDrafts.loaded, displacedAnswers) {
         if (displacedAnswers.isNotEmpty() && composerDrafts.loaded) snapshotFlow { text }.collect { keepDisplacedAnswers() }
@@ -314,7 +337,9 @@ internal fun Conversation(
         val after = change(before)
         answerDrafts = answerDrafts + (requestId to after)
         val displaced = displacedCustomAnswers(before, after)
-        if (displaced.isNotEmpty()) { displacedAnswers = ArrayList(displacedAnswers + displaced); keepDisplacedAnswers() }
+        if (displaced.isEmpty()) return
+        if (!composerDrafts.loaded && waitingAnswers != null && editorKey != null) waitingAnswers.add(editorKey, displaced)
+        else { displacedAnswers = ArrayList(displacedAnswers + displaced); keepDisplacedAnswers() }
     }
     // Never sent twice: [answersPending] (the view model's in-flight and sent-but-still-listed requests) outlives this composition;
     // [claimedAnswers] covers the moment between a tap and that set arriving, and is checked and set synchronously at call time.
@@ -426,7 +451,7 @@ internal fun Conversation(
             // A matching message may be another client's. A correlated send frees the composer but keeps its submission, so its own
             // outcome still decides: a later failure brings the text back (unless it was edited meanwhile).
             if (submissionId == null) settle(clear = true)
-            else { clearSentText(); submitted = null }
+            else clearSentTextEarly()
         }
     }
     // The view model's answer for this submission: accepted (done, whether or not the message shows up yet) or failed (text stays).

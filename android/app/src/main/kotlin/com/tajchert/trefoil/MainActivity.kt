@@ -310,7 +310,7 @@ class MainActivity : ComponentActivity() {
             val draftsLoaded by model.composerDraftsLoaded.collectAsStateWithLifecycle()
             val composerDraftUi = remember(newThreadDrafts, replyPreviews, draftsLoaded) {
                 ComposerDraftUi(newThreadDrafts + replyPreviews, model::composerDraft, model::updateComposerDraft, model::clearComposerDraft,
-                    model::discardComposerDraft, model::restoreComposerDraft, model::moveComposerDraft, model::updateComposerDraftText, draftsLoaded)
+                    model::discardComposerDraft, model::restoreComposerDraft, model::moveComposerDraft, model::updateComposerDraftText, draftsLoaded, model.waitingAnswers)
             }
             val dismissedSuggestions by model.dismissedPromptSuggestions.collectAsStateWithLifecycle()
             val sideChatState by model.sideChat.collectAsStateWithLifecycle()

@@ -95,6 +95,12 @@ class ComposerDraftStore(
     private val _loaded = MutableStateFlow(false)
     /** True once the first load attempt finished; editors must not write before (a write could replace a stored draft). */
     val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
+    private val _storedRead = MutableStateFlow(false)
+    /**
+     * True once the stored drafts were really read ([loaded] is also true when the storage could not be read): only then does an
+     * empty [get] mean that there is no stored draft.
+     */
+    val storedRead: StateFlow<Boolean> = _storedRead.asStateFlow()
     private val writeMutex = Mutex()
     private var dirty = false
     private var pendingWrite: Job? = null
@@ -282,6 +288,7 @@ class ComposerDraftStore(
             // Entries cleared before the load are still in the file.
             if (kept.size != stored.size) dirty = true
             if (dirty) scheduleWrite()
+            _storedRead.value = true
         }
         return true
     }

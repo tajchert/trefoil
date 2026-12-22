@@ -105,6 +105,8 @@ class ComposerDraftUi(
     val move: (from: ComposerDraftKey, to: ComposerDraftKey, keepSource: Boolean) -> Boolean = { _, _, _ -> false },
     val updateText: (ComposerDraftKey, String) -> Unit = { _, _ -> },
     val loaded: Boolean = true,
+    /** Typed answers on their way into a draft that has not loaded yet; null keeps them in the composer. */
+    val waitingAnswers: WaitingAnswers? = null,
 )
 
 /** The most recently edited new-thread draft with text for [environmentId] whose project still exists. */

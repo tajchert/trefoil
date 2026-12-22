@@ -19,6 +19,13 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import com.tajchert.trefoil.core.model.*
 import com.tajchert.trefoil.core.session.ComposerDraft
 import com.tajchert.trefoil.core.session.ComposerDraftKey
+import com.tajchert.trefoil.core.session.ComposerDraftPersistence
+import com.tajchert.trefoil.core.session.ComposerDraftStore
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -275,7 +282,7 @@ class ConversationUiTest {
     }
 
     @Test fun aDisplacedAnswerThatDoesNotFitIsKeptUntilTheDraftIsShorter() {
-        val full = "x".repeat(com.tajchert.trefoil.core.session.ComposerDraftStore.MAX_TEXT)
+        val full = "x".repeat(ComposerDraftStore.MAX_TEXT)
         val draft = ReplyDraft(full)
         val state = mutableStateOf(asking(Question("q", "Which branch?", options = listOf("main", "dev")), Question("n", "Name?")))
         compose.setContent { MaterialTheme { Conversation(state.value, {}, {}, { _, _, _ -> }, composerDrafts = draft.ui()) } }
@@ -302,6 +309,106 @@ class ConversationUiTest {
         compose.onNodeWithText("dev").performClick()
         compose.runOnIdle { assertEquals("Kept with the message until its outcome is known", "the message\n\nmy own", draft.stored); outcomes.value = mapOf(sent.single().id to SendOutcome.Accepted) }
         compose.runOnIdle { assertEquals("my own", draft.stored) }
+    }
+
+    /** A sent "the message", still in flight; [match] shows another client's identical message, [answer] displaces a typed answer. */
+    private inner class InFlight {
+        val draft = ReplyDraft("")
+        val state = mutableStateOf(asking().copy(requests = emptyList()))
+        val sent = mutableListOf<ComposerSubmission>()
+        val outcomes = mutableStateOf(emptyMap<String, SendOutcome>())
+        init {
+            compose.setContent { MaterialTheme { Conversation(state.value, {}, {}, { _, _, _ -> }, composerDrafts = draft.ui(), submitMessage = { submission, _ -> sent += submission },
+                sendOutcomes = outcomes.value, sendsInFlight = sent.mapTo(HashSet()) { it.id }) } }
+            compose.onNode(hasSetTextAction()).performTextInput("the message")
+            compose.onNodeWithContentDescription("Send message").performClick()
+        }
+        fun match() = compose.runOnIdle { state.value = state.value.copy(queuedMessages = listOf(QueuedMessage("other", "other-msg", "the message"))) }
+        fun answer() {
+            compose.runOnIdle { state.value = state.value.copy(requests = asking(Question("q", "Which branch?", options = listOf("main", "dev")), Question("n", "Name?")).requests) }
+            compose.onNode(hasSetTextAction()).performTextInput("my own")
+            compose.onNodeWithText("dev").performClick()
+            compose.runOnIdle { state.value = state.value.copy(requests = emptyList()) }
+        }
+        fun settle(outcome: SendOutcome) = compose.runOnIdle { outcomes.value = mapOf(sent.last().id to outcome) }
+        fun shows(text: String) = compose.onNode(hasSetTextAction()).assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(text)))
+        fun stored(text: String) = compose.runOnIdle { assertEquals(text, draft.stored) }
+    }
+
+    @Test fun aMatchFromAnotherClientKeepsTheSentTextStoredUntilTheSendFails() {
+        val f = InFlight(); f.answer(); f.match()
+        f.shows("my own"); f.stored("the message\n\nmy own")
+        f.settle(SendOutcome.Failed)
+        f.shows("the message\n\nmy own"); f.stored("the message\n\nmy own")
+    }
+
+    @Test fun anAnswerDisplacedAfterThatMatchKeepsTheSentTextStoredToo() {
+        val f = InFlight(); f.match(); f.answer()
+        f.shows("my own"); f.stored("the message\n\nmy own")
+        f.settle(SendOutcome.Failed)
+        f.shows("the message\n\nmy own"); f.stored("the message\n\nmy own")
+    }
+
+    @Test fun afterThatMatchAnAcceptedSendLeavesOnlyTheAnswerStored() {
+        val f = InFlight(); f.answer(); f.match()
+        f.settle(SendOutcome.Accepted)
+        f.shows("my own"); f.stored("my own")
+    }
+
+    @Test fun sendingTheAnswerAfterThatMatchStoresJustWhatIsSent() {
+        val f = InFlight(); f.answer(); f.match()
+        compose.onNode(hasContentDescription("Send message") or hasContentDescription("Queue message")).performClick()
+        assertEquals(2, f.sent.size)
+        f.stored("my own")
+    }
+
+    @Test fun anAnswerDisplacedBeforeTheDraftsLoadedIsStoredWhenTheThreadWasLeft() {
+        val key = ComposerDraftKey.Reply("env", "fixture")
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        val disk = object : ComposerDraftPersistence {
+            var json: String? = null; var gate = CompletableDeferred(Unit)
+            override suspend fun load(): String? { gate.await(); return json }
+            override suspend fun save(json: String?) { this.json = json }
+        }
+        runBlocking { ComposerDraftStore(disk, scope).run { awaitLoaded(); updateText(key, "Stored reply"); flush() } }
+        for (left in listOf(true, false)) {
+            disk.gate = CompletableDeferred()
+            val store = ComposerDraftStore(disk, scope)
+            val waiting = WaitingAnswers(store, scope)
+            waiting.show(key); waiting.add(key, listOf("my own"))
+            if (left) waiting.leave(key, store = true)
+            disk.gate.complete(Unit)
+            assertEquals("Stored once the composer is gone, else left to it", if (left) "Stored reply\n\nmy own" else "Stored reply", store.get(key)?.text)
+            assertEquals(if (left) emptyList<String>() else listOf("my own"), waiting.take(key))
+        }
+        scope.cancel()
+    }
+
+    @Test fun leavingAndReturningBeforeTheDraftsLoadedKeepsTheAnswerOnce() {
+        val key = ComposerDraftKey.Reply("env", "fixture")
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        val gate = CompletableDeferred<Unit>()
+        val store = ComposerDraftStore(object : ComposerDraftPersistence {
+            override suspend fun load(): String? { gate.await(); return null }
+            override suspend fun save(json: String?) {}
+        }, scope)
+        val waiting = WaitingAnswers(store, scope)
+        val loaded = mutableStateOf(false); val shown = mutableStateOf(true)
+        val state = asking(Question("q", "Which branch?", options = listOf("main", "dev")), Question("n", "Name?"))
+        compose.setContent { MaterialTheme {
+            val holder = rememberSaveableStateHolder()
+            if (shown.value) holder.SaveableStateProvider("fixture") { Conversation(state, {}, {}, { _, _, _ -> },
+                composerDrafts = ComposerDraftUi(get = store::get, updateText = store::updateText, loaded = loaded.value, waitingAnswers = waiting)) }
+        } }
+        compose.onNode(hasSetTextAction()).performTextInput("my own")
+        compose.onNodeWithText("dev").performClick()
+        compose.runOnIdle { shown.value = false }
+        compose.runOnIdle { shown.value = true }
+        compose.runOnIdle { gate.complete(Unit); loaded.value = true }
+        compose.runOnIdle { assertEquals("my own", store.get(key)?.text) }
+        compose.runOnIdle { shown.value = false }
+        compose.runOnIdle { assertEquals("my own", store.get(key)?.text) }
+        scope.cancel()
     }
 
     @Test fun quickRepliesSendOnceThroughTheAnswerPathAndLeaveOtherApprovalsAlone() {

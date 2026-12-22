@@ -14,6 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -32,7 +33,7 @@ internal fun departedReplies(state: ClientState): Map<ComposerDraftKey.Reply, Co
  * Moves the unsent reply (text and attachments) of a thread that moved to another machine to where the thread continues,
  * because the copy left here takes no messages. Driven by the current state, not by the move happening, so a reply left
  * behind by an app restart moves too. It stays here, untouched, while it cannot move: the continuation already has a draft,
- * its machine is not one of [machines] (saved here), the stored drafts are not loaded, or a message is being sent.
+ * its machine is not one of [machines] (saved here), the stored drafts are not (or could not be) read, or a message is being sent.
  */
 internal class MovedThreadDrafts(
     private val store: ComposerDraftStore, private val attachments: ComposerAttachmentsController,
@@ -40,7 +41,8 @@ internal class MovedThreadDrafts(
 ) {
     /** [scope] runs on the main thread, as [attachments] does. */
     fun start(scope: CoroutineScope): Job = scope.launch {
-        store.awaitLoaded()
+        // Not awaitLoaded: storage that could not be read may hold a draft at the target.
+        store.storedRead.first { it }
         val departed = client.distinctUntilChanged { a, b ->
             a.threads === b.threads && a.selectedThreadHandoff == b.selectedThreadHandoff && a.selectedThreadId == b.selectedThreadId &&
                 a.environment?.id == b.environment?.id && a.connection == b.connection && a.shellLive == b.shellLive

@@ -205,6 +205,7 @@ class TrefoilViewModel internal constructor(
     val composerDrafts: StateFlow<Map<ComposerDraftKey, ComposerDraft>> = composerDraftStore.drafts
     /** False until the stored drafts are loaded; editors must not write before. */
     val composerDraftsLoaded: StateFlow<Boolean> = composerDraftStore.loaded
+    internal val waitingAnswers = com.tajchert.trefoil.ui.WaitingAnswers(composerDraftStore, viewModelScope)
     /** NewThread drafts, including settings-only ones; unchanged while only replies are typed. */
     val newThreadComposerDrafts: StateFlow<Map<ComposerDraftKey, ComposerDraft>> = composerDraftStore.records
         .map { all -> all.filterKeys { it is ComposerDraftKey.NewThread } }.distinctUntilChanged()

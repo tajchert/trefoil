@@ -44,7 +44,7 @@ class MovedThreadDraftsTest {
         threads = listOf(ThreadSummary("t", "p", "T", handoff = handoff?.let { ThreadHandoff(it, "h", "env-b", "B", threadId = if (it == HandoffState.Departed) "t2" else null) }), ThreadSummary("other", "p", "O")))
     private fun pick(name: String) = AttachmentPick(name, true, prepare = { AttachmentSource(AttachmentKind.Image, name, "image/png", 4) { ByteArrayInputStream(ByteArray(4)) } })
 
-    private inner class Setup(val scope: TestScope, disk: Disk = Disk(), state: ClientState = shell(HandoffState.Departing)) {
+    private inner class Setup(val scope: TestScope, disk: ComposerDraftPersistence = Disk(), state: ClientState = shell(HandoffState.Departing)) {
         val store = ComposerDraftStore(disk, scope.backgroundScope)
         val attachments = ComposerAttachmentsController(scope.backgroundScope, Uploads())
         val client = MutableStateFlow(state)
@@ -104,6 +104,26 @@ class MovedThreadDraftsTest {
         val s = Setup(this, Disk(disk.stored, gate), shell(HandoffState.Departed))
         assertTrue(s.texts().isEmpty())
         gate.complete(Unit); runCurrent()
+        assertEquals(mapOf(to to "unsent"), s.texts())
+    }
+
+    @Test fun nothingMovesWhileTheStoredDraftsCouldNotBeRead() = runTest {
+        val disk = Disk()
+        ComposerDraftStore(disk, backgroundScope).run { awaitLoaded(); update(to, "already there"); flush() }
+        var failures = 1
+        val s = Setup(this, object : ComposerDraftPersistence {
+            override suspend fun load(): String? { if (failures-- > 0) throw java.io.IOException("keystore busy"); return disk.load() }
+            override suspend fun save(json: String?) = disk.save(json)
+        })
+        assertTrue(s.store.loaded.value)
+        s.attachments.add(from, listOf(pick("a.png"))); runCurrent()
+        s.depart()
+        assertEquals("The target may have a draft that was not read", 1, s.attachments.ready(from)!!.size)
+        // The next write reads the storage again: now the target's draft is known, and nothing moves onto it.
+        s.store.update(from, "unsent"); s.store.flush(); runCurrent()
+        assertEquals(mapOf(from to "unsent", to to "already there"), s.texts())
+        assertEquals(1, s.attachments.ready(from)!!.size)
+        s.store.clear(to); runCurrent(); s.client.value = shell(null); runCurrent(); s.depart()
         assertEquals(mapOf(to to "unsent"), s.texts())
     }
 
