@@ -101,6 +101,47 @@ class ComposerAttachmentsControllerTest {
         assertEquals(1, controller.state.value.getValue(key).size)
     }
 
+    @Test fun movedAttachmentsKeepTheirPicksAndUploadAgainOnRetry() = runBlocking {
+        val fake = Fake()
+        val controller = ComposerAttachmentsController(this, fake)
+        val target = ComposerDraftKey.Reply("env-b", "t2")
+        controller.add(key, listOf(pick("a.png"))); yield(); yield()
+        fake.gate = CompletableDeferred()
+        controller.add(key, listOf(pick("b.png"))); yield()
+        assertTrue(controller.move(key, target)); yield()
+        assertNull(controller.state.value[key])
+        val moved = controller.state.value.getValue(target)
+        assertEquals(listOf("a.png", "b.png"), moved.map { it.name })
+        assertTrue(moved.all { it.uploaded == null && it.error == ATTACHMENT_MOVED })
+        assertNull("The send holds instead of going out without them", controller.ready(target))
+        assertEquals("The copy on the old machine goes", listOf("id-a.png"), fake.released)
+        assertTrue("The picks stay", discarded.isEmpty())
+        fake.gate.complete(Unit); yield(); yield()
+        assertEquals("A cancelled upload reports nowhere", moved, controller.state.value.getValue(target))
+        moved.forEach { controller.retry(target, it.id) }
+        repeat(4) { yield() }
+        assertEquals(listOf("id-a.png", "id-b.png"), controller.ready(target)!!.map { it.id })
+    }
+
+    @Test fun attachmentsStayWhileTheyCannotMove() = runBlocking {
+        val fake = Fake()
+        val controller = ComposerAttachmentsController(this, fake)
+        val target = ComposerDraftKey.Reply("env-b", "t2")
+        controller.add(key, listOf(pick("a.png"))); yield(); yield()
+        val files = controller.ready(key)!!
+        controller.begin(key, files)
+        assertFalse("In a message being sent", controller.move(key, target))
+        controller.settle(key, files, accepted = false)
+        val reserved = controller.reserve(key, 1)
+        assertFalse("Still being picked", controller.move(key, target))
+        controller.drop(key, reserved)
+        val other = controller.reserve(target, 1)
+        assertFalse("The target has its own", controller.move(key, target))
+        controller.drop(target, other)
+        assertEquals(files, controller.ready(key))
+        assertTrue(controller.move(key, target))
+    }
+
     @Test fun aRemovedPlaceholderDiscardsItsPick() = runBlocking {
         val fake = Fake()
         val controller = ComposerAttachmentsController(this, fake)

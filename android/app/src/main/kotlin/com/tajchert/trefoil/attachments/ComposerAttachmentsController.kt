@@ -43,6 +43,9 @@ data class ComposerAttachment(
  */
 class AttachmentPick(val name: String, val isImage: Boolean, val prepare: suspend () -> AttachmentSource, val discard: (final: Boolean) -> Unit = {})
 
+/** On the chip of an attachment whose thread moved to another machine ([ComposerAttachmentsController.move]). */
+internal const val ATTACHMENT_MOVED = "Thread moved. Retry to upload"
+
 /** Why a composer with these attachments cannot send yet, or null when it can. */
 fun attachmentSendHold(attachments: List<ComposerAttachment>): String? = when {
     attachments.any { it.pending } -> "Wait for attachments to finish uploading"
@@ -149,6 +152,23 @@ class ComposerAttachmentsController(private val scope: CoroutineScope, private v
         val gone = _state.value[key].orEmpty().filter { it.uploaded?.id in ids }.map { it.id }
         gone.forEach { picks.remove(it)?.discard(true) }
         _state.update { current -> current.dropItems(key) { it.id in gone } }
+    }
+
+    /** Whether [from]'s attachments can [move] to [to] now: [to] has none, and none of [from]'s is in a message being sent or still being picked. */
+    fun canMove(from: ComposerDraftKey, to: ComposerDraftKey): Boolean =
+        from != to && _state.value[to].isNullOrEmpty() && _state.value[from].orEmpty().none { it.sending || picks[it.id] == null }
+
+    /**
+     * Moves [from]'s attachments to [to] on another machine, or returns false and changes nothing when [canMove] says no. An
+     * upload belongs to the machine it went to, so each chip waits for Retry to upload its pick again; until then the send holds.
+     */
+    fun move(from: ComposerDraftKey, to: ComposerDraftKey): Boolean {
+        val items = _state.value[from].orEmpty()
+        if (items.isEmpty() || !canMove(from, to)) return false
+        items.forEach { jobs.remove(it.id)?.cancel() }
+        _state.update { it - from + (to to items.map { item -> item.copy(uploaded = null, progress = null, error = ATTACHMENT_MOVED) }) }
+        items.mapNotNull { it.uploaded }.forEach { uploaded -> scope.launch { runCatching { client.releaseAttachment(from.environmentId, uploaded.id) } } }
+        return true
     }
 
     private fun start(key: ComposerDraftKey, id: String) {
