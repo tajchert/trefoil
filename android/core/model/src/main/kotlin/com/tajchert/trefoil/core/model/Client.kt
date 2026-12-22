@@ -141,6 +141,10 @@ data class ToolActivity(
     val noticeLevel: String? = null,
     /** `handoff_request` items only. */
     val handoffRequest: HandoffRequest? = null,
+    /** `secret_request` items only: what was asked and how it ended, never a value. */
+    val secretRequest: SecretRequest? = null,
+    /** `feedback_request` items only. */
+    val feedbackRequest: FeedbackRequest? = null,
     /** `notification` items only: T3 `detailTruncated`, the full text is read with `orchestration.getTurnItem`. */
     val detailTruncated: Boolean = false,
     /** `system_notice` items only: T3 `mcpSignIn`, an MCP server of the agent waiting for an OAuth sign-in. */
@@ -739,6 +743,17 @@ interface TrefoilClient {
      * server's reason, an unknown outcome reconciles from the shell's [ThreadSummary.linkOrigin].
      */
     suspend fun adoptHandoff(environmentId: String, threadId: String) { error("Taking over threads is unavailable") }
+    /**
+     * Answers a pending [SecretRequest] (`secrets.answerRequest`) on the connected [environmentId]. Sent once, never replayed: a
+     * rejection throws [RequestAnswerRefused] with the server's reason, an unknown outcome [UncertainOutcomeException]. No
+     * exception carries the typed value.
+     */
+    suspend fun answerSecretRequest(environmentId: String, threadId: String, itemId: String, answer: SecretRequestAnswer) { throw RequestAnswerRefused("Answering secret requests is unavailable") }
+    /**
+     * Sends or declines a pending [FeedbackRequest] (`agentFeedback.answerRequest`), with [answerSecretRequest]'s rules.
+     * [includeConversation] sends [FeedbackRequest.conversationTrace] in place of the outline.
+     */
+    suspend fun answerFeedbackRequest(environmentId: String, threadId: String, itemId: String, send: Boolean, includeConversation: Boolean) { throw RequestAnswerRefused("Answering feedback requests is unavailable") }
     /**
      * Moves [threadId] to another workspace (`threads.moveWorkspace`), only on the connected [environmentId] and when
      * [ClientState.threadWorkspaceMovesSupported]. Sent once, never replayed: a rejection throws [ThreadWorkspaceRefused]

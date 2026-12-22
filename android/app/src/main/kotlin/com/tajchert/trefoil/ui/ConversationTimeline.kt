@@ -86,7 +86,7 @@ internal val ToolActivity.needsAttention: Boolean get() =
         (exitCode != null && exitCode != 0) || outputIndicatesFailure == true || !failure.isNullOrBlank()
 internal val ToolActivity.isRunning: Boolean get() = status in setOf("running", "in_progress", "inProgress", "started", "pending", "waiting", "starting", "preparing")
 private val successStatuses = setOf("completed", "succeeded", "success", "done")
-internal val ToolActivity.standalone: Boolean get() = kind in setOf("compaction", "handoff", "notification", "user_input_request", "approval_request", "run_interrupt_result", "error", "proposed_plan", "system_notice", "fork", "thread_created", "secret_request", "link_request", "handoff_request")
+internal val ToolActivity.standalone: Boolean get() = kind in setOf("compaction", "handoff", "notification", "user_input_request", "approval_request", "run_interrupt_result", "error", "proposed_plan", "system_notice", "fork", "thread_created", "secret_request", "link_request", "handoff_request", "feedback_request")
 private val ConversationEntry.runId: String? get() = when (this) {
     is ConversationEntry.Message -> message.runId
     is ConversationEntry.Activities -> activities.first().runId
@@ -115,7 +115,8 @@ internal fun foldConversationTimeline(
         val final = finalByRun[runId]
         runId != activeRunId && final != null &&
             runEntries.filterIsInstance<ConversationEntry.Message>().none { it.message.streaming } &&
-            work.none { it.isRunning || it.kind in interruptKinds } &&
+            // A request card waits for the user, not for work, and stays visible beside a fold.
+            work.none { it.isRunning && !it.isRequestCard || it.kind in interruptKinds } &&
             // Legacy snapshots lack runs. Settled tool work plus a terminal reply is evidence of success, unless a top-level
             // provider error failed the response.
             (if (run != null) run.status in successStatuses && run.completedAt != null

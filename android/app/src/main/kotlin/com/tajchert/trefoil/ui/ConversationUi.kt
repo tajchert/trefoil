@@ -629,11 +629,13 @@ internal fun Conversation(
     val mcpSignIn = remember(appMcpSignIn, readOnly, draft == null, state.selectedThreadId) {
         appMcpSignIn.forConversation(state.selectedThreadId?.takeIf { draft == null && !readOnly })
     }
+    val requestCards = if (readOnly) InspectorRequestCards else LocalRequestCards.current
+    val secretDrafts = rememberSecretDrafts(state.environment?.id, state.selectedThreadId)
     // The layout follows the width of the pane this conversation is given, never the window: a pane under 600dp is the phone UI.
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val layout = remember(maxWidth) { conversationLayoutFor(maxWidth.value) }
         val compactHeight = LocalCompactHeight.current
-        CompositionLocalProvider(LocalFileDownloadUi provides fileDownloadUi, LocalContentColor provides c.text, LocalConversationLayout provides layout, LocalAssistantCiting provides assistantCiting, LocalThreadReferenceLinks provides referenceLinks, LocalMcpSignIn provides mcpSignIn) {
+        CompositionLocalProvider(LocalFileDownloadUi provides fileDownloadUi, LocalContentColor provides c.text, LocalConversationLayout provides layout, LocalAssistantCiting provides assistantCiting, LocalThreadReferenceLinks provides referenceLinks, LocalMcpSignIn provides mcpSignIn, LocalRequestCards provides requestCards, LocalSecretDrafts provides secretDrafts) {
             val citedMessage = citingMessageId?.let { id -> state.messages.find { it.id == id && it.role == "assistant" && !it.streaming } }
             if (citedMessage != null && citeEnvironment != null && citeThread != null) {
                 CiteSheet(remember(citedMessage.text, fileDownloadUi.imageLoader != null) { renderedAssistantText(citedMessage.text, fileDownloadUi.imageLoader != null) }, { citingMessageId = null }) { selector, comment ->
@@ -667,6 +669,7 @@ internal fun Conversation(
                                 is ConversationEntry.Message -> if (entry.message.role == "user" && isThreadMoveMessage(entry.message.id, entry.message.linkedSender)) ProseBlock { ThreadMovedDivider(entry.message.linkedSenderEnvironmentId?.let(handoff.machineNames::get)) }
                                     else MessageRow(entry.message, entry.stacked, showMetadata = entry.message.id in metadataIds)
                                 is ConversationEntry.Activities -> if (entry.activities.size == 1 && entry.activities[0].handoffRequest != null) ProseBlock { HandoffRequestCard(entry.activities[0].handoffRequest!!, if (readOnly) HandoffUi(machineNames = handoff.machineNames) else handoff) }
+                                else if (entry.activities.size == 1 && entry.activities[0].isRequestCard) ProseBlock { RequestCard(entry.activities[0]) }
                                 else ProseBlock {
                                     if (entry.isSubagentGroup) SubagentActivityRows(entry.activities, state.subagents, onOpenThread, onOpenAgents)
                                     else WorkGroup(entry.activities, live = state.activeRunId != null && entry.activities.first().runId == state.activeRunId, canLoadActivity = canLoadActivity, onLoadActivity = onLoadActivity)

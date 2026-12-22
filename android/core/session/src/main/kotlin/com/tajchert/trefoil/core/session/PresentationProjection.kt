@@ -606,6 +606,8 @@ internal fun toolActivities(projection: JsonObject, items: List<JsonObject> = pr
             detailTruncated = notificationDetailTruncated(item),
             mcpSignIn = mcpSignInTarget(kind, item, projection.obj("thread").optionalText("id")),
             handoffRequest = if (kind == "handoff_request") handoffRequest(item, projection.obj("thread").string("id"), item.optionalText("_trefoilVisibility")) else null,
+            secretRequest = if (kind == "secret_request") secretRequest(item, projection.obj("thread").string("id"), item.optionalText("_trefoilVisibility")) else null,
+            feedbackRequest = if (kind == "feedback_request") feedbackRequest(item, projection.obj("thread").string("id"), item.optionalText("_trefoilVisibility")) else null,
         )
     }
 }

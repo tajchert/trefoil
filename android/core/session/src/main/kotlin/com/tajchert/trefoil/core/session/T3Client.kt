@@ -3644,6 +3644,14 @@ class T3Client(
         refusableMutation(environmentId, "take-over", "threadHandoff.adopt", threadHandoffAdoptPayload(threadId), HANDOFF_ADOPT_ERROR_TAGS,
             "T3 did not let this thread be taken over.", ::ThreadHandoffRefused)
     }
+    override suspend fun answerSecretRequest(environmentId: String, threadId: String, itemId: String, answer: SecretRequestAnswer) {
+        refusableMutation(environmentId, "secret answer", "secrets.answerRequest", secretAnswerPayload(threadId, itemId, answer), SECRET_ERROR_TAGS,
+            SECRET_ANSWER_FAILED, ::RequestAnswerRefused, ::secretFailure)
+    }
+    override suspend fun answerFeedbackRequest(environmentId: String, threadId: String, itemId: String, send: Boolean, includeConversation: Boolean) {
+        refusableMutation(environmentId, "feedback answer", "agentFeedback.answerRequest", feedbackAnswerPayload(threadId, itemId, send, includeConversation), FEEDBACK_ERROR_TAGS,
+            FEEDBACK_ANSWER_FAILED, ::RequestAnswerRefused, ::feedbackFailure)
+    }
     /* `threads.moveWorkspace` and the workspace check adapted from T3 Code mobile `useThreadWorkspace` (MIT).
      * Copyright (c) 2026 T3 Tools Inc. See licenses/T3-Code-MIT.txt.
      */

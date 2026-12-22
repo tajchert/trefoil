@@ -1054,6 +1054,8 @@ class TrefoilViewModel internal constructor(
     /** Thread moves to linked machines (`threadHandoff.*`); each start or answer is a counted mutation, sent once. */
     val handoff = HandoffController(viewModelScope, client, track = { block -> mutationsInFlight.tracked { block() } }, notify = { _notice.value = it })
     init { MovedThreadDrafts(composerDraftStore, attachments, client.state, _environments.map { saved -> saved.mapTo(HashSet()) { it.id } }, _sendsInFlight).start(viewModelScope) }
+    /** Answers to agents' secret and feedback requests; each is a counted mutation, sent once. */
+    val requestCards = RequestCardsController(viewModelScope, client, track = { block -> mutationsInFlight.tracked { block() } })
     /** "Open on <machine>": a moved thread's continuation, opened like a notification tap (saved machines only). */
     fun openHandoffThread(environmentId: String, threadId: String) = openThreadFromNotification(OpenThreadRequest(environmentId, threadId))
     private val _sideChat = MutableStateFlow(SideChatState())
