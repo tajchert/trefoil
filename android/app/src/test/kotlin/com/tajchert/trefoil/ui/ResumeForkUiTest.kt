@@ -43,6 +43,7 @@ class ResumeForkUiTest {
     private val forks get() = forked.size
     private var resumeKeys by mutableStateOf(emptySet<String>())
     private var consumed = 0
+    private var left = 0
     private var state by mutableStateOf(base)
     private var forkState by mutableStateOf(ForkState())
 
@@ -53,7 +54,8 @@ class ResumeForkUiTest {
     @androidx.compose.runtime.Composable private fun Content(draft: ThreadDraft? = null) {
         MaterialTheme { Conversation(state, { sent += it }, {}, { _, _, _ -> }, draft = draft, submitMessage = { s, _ -> sent += s.text }, onOpenThread = { opened += it },
             onResumeQueue = { target, run -> resumes += target to run }, queueOperationKeys = resumeKeys, resumeKeys = resumeKeys,
-            fork = ForkUi(forkState, { target, point -> forked += target to point; forkState = ForkState(inFlight = true) }, { consumed++; forkState = forkState.copy(created = null) })) }
+            fork = ForkUi(forkState, { target, point -> forked += target to point; forkState = ForkState(inFlight = true) }, { consumed++; forkState = forkState.copy(created = null) },
+                { left++; forkState = forkState.copy(left = true) })) }
     }
     private fun field() = compose.onNode(hasSetTextAction())
     private fun fieldText() = field().fetchSemanticsNode().config[SemanticsProperties.EditableText].text
@@ -182,6 +184,29 @@ class ResumeForkUiTest {
         forkState = ForkState(created = ForkCreated("env", "p", "new"))
         compose.runOnIdle { assertEquals(listOf("new"), opened) }
     }
+
+    /** The conversation as the app shows it: its saved state outlives a visit to the thread list. */
+    private fun aForkAfterLeaving(whileAway: () -> Unit, back: () -> Unit) {
+        var shown by mutableStateOf(true)
+        state = forkable
+        compose.setContent {
+            val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+            if (shown) holder.SaveableStateProvider("env:p") { Content() }
+        }
+        button("Fork from this response").performClick()
+        compose.runOnIdle { shown = false }
+        compose.runOnIdle { assertEquals(1, left); whileAway() }
+        compose.runOnIdle { shown = true }
+        compose.runOnIdle(back)
+        compose.runOnIdle { assertTrue(opened.isEmpty()); assertEquals(1, consumed) }
+        button("Fork from this response").assertIsEnabled()
+    }
+
+    @Test fun aForkFinishedAfterLeavingForTheListOpensNothingOnReturn() =
+        aForkAfterLeaving({ forkState = forkState.copy(inFlight = false, created = ForkCreated("env", "p", "new")) }, {})
+
+    @Test fun aForkFinishedAfterComingBackOpensNothingEither() =
+        aForkAfterLeaving({}, { forkState = forkState.copy(inFlight = false, created = ForkCreated("env", "p", "new")) })
 
     @Test fun aForkFlagTheProcessForgotOpensNothingLater() {
         val restoration = androidx.compose.ui.test.junit4.StateRestorationTester(compose)

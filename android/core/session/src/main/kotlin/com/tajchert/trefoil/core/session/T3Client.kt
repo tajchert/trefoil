@@ -4138,7 +4138,7 @@ class T3Client(
     }
     /**
      * A thread mutation on the connected [environmentId], sent once while writable and never replayed. [precheck] runs under
-     * [lifecycleLock] before anything is sent. Only a typed failure whose `_tag` is in [definiteTags] is a definite rejection:
+     * [lifecycleLock] before anything is sent, and again at the send itself. Only a typed failure whose `_tag` is in [definiteTags] is a definite rejection:
      * it throws [refused] with the server's own `message` (else [fallback]). A defect, an untyped or unknown failure, or no
      * reply may follow a persisted change, so it fails the session and throws [UncertainOutcomeException].
      */
@@ -4153,7 +4153,7 @@ class T3Client(
         }
         try {
             mutation(epoch, subject) {
-                try { rpc(tag, payload, epoch, guard = ::threadWritable) }
+                try { rpc(tag, payload, epoch, guard = { threadWritable() && runCatching(precheck).isSuccess }) }
                 catch (error: ServerRejected) {
                     // Rethrown as a plain failure, [mutation] treats it as uncertain.
                     if (error.error?.string("_tag") !in definiteTags) throw IllegalStateException("Unrecognized failure", error)
@@ -4290,9 +4290,9 @@ class T3Client(
     }
     override suspend fun resumeQueue(target: ThreadTarget): Unit = mutating {
         val sameThread = requestCardCheck(target.environmentId, target.threadId)
-        val offered = { state.value.let { it.queueHeld && it.runResume == null } }
+        val offered = { state.value.let { it.queueHeld && it.runResume == null && !it.threadBusy && !it.selectedHandoff.closesComposer } }
         val (session, resume) = synchronized(lifecycleLock) {
-            sameThread(); requireWrite()
+            sameThread(); requireWrite(); requireNotMoved()
             check(state.value.queueHeld) { "The queue is not paused" }
             // A run that can be continued goes first; releasing only the queue would skip it.
             if (!offered()) throw CommandNotSent("The conversation changed; try again")

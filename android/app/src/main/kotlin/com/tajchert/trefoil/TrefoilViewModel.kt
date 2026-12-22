@@ -1152,6 +1152,8 @@ class TrefoilViewModel internal constructor(
         }
     }
     internal fun consumeFork() = _fork.update { it.copy(created = null) }
+    /** The conversation that asked for the running fork was left: its thread only shows up in the list. */
+    internal fun leaveFork() = _fork.update { if (it.busy) it.copy(left = true) else it }
     /**
      * Forks [source] from its last completed reply [point], both as the user saw them. Never replayed; a second call is ignored
      * until the first has ended and a conversation has consumed its thread.
@@ -1165,7 +1167,7 @@ class TrefoilViewModel internal constructor(
             catch (e: CancellationException) { coroutineContext.ensureActive(); _notice.value = FORK_UNCERTAIN }
             catch (_: UncertainOutcomeException) { _notice.value = FORK_UNCERTAIN }
             catch (e: Exception) { _notice.value = e.message ?: "Could not fork thread." }
-            finally { _fork.value = ForkState(created = created) }
+            finally { _fork.update { ForkState(created = created, left = it.left) } }
         }
     }
     /**

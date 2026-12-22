@@ -320,7 +320,7 @@ class MainActivity : ComponentActivity() {
             val sideChatState by model.sideChat.collectAsStateWithLifecycle()
             val sideChatUi = remember(sideChatState) { SideChatUi(sideChatState.inFlight, sideChatState.result, model::startSideChat, model::consumeSideChatResult, model::deleteSideChat) }
             val forkState by model.fork.collectAsStateWithLifecycle()
-            val forkUi = remember(forkState) { ForkUi(forkState, model::forkThread, model::consumeFork) }
+            val forkUi = remember(forkState) { ForkUi(forkState, model::forkThread, model::consumeFork, model::leaveFork) }
             val handoffState by model.handoff.state.collectAsStateWithLifecycle()
             // The take-over card follows the current selection and its shell row on every recomposition.
             val adoption = remember(handoffState, state) { threadAdoption(handoffState, state) }

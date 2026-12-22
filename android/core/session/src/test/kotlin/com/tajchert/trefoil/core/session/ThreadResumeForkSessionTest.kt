@@ -227,6 +227,14 @@ class ThreadResumeForkSessionTest {
         }
     }
 
+    @Test fun aHeldQueueIsNotReleasedWhileTheThreadWorks() = runBlocking<Unit> {
+        Fixture(held.replace("interrupted", "running")).use { f ->
+            f.connect(); f.select { it.threadBusy && it.queueHeld && it.runResume == null }
+            failure { f.client.resumeQueue(parent) }
+            assertTrue(f.commands.isEmpty())
+        }
+    }
+
     @Test fun leavingTheThreadAfterTheContinuationStillReleasesItsQueue() = runBlocking<Unit> {
         Fixture(held).use { f ->
             f.connect(); f.select { it.runResume != null && it.queueHeld }

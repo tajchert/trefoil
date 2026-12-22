@@ -139,7 +139,9 @@ class TrefoilViewModelLifecycleTest {
         model.forkThread(shown, ThreadForkPoint("thread", "run-1", "msg-1"))
         advance(500)
         assertEquals(1, sent.count { it.contains("thread.fork") })
-        assertTrue(model.fork.value.inFlight)
+        assertTrue(model.fork.value.inFlight && !model.fork.value.left)
+        model.leaveFork()
+        assertTrue(model.fork.value.inFlight && model.fork.value.left)
     }
 
     @Test fun stalePongReconnectsEvenWhenStateIsConnected() {

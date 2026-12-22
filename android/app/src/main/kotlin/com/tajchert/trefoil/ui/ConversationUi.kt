@@ -444,9 +444,15 @@ internal fun Conversation(
     }
     // A fork that failed, or one restored from saved state that this process knows nothing about, will not be answered.
     LaunchedEffect(environmentId, composerKey, fork.state.busy) { if (!fork.state.busy) forkSubmitted = false }
+    // Leaving is told to the owner of the fork: the saved flag was already stored when this runs. A rotation is not leaving.
+    val leaveFork by rememberUpdatedState(fork.leave)
+    val forkActivity = androidx.activity.compose.LocalActivity.current
+    DisposableEffect(environmentId, composerKey) {
+        onDispose { if (forkSubmitted && forkActivity?.isChangingConfigurations != true) leaveFork() }
+    }
     LaunchedEffect(fork.state.created) {
         val created = fork.state.created ?: return@LaunchedEffect
-        val opens = forkSubmitted && created.environmentId == environmentId && created.sourceThreadId == state.selectedThreadId
+        val opens = forkSubmitted && !fork.state.left && created.environmentId == environmentId && created.sourceThreadId == state.selectedThreadId
         forkSubmitted = false
         fork.consume()
         if (opens) openSideChat?.invoke(created.threadId)
