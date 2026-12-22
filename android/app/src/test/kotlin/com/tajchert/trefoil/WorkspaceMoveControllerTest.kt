@@ -65,6 +65,7 @@ class WorkspaceMoveControllerTest {
         assertFalse(with(ThreadSummary("t", "p", "T", archivedAt = "2026-01-01T00:00:00Z")))
         assertFalse(with(ThreadSummary("t", "p", "T", relationshipToParent = "subagent", parentThreadId = "x")))
         assertFalse(with(ThreadSummary("t", "p", "T", deletedAt = "2026-01-01T00:00:00Z")))
+        assertFalse("side chats stay in their project", with(ThreadSummary("t", "p", "T", sideChat = true)))
         assertFalse("a move is waiting", canMoveThreadWorkspace(base.copy(selectedThreadHandoff = ThreadHandoff(HandoffState.Pending, "h", "e2", "Mini"))))
         assertTrue("a failed move does not block", canMoveThreadWorkspace(base.copy(selectedThreadHandoff = ThreadHandoff(HandoffState.Failed, "h", "e2", "Mini"))))
     }

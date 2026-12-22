@@ -24,7 +24,7 @@ enum class WorkspaceCheck {
 
 /**
  * The selected thread's working directory [path] is gone: the server's `lastError` names it (T3 `missingWorkspacePath`) and no
- * check since has found it. [canChangeProject] mirrors T3: neither a thread on its own worktree nor one in the scratch project
+ * check since has found it. [canChangeProject] mirrors T3: neither a thread on its own worktree, a side chat, nor one in the scratch project
  * can change project from here. Pass the displayed value back to [WorkspaceRecoveryController.checkAgain].
  */
 data class WorkspaceMissing(
@@ -55,7 +55,7 @@ internal fun missingWorkspaceCandidate(state: ClientState, threadId: String? = s
     val project = state.projects.firstOrNull { it.id == thread.projectId }
     val path = thread.missingWorkspace(project) ?: return null
     return WorkspaceCandidate(WorkspaceFailureKey(environmentId, thread.id, path, thread.latestRunId ?: thread.id),
-        canChangeProject = thread.worktreePath == null && project?.isScratch != true)
+        canChangeProject = thread.worktreePath == null && project?.isScratch != true && !thread.sideChat)
 }
 
 /**

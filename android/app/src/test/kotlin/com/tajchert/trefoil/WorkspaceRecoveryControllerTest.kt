@@ -132,6 +132,12 @@ class WorkspaceRecoveryControllerTest {
         assertTrue(missingWorkspaceCandidate(state.copy(projects = listOf(Project("p", "App", "/work/app"))))!!.canChangeProject)
     }
 
+    @Test fun aSideChatCannotChangeProject() {
+        val state = ClientState(environment = SavedEnvironment("env", "Here", "https://here.example", "unused"),
+            projects = listOf(Project("p", "App", "/work/app")), selectedThreadId = "t", threads = listOf(ThreadSummary("t", "p", "T", lastError = gone, sideChat = true)))
+        assertFalse(missingWorkspaceCandidate(state)!!.canChangeProject)
+    }
+
     @Test fun otherErrorsAndOtherPathsAreNotMissing() {
         fun state(thread: ThreadSummary) = ClientState(environment = SavedEnvironment("env", "Here", "https://here.example", "unused"),
             projects = listOf(Project("p", "App", "/work/app")), selectedThreadId = thread.id, threads = listOf(thread))

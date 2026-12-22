@@ -58,9 +58,9 @@ data class WorkspaceMoveState(
         canMoveThreadWorkspace(client) && !blocks(client.environment?.id, client.selectedThreadId)
 }
 
-/** T3 eligibility for a move: not deleted or archived, not a subagent, and no thread handoff waiting or under way. */
+/** T3 eligibility for a move: not deleted or archived, not a subagent or side chat, and no thread handoff waiting or under way. */
 internal fun ThreadSummary.workspaceMoveEligible(handoff: ThreadHandoff?): Boolean =
-    deletedAt == null && !archived && archivedAt == null && relationshipToParent != "subagent" && handoff.canStartHandoff
+    deletedAt == null && !archived && archivedAt == null && relationshipToParent != "subagent" && !sideChat && handoff.canStartHandoff
 
 /**
  * Whether [threadId] can change project now: the server supports `threads.moveWorkspace`, thread writes are allowed on a live,
