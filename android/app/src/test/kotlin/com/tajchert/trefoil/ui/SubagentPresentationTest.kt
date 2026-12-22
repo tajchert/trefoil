@@ -151,15 +151,14 @@ class SubagentPresentationTest {
 
     @Test fun shellIdsAreKnownOnlyOnceTheFamilyWasRead() {
         val state = ClientState(connection = ConnectionStatus.Connected, shellLive = true, selectedThreadId = "t",
-            threads = listOf(ThreadSummary("t", "p", "T"), ThreadSummary("a", "p", "A", archived = true), ThreadSummary("b", "p", "B", archivedAt = at(1))))
+            threads = listOf(ThreadSummary("t", "p", "T"), ThreadSummary("a", "p", "A", archived = true), ThreadSummary("b", "p", "B", archivedAt = at(1)), ThreadSummary("d", "p", "D", deletedAt = at(1))))
         assertEquals("A complete shell", setOf("t"), completeShellThreadIds(state))
         assertNull(completeShellThreadIds(state.copy(shellLive = false)))
         assertNull(completeShellThreadIds(state.copy(connection = ConnectionStatus.Reconnecting)))
         assertNull(completeShellThreadIds(state.copy(selectedThreadId = null)))
-        val slim = OlderSettledThreads(at(0), 0L)
-        assertNull(completeShellThreadIds(state.copy(olderSettled = slim)))
-        assertNull(completeShellThreadIds(state.copy(olderSettled = slim.copy(familiesRead = setOf("other")))))
-        assertEquals(setOf("t"), completeShellThreadIds(state.copy(olderSettled = slim.copy(familiesRead = setOf("t")))))
+        assertNull("Slim, whether or not it said where it cut", completeShellThreadIds(state.copy(familiesRead = emptySet())))
+        assertNull(completeShellThreadIds(state.copy(familiesRead = setOf("other"))))
+        assertEquals(setOf("t"), completeShellThreadIds(state.copy(familiesRead = setOf("t"))))
     }
 
     @Test fun rowTitleRules() {

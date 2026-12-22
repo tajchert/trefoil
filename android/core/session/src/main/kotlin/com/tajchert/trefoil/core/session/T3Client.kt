@@ -218,8 +218,12 @@ class T3Client(
     /** Rows a slim shell left out and were read on demand (ShellOlderSettled.kt); environment [shellExtrasEnvironment]. */
     private val shellExtras = ShellExtraRows()
     private var shellExtrasEnvironment: String? = null
-    /** Threads whose family was read since the last authoritative snapshot. Guarded by [lifecycleLock]. */
-    private val familiesRead = mutableSetOf<String>()
+    /**
+     * Family reads in flight per thread, and the threads whose failed read was tried again, both for the current snapshot; the
+     * finished ones are [ClientState.familiesRead]. Guarded by [lifecycleLock].
+     */
+    private val familyReads = mutableMapOf<String, Int>()
+    private val familyRetries = mutableSetOf<String>()
     private var olderCountJob: Job? = null
     /** Counts authoritative shell snapshots: on-demand reads of an earlier one are dropped. Guarded by [lifecycleLock]. */
     private var shellSnapshots = 0L
@@ -808,16 +812,17 @@ class T3Client(
             val retained = environmentStates[environment.id] ?: ClientState()
             rawShellThreads = retainedRawThreads[environment.id] ?: retained.threads
             olderCountJob?.cancel()
-            if (shellExtrasEnvironment != environment.id) { shellExtras.clear(); familiesRead.clear(); shellExtrasEnvironment = environment.id }
             // A read the old connection dropped is asked again; a finished one stays with the rows it read.
-            else familiesRead.retainAll(retained.olderSettled?.familiesRead.orEmpty())
+            familyReads.clear(); familyRetries.clear()
+            val keepsExtras = shellExtrasEnvironment == environment.id
+            if (!keepsExtras) { shellExtras.clear(); shellExtrasEnvironment = environment.id }
             slimShell = false
             threadGroupsEnabled = false
             clearProjection()
             // The inspector's stream ended with the old connection; a reconnect to the same environment keeps its stale rows.
             val staleInspector = state.value.inspector?.takeIf { state.value.environment?.id == environment.id }?.copy(ready = false)
             update { retained.copy(inspector = staleInspector, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, canManageProviders = false, usageAccessAnswers = null, environment = environment, connection = ConnectionStatus.Connecting, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), projectClonesLoaded = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = null, settlementUndo = null, threadActionsConfigured = false, activeRoute = null,
-                localServers = LocalServerCatalog(), previewTunnelSetting = null, previewTunnelDisabled = false, portForwards = emptyList(), promptSuggestion = null, threads = shownShellThreads(rawShellThreads, false), olderSettled = retained.olderSettled?.let { if (shellExtras.isEmpty) it.copy(pages = emptyMap()) else it.idle() }?.copy(familiesRead = familiesRead.toSet()), threadGroupsSupported = false, threadGroupsEnabled = false) }
+                localServers = LocalServerCatalog(), previewTunnelSetting = null, previewTunnelDisabled = false, portForwards = emptyList(), promptSuggestion = null, threads = shownShellThreads(rawShellThreads, false), olderSettled = retained.olderSettled?.let { if (shellExtras.isEmpty) it.copy(pages = emptyMap()) else it.idle() }, familiesRead = retained.familiesRead?.let { if (keepsExtras) it else emptySet() }, threadGroupsSupported = false, threadGroupsEnabled = false) }
         }
         // Set once the session check succeeded: any later failure is [ConnectFailure.AfterSession].
         var sessionChecked = false
@@ -1892,10 +1897,7 @@ class T3Client(
             val current = state.value
             if (epoch != generation || current.environment?.id != environmentId || current.connection != ConnectionStatus.Connected) return false
             if (superseded(token)) return false
-            if (snapshots == shellSnapshots) {
-                familiesRead.add(threadId)
-                applyThreadFamily(threadId, reply)
-            }
+            if (snapshots == shellSnapshots) applyThreadFamily(threadId, reply)
             if (state.value.threads.none { it.id == threadId }) return false
             selectThreadNow(threadId)
             return true
@@ -1941,7 +1943,11 @@ class T3Client(
             if (state.value.selectedThreadId != threadId) { clearProjection(); showEmptySelection(threadId) }
             return@synchronized
         }
-        if (state.value.selectedThreadId == threadId && (threadSubscription != null || deferredThread == threadId)) return@synchronized
+        if (state.value.selectedThreadId == threadId && (threadSubscription != null || deferredThread == threadId)) {
+            // Opened again after its family could not be read.
+            if (slimShell && shellReady) readThreadFamily(threadId)
+            return@synchronized
+        }
         if (state.value.error == THREAD_TOO_LARGE) update { it.copy(error = null) }
         threadSubscription?.let { streams.remove(it); send(EffectRpc.signal("Interrupt", it)) }
         threadSubscription = null
@@ -2467,29 +2473,39 @@ class T3Client(
         val known = rows.any { it.id == threadId }
         if (changed || known) update {
             it.copy(threads = if (changed) shownShellThreads(rawShellThreads) else it.threads,
-                olderSettled = if (known) it.olderSettled?.let { older -> older.copy(familiesRead = older.familiesRead + threadId) } else it.olderSettled)
+                familiesRead = if (known) it.familiesRead.orEmpty() + threadId else it.familiesRead)
         }
     }
     /**
      * Reads [threadId]'s family on a slim shell (`orchestration.getThreadFamily`: the root, its forks and their subagent
-     * trees, in any run state), once per authoritative snapshot, and lists the rows the shell left out. With [select] the
+     * trees, in any run state), once per authoritative snapshot, and lists the rows the shell left out. A failed read of the
+     * open thread is tried once more after [FAMILY_RETRY_MS]; selecting the thread again asks again. With [select] the
      * selection that waited for it is subscribed when the family lists the thread or the read fails (a transient failure
      * keeps the open thread), settled again after a newer snapshot, and cleared only when the family confirms it is gone.
      * Read-only. Caller holds [lifecycleLock].
      */
     private fun readThreadFamily(threadId: String, select: Boolean = false) {
         if (!slimShell || socket == null) { if (select) clearThreadSelection(); return }
-        if (!familiesRead.add(threadId) && !select) return
+        if (!select && (threadId in familyReads || threadId in state.value.familiesRead.orEmpty())) return
         val epoch = generation
         val snapshots = shellSnapshots
+        familyReads[threadId] = (familyReads[threadId] ?: 0) + 1
+        // Both are cleared by a newer connection or snapshot, whose own reads these must not touch. Caller holds the lock.
+        fun current() = epoch == generation && snapshots == shellSnapshots
+        fun finished() { if (current()) familyReads.computeIfPresent(threadId) { _, reads -> (reads - 1).takeIf { it > 0 } } }
         scope.launch {
             val reply = try { expandShellReply(rpc("orchestration.getThreadFamily", threadFamilyInput(threadId), epoch).jsonObject) }
-                catch (error: CancellationException) { throw error } catch (_: Exception) { null }
+                catch (error: CancellationException) { synchronized(lifecycleLock) { finished() }; throw error } catch (_: Exception) { null }
             synchronized(lifecycleLock) {
                 if (epoch != generation) return@synchronized
+                finished()
                 if (snapshots == shellSnapshots) {
-                    if (reply == null) familiesRead.remove(threadId)
-                    else applyThreadFamily(threadId, reply)
+                    if (reply != null) applyThreadFamily(threadId, reply)
+                    // A failed [select] reads again below, when it subscribes the thread.
+                    else if (!select && state.value.selectedThreadId == threadId && threadId !in state.value.familiesRead.orEmpty() && familyRetries.add(threadId)) scope.launch {
+                        delay(FAMILY_RETRY_MS)
+                        synchronized(lifecycleLock) { if (current() && state.value.selectedThreadId == threadId) readThreadFamily(threadId) }
+                    }
                 }
                 if (select && state.value.selectedThreadId == threadId && state.value.connection == ConnectionStatus.Connected) when {
                     state.value.threads.any { it.id == threadId } -> selectThreadNow(threadId)
@@ -2686,9 +2702,9 @@ class T3Client(
                         val parsedThreads = snapshot.objects("threads").map { threadSummary(it) } + snapshot.objects("archivedThreads").map { threadSummary(it, archived = true) }
                         rawShellThreads = parsedThreads
                         // On-demand rows are read again for this snapshot; a complete shell has no cut.
-                        shellExtras.clear(); familiesRead.clear(); olderCountJob?.cancel(); shellSnapshots++
+                        shellExtras.clear(); familyReads.clear(); familyRetries.clear(); olderCountJob?.cancel(); shellSnapshots++
                         val cut = if (slimShell) olderSettledCut(snapshot) else null
-                        update { it.copy(projects = projects, threads = visibleShellThreads(parsedThreads), shellLoaded = true, olderSettled = cut) }
+                        update { it.copy(projects = projects, threads = visibleShellThreads(parsedThreads), shellLoaded = true, olderSettled = cut, familiesRead = if (slimShell) emptySet() else null) }
                         // A complete shell lists every thread, so persisted windows of the others belong to deleted threads.
                         // A slim one leaves threads out on purpose and deletes nothing.
                         if (!slimShell) state.value.environment?.id?.let { environmentId ->

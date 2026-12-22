@@ -166,10 +166,10 @@ class ShellOlderSettledTest {
             client.selectThread("child")
             val (familySocket, familyId, familyPayload) = withTimeout(30_000) { families.receive() }
             assertEquals("child", familyPayload["threadId"]!!.jsonPrimitive.content)
-            assertEquals("Not complete while the read is in flight", emptySet<String>(), client.state.value.olderSettled!!.familiesRead)
+            assertEquals("Not complete while the read is in flight", emptySet<String>(), client.state.value.familiesRead)
             familySocket.send("""{"_tag":"Exit","requestId":"$familyId","exit":{"_tag":"Success","value":{"snapshotSequence":13,"threads":[{"id":"child","projectId":"p","title":"Child","lineage":{"parentThreadId":"recent","relationshipToParent":"subagent","rootThreadId":"recent"}}]}}}""")
             val withChild = withTimeout(30_000) { client.state.first { state -> state.threads.any { it.id == "child" } } }
-            assertEquals("Marked read in the update that lists the rows", setOf("child"), withChild.olderSettled!!.familiesRead)
+            assertEquals("Marked read in the update that lists the rows", setOf("child"), withChild.familiesRead)
 
             // A notification for an omitted thread (an older settled one) opens it once its family confirms it.
             val opening = async { client.selectThreadIn("env", "ancient") }
@@ -184,16 +184,16 @@ class ShellOlderSettledTest {
             goneSocket.send("""{"_tag":"Exit","requestId":"$goneId","exit":{"_tag":"Success","value":{"snapshotSequence":14,"threads":[]}}}""")
             assertFalse(withTimeout(30_000) { missing.await() })
             assertEquals("ancient", client.state.value.selectedThreadId)
-            assertEquals(setOf("child", "ancient"), client.state.value.olderSettled!!.familiesRead)
+            assertEquals(setOf("child", "ancient"), client.state.value.familiesRead)
 
             // A new snapshot starts over: the open thread's family is read again even though the snapshot lists it.
             chunk("""{"kind":"snapshot","snapshot":{"snapshotSequence":20,"projects":[{"id":"p","title":"Project"}],"threads":[{"id":"ancient","projectId":"p","title":"Ancient"}],
                 "olderSettled":{"before":"$cut","asOfSequence":20,"counts":[]}}}, {"kind":"synchronized"}""")
             val (againSocket, againId, againPayload) = withTimeout(30_000) { families.receive() }
             assertEquals("ancient", againPayload["threadId"]!!.jsonPrimitive.content)
-            assertEquals(emptySet<String>(), client.state.value.olderSettled!!.familiesRead)
+            assertEquals(emptySet<String>(), client.state.value.familiesRead)
             againSocket.send("""{"_tag":"Exit","requestId":"$againId","exit":{"_tag":"Success","value":{"snapshotSequence":20,"threads":[{"id":"ancient","projectId":"p","title":"Ancient"}]}}}""")
-            withTimeout(30_000) { client.state.first { it.olderSettled?.familiesRead == setOf("ancient") } }
+            withTimeout(30_000) { client.state.first { it.familiesRead == setOf("ancient") } }
 
             // On-demand rows and slim cursors are never handed to the on-device cache.
             val cached = client.shellCacheEntry("env")!!
@@ -202,6 +202,83 @@ class ShellOlderSettledTest {
         } finally {
             client.close(); scope.cancel(); server.shutdown()
         }
+    }
+
+    /** A slim server whose shell and family replies the test sends itself. */
+    private class SlimServer : okhttp3.mockwebserver.Dispatcher() {
+        val shells = Channel<Pair<WebSocket, String>>(Channel.UNLIMITED)
+        val families = Channel<Pair<WebSocket, String>>(Channel.UNLIMITED)
+        private fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
+        override fun dispatch(request: RecordedRequest): MockResponse = when {
+            request.path == "/.well-known/t3/environment" -> json("""{"environmentId":"env","orchestrationProtocolVersion":2,"capabilities":{"shellThreadFamilies":true,"shellOlderSettled":true}}""")
+            request.path == "/api/auth/session" -> json("""{"authenticated":true,"permissions":["orchestration:read","orchestration:operate"]}""")
+            request.path.orEmpty().startsWith("/api/auth/websocket-ticket") -> json("""{"ticket":"fixture"}""")
+            request.path.orEmpty().startsWith("/ws?") -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null) }
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val frame = EffectRpc.decode(text).single()
+                    if (frame.string("_tag") != "Request") return
+                    val id = frame.string("id")
+                    when (frame.string("tag")) {
+                        "subscribeServerConfig" -> webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"version":1,"type":"snapshot","config":{"providers":[]}}]}""")
+                        "orchestration.subscribeShell" -> shells.trySend(webSocket to id)
+                        "orchestration.getThreadFamily" -> families.trySend(webSocket to id)
+                        else -> Unit
+                    }
+                }
+            })
+            else -> MockResponse().setResponseCode(404)
+        }
+        suspend fun family() = withTimeout(30_000) { families.receive() }
+        fun fail(read: Pair<WebSocket, String>) { read.first.send("""{"_tag":"Exit","requestId":"${read.second}","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"Busy","message":"busy"}}]}}""") }
+        fun answer(read: Pair<WebSocket, String>, id: String) { read.first.send("""{"_tag":"Exit","requestId":"${read.second}","exit":{"_tag":"Success","value":{"snapshotSequence":11,"threads":[{"id":"$id","projectId":"p","title":"T"}]}}}""") }
+    }
+    /** Connects to a slim shell that lists `open` and does not say where it cut. */
+    private fun onSlimShell(test: suspend CoroutineScope.(T3Client, SlimServer) -> Unit) = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val client = T3Client(scope)
+        val slim = SlimServer()
+        val server = MockWebServer().apply { dispatcher = slim; start() }
+        try {
+            client.connect(SavedEnvironment("env", "Fixture", server.url("/").toString(), "fixture-token"))
+            val (socket, id) = withTimeout(30_000) { slim.shells.receive() }
+            socket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","snapshot":{"snapshotSequence":10,"projects":[{"id":"p","title":"Project"}],"threads":[{"id":"open","projectId":"p","title":"Open"}]}}, {"kind":"synchronized"}]}""")
+            withTimeout(30_000) { client.state.first { it.shellLive } }
+            test(client, slim)
+        } finally { client.close(); scope.cancel(); server.shutdown() }
+    }
+
+    @Test fun aSlimShellWithoutACutStillNeedsTheFamilyRead() = onSlimShell { client, slim ->
+        assertNull(client.state.value.olderSettled)
+        assertEquals("Slim, nothing read yet", emptySet<String>(), client.state.value.familiesRead)
+        client.selectThread("open")
+        slim.answer(slim.family(), "open")
+        withTimeout(30_000) { client.state.first { it.familiesRead == setOf("open") } }
+    }
+
+    @Test fun aFailedFamilyReadOfTheOpenThreadIsTriedOnceMoreAndAgainWhenItIsReopened() = onSlimShell { client, slim ->
+        client.selectThread("open")
+        slim.fail(slim.family())
+        slim.fail(slim.family())
+        assertNull("No loop", withTimeoutOrNull(FAMILY_RETRY_MS * 2) { slim.families.receive() })
+        assertEquals(emptySet<String>(), client.state.value.familiesRead)
+        client.selectThread("open")
+        slim.answer(slim.family(), "open")
+        withTimeout(30_000) { client.state.first { it.familiesRead == setOf("open") } }
+        client.selectThread("open")
+        assertNull("Read once it succeeded", withTimeoutOrNull(500) { slim.families.receive() })
+    }
+
+    @Test fun aFailedReadNeverUndoesOneThatFinishedMeanwhile() = onSlimShell { client, slim ->
+        client.selectThread("child")
+        val first = slim.family()
+        val opening = async { client.selectThreadIn("env", "child") }
+        slim.answer(slim.family(), "child")
+        assertTrue(withTimeout(30_000) { opening.await() })
+        assertEquals(setOf("child"), client.state.value.familiesRead)
+        slim.fail(first)
+        assertNull("Nothing left to read", withTimeoutOrNull(FAMILY_RETRY_MS * 2) { slim.families.receive() })
+        assertEquals(setOf("child"), client.state.value.familiesRead)
     }
 
     private fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)

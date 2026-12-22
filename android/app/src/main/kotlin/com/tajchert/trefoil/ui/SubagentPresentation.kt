@@ -37,15 +37,15 @@ private const val DETAIL_LIMIT = 280
 private fun subagentOrderKey(subagent: Subagent): Long = validThreadInstant(subagent.startedAt ?: subagent.updatedAt) ?: 0L
 
 /**
- * The ids of the threads listed for the open thread's environment (archived ones left out), or null while they are not
+ * The ids of the threads listed for the open thread's environment (archived and deleted ones left out), or null while they are not
  * known to be complete: offline or replaying, or a slim shell (which leaves idle subagents out) before the open thread's
  * family was read. T3 `childShellsComplete`.
  */
 internal fun completeShellThreadIds(state: ClientState): Set<String>? {
     val open = state.selectedThreadId ?: return null
     if (state.connection != ConnectionStatus.Connected || !state.shellLive) return null
-    if (state.olderSettled?.let { open !in it.familiesRead } == true) return null
-    return state.threads.mapNotNullTo(HashSet()) { thread -> thread.id.takeIf { !thread.archived && thread.archivedAt == null } }
+    if (state.familiesRead?.contains(open) == false) return null
+    return state.threads.mapNotNullTo(HashSet()) { thread -> thread.id.takeIf { !thread.archived && thread.archivedAt == null && thread.deletedAt == null } }
 }
 
 /** T3 `selectLatestSubagentsByChildThread`: whether [next] replaces [previous] as the row of the child thread both ran in. */

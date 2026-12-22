@@ -68,7 +68,7 @@ class StateViewsTest {
         assertEquals("Classify new ClientState fields in StateViews.kt and this test", ALL_FIELDS, fields.map { it.name }.toSet())
         val full = streaming("a").copy(
             queuedMessages = listOf(QueuedMessage("run", "q", "next")), queueHeld = true,
-            busy = true, error = "e", hostPressure = null)
+            busy = true, error = "e", hostPressure = null, familiesRead = setOf("t"))
         val defaults = ClientState()
         listOf(full.composerView() to COMPOSER_BLANKED, full.threadListView() to LIST_BLANKED).forEach { (view, blanked) ->
             assertEquals(blanked - ALL_FIELDS, emptySet<String>())
@@ -169,7 +169,7 @@ class StateViewsTest {
             "selectedProviderLocked", "defaultRuntimeMode", "defaultThreadEnvMode", "defaultModelSelection", "projectDefaults",
             "modelPreferences", "canWriteSettings", "subagents", "backgroundWork", "threadStopSupported", "issuesSupported",
             "issueLinkedThreadsSupported", "queuedMessages", "queueHeld", "canSteer", "canStop", "canReadUsage", "canManageProviders",
-            "usageAccessAnswers", "activeRoute", "shellLoaded", "shellLive", "olderSettled", "localServers", "previewTunnelSetting",
+            "usageAccessAnswers", "activeRoute", "shellLoaded", "shellLive", "olderSettled", "familiesRead", "localServers", "previewTunnelSetting",
             "previewTunnelDisabled", "portForwards", "inspector", "sideChatsSupported", "attachmentUploads", "threadWorkspaceMovesSupported",
             "checkpoints", "threadPullRequests", "pullRequestsSupported", "pullRequestChecksSupported", "canWriteSourceControl",
             "threadHandoffSupported", "selectedThreadHandoff", "hostPressure", "threadHistory", "threadGroupsSupported", "threadGroupsEnabled",
@@ -177,9 +177,9 @@ class StateViewsTest {
         /** Narrowed rather than reset: a constant marker transcript, and the selected thread only. */
         val COMPOSER_NARROWED = setOf("messages", "threads")
         val COMPOSER_BLANKED = COMPOSER_NARROWED + setOf("activities", "requests", "attempts", "subagents", "backgroundWork", "checkpoints",
-            "threadPullRequests", "threadHistory", "inspector", "hostPressure", "olderSettled", "settlementUndo")
+            "threadPullRequests", "threadHistory", "inspector", "hostPressure", "olderSettled", "familiesRead", "settlementUndo")
         val LIST_BLANKED = setOf("messages", "activities", "requests", "runs", "attempts", "promptSuggestion", "subagents", "backgroundWork",
             "queuedMessages", "queueHeld", "checkpoints", "threadPullRequests", "threadHistory", "inspector", "selectedThreadHandoff",
-            "activeRunId", "canSteer", "canStop")
+            "activeRunId", "canSteer", "canStop", "familiesRead")
     }
 }

@@ -386,6 +386,12 @@ data class ClientState(
     val shellLive: Boolean = false,
     /** Older settled threads a slim shell left out ([OlderSettledThreads]); null when [threads] holds every settled thread. */
     val olderSettled: OlderSettledThreads? = null,
+    /**
+     * Null when [threads] came from a complete shell. On a slim one (whether or not it said where it cut, [olderSettled]), the
+     * threads whose family was read for its snapshot: idle subagents are left out too, so a child missing from [threads] is only
+     * known to be gone when its parent is in here.
+     */
+    val familiesRead: Set<String>? = null,
     /** Dev servers T3 discovered on the environment host; see PortModels.kt. */
     val localServers: LocalServerCatalog = LocalServerCatalog(),
     /**

@@ -452,7 +452,7 @@ internal fun Conversation(
         foldMemo?.fold(state.selectedThreadId, state.messages, state.activities, state.activeRunId, state.runs)
             ?: foldConversationTimeline(conversationTimeline(state.messages, state.activities), state.activeRunId, state.runs)
     }
-    val shellThreadIds = remember(state.threads, state.shellLive, state.connection, state.selectedThreadId, state.olderSettled) { completeShellThreadIds(state) }
+    val shellThreadIds = remember(state.threads, state.shellLive, state.connection, state.selectedThreadId, state.familiesRead) { completeShellThreadIds(state) }
     val roster = remember(state.runs, state.subagents, shellThreadIds, draft) { if (draft == null) subagentRoster(state.runs, state.subagents, shellThreadIds) else null }
     val streaming = state.messages.any { it.streaming }
     val turnEnded = state.runs.firstOrNull { it.id == state.activeRunId }?.turnEnded == true

@@ -452,7 +452,7 @@ fun TrefoilApp(
                 else snackbar.showSnackbar("Could not open that thread")
             }
         }
-        val shellThreadIds = remember(state.threads, state.shellLive, state.connection, state.selectedThreadId, state.olderSettled) { completeShellThreadIds(state) }
+        val shellThreadIds = remember(state.threads, state.shellLive, state.connection, state.selectedThreadId, state.familiesRead) { completeShellThreadIds(state) }
         val roster = remember(state.runs, state.subagents, shellThreadIds) { if (state.subagents.isEmpty()) null else subagentRoster(state.runs, state.subagents, shellThreadIds) }
         val pill = remember(roster) { roster?.let { subagentPill(it) } }
         // A subagent child or side chat goes back to its parent when that parent is loaded, otherwise to the list.

@@ -22,6 +22,9 @@ internal const val OLDER_SETTLED_PAGE_SIZE = 25
 /** T3 client-runtime `COUNT_REREAD_DELAY`: a burst of removals costs one count read. */
 internal const val OLDER_SETTLED_COUNT_REREAD_MS = 500L
 
+/** How long after a failed family read of the open thread it is read once more. */
+internal const val FAMILY_RETRY_MS = 2_000L
+
 /**
  * Whether the shell subscription may be slim: T3 client-runtime `shellIdentity` (state/shell.ts) sends
  * `omitIdleSubagents` only to servers advertising `shellThreadFamilies` and `omitOlderSettled` only with it and
