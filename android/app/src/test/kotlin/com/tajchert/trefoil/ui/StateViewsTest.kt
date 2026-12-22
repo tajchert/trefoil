@@ -173,7 +173,7 @@ class StateViewsTest {
             "previewTunnelDisabled", "portForwards", "inspector", "sideChatsSupported", "attachmentUploads", "threadWorkspaceMovesSupported",
             "checkpoints", "threadPullRequests", "pullRequestsSupported", "pullRequestChecksSupported", "canWriteSourceControl",
             "threadHandoffSupported", "selectedThreadHandoff", "hostPressure", "threadHistory", "threadGroupsSupported", "threadGroupsEnabled",
-            "addProjectConfig", "projectClones", "projectClonesLoaded", "canReadFiles")
+            "addProjectConfig", "projectClones", "projectClonesLoaded", "canReadFiles", "pastedSecretFilesSupported")
         /** Narrowed rather than reset: a constant marker transcript, and the selected thread only. */
         val COMPOSER_NARROWED = setOf("messages", "threads")
         val COMPOSER_BLANKED = COMPOSER_NARROWED + setOf("activities", "requests", "attempts", "subagents", "backgroundWork", "checkpoints",

@@ -56,9 +56,19 @@ internal fun secretAnswerPayload(threadId: String, itemId: String, answer: Secre
     }
 }
 
+/** Server config `pastedSecretFiles`: it can keep a pasted key in a private file. Absent on older servers. */
+internal fun pastedSecretFilesSupported(config: JsonObject): Boolean = config.boolValue("pastedSecretFiles") == true
+
+/** `secrets.storePasted` payload. It holds the key: hand it to the socket and nothing else. */
+internal fun pastedSecretPayload(threadId: String, value: String): JsonObject = buildJsonObject { put("threadId", threadId); put("value", value) }
+
+/** `secrets.storePasted` success: the stored file's path on the server. */
+internal fun pastedSecretFile(value: JsonElement): String? = (value as? JsonObject)?.text("file")
+
 /** Definite failures of every `secrets.*` RPC. */
 internal val SECRET_ERROR_TAGS = setOf("SecretRequestError", "EnvironmentAuthorizationError")
 internal const val SECRET_ANSWER_FAILED = "Could not answer the request. Try again."
+internal const val PASTED_SECRET_FAILED = "Could not save the secret. Try again."
 
 /** T3 `SecretRequestError`'s message; only its `reason` is on the wire. Other errors carry their own `message`. */
 internal fun secretFailure(error: JsonObject?): String? {

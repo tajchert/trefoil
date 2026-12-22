@@ -928,6 +928,7 @@ class T3Client(
             val snapshotsOnDemand = (config.obj("environment").obj("capabilities")["providerWorkspaceSnapshotsOnDemand"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true
             val handoffSupported = threadHandoffSupported(config)
             val workspaceMoves = threadWorkspaceMovesSupported(config)
+            val pastedSecretFiles = pastedSecretFilesSupported(config)
             val issueLinkedThreads = issues && (config.obj("environment").obj("capabilities")["issueLinkedThreads"] as? JsonPrimitive)?.booleanOrNull == true
             // The capability only says the server honors `enablePreviewTunnel` (absent where the tunnel cannot be switched off);
             // whether the tunnel is off comes from the config's effective value.
@@ -965,7 +966,7 @@ class T3Client(
                 update { it.copy(canManageProviders = mayManageProviders, usageAccessAnswers = settingsProviderInstances?.let(::usageAccessAnswers)) }
                 // An early shell synchronized before its origin was known has a checkpoint without its cursor.
                 if (shellSynced) checkpointShell(marker = false)
-                update { it.copy(connection = ConnectionStatus.Connected, threadActionsConfigured = true, activeRoute = route, canReadUsage = mayReadUsage, models = models, providers = providers, defaultRuntimeMode = defaultMode, defaultThreadEnvMode = defaultEnvMode, defaultModelSelection = defaultModel, projectDefaults = projectDefaults, modelPreferences = preferences, threadStopSupported = threadStop, sideChatsSupported = sideChats, threadWorkspaceMovesSupported = workspaceMoves, issuesSupported = issues, issueLinkedThreadsSupported = issueLinkedThreads, pullRequestsSupported = pullRequestsCapable, pullRequestChecksSupported = pullRequestChecksCapable, threadHandoffSupported = handoffSupported, canWriteSourceControl = mayWriteSourceControl, previewTunnelSetting = tunnel.capability, previewTunnelDisabled = tunnel.disabled,
+                update { it.copy(connection = ConnectionStatus.Connected, threadActionsConfigured = true, activeRoute = route, canReadUsage = mayReadUsage, models = models, providers = providers, defaultRuntimeMode = defaultMode, defaultThreadEnvMode = defaultEnvMode, defaultModelSelection = defaultModel, projectDefaults = projectDefaults, modelPreferences = preferences, threadStopSupported = threadStop, sideChatsSupported = sideChats, threadWorkspaceMovesSupported = workspaceMoves, pastedSecretFilesSupported = pastedSecretFiles, issuesSupported = issues, issueLinkedThreadsSupported = issueLinkedThreads, pullRequestsSupported = pullRequestsCapable, pullRequestChecksSupported = pullRequestChecksCapable, threadHandoffSupported = handoffSupported, canWriteSourceControl = mayWriteSourceControl, previewTunnelSetting = tunnel.capability, previewTunnelDisabled = tunnel.disabled,
                     threadGroupsSupported = threadGroupsSupported, threadGroupsEnabled = groupsEnabled, threads = shownShellThreads(rawShellThreads, groupsEnabled),
                     selectedModel = it.selectedModel?.let { selected -> models.firstOrNull { m -> m.instanceId == selected.instanceId && m.model == selected.model } ?: selected }) }
                 // Route hints (a second config snapshot and the link-state read) would compete with the snapshot on a slow
@@ -3676,6 +3677,13 @@ class T3Client(
         refusableMutation(environmentId, "secret answer", "secrets.answerRequest", secretAnswerPayload(threadId, itemId, answer), SECRET_ERROR_TAGS,
             SECRET_ANSWER_FAILED, ::RequestAnswerRefused, ::secretFailure, check)
         Unit
+    }
+    override suspend fun storePastedSecret(environmentId: String, threadId: String, value: String): String {
+        val reply = refusableMutation(environmentId, "key save", "secrets.storePasted", pastedSecretPayload(threadId, value), SECRET_ERROR_TAGS,
+            PASTED_SECRET_FAILED, ::PastedSecretRefused, ::secretFailure) {
+            if (!state.value.pastedSecretFilesSupported) throw PastedSecretRefused("This server cannot save pasted keys.")
+        }
+        return pastedSecretFile(reply) ?: throw UncertainOutcomeException("The server did not say where it saved the key.")
     }
     override suspend fun answerFeedbackRequest(environmentId: String, threadId: String, itemId: String, send: Boolean, includeConversation: Boolean): Unit = mutating {
         val check = requestCardCheck(environmentId, threadId)

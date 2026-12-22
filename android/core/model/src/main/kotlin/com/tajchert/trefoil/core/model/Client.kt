@@ -425,6 +425,8 @@ data class ClientState(
     val attachmentUploads: AttachmentUploadSupport? = null,
     /** Server `environment.capabilities.threadWorkspaceMoves` (JSON `true` only); gates [TrefoilClient.moveThreadWorkspace]. */
     val threadWorkspaceMovesSupported: Boolean = false,
+    /** Server config `pastedSecretFiles` (JSON `true` only) as of the last connection; gates [TrefoilClient.storePastedSecret]. */
+    val pastedSecretFilesSupported: Boolean = false,
     /** Selected thread's projection `checkpoints` with a non-null `appRunOrdinal`, in turn order; see [TrefoilClient.loadTurnDiff]. */
     val checkpoints: List<ThreadCheckpoint> = emptyList(),
     /** Selected thread's projection `pullRequests` links (without `stack-dismissed` ones), in wire order. */
@@ -758,6 +760,12 @@ interface TrefoilClient {
      * exception carries the typed value.
      */
     suspend fun answerSecretRequest(environmentId: String, threadId: String, itemId: String, answer: SecretRequestAnswer) { throw RequestAnswerRefused("Answering secret requests is unavailable") }
+    /**
+     * Stores a key pasted for [threadId] in a private file on the connected [environmentId] (`secrets.storePasted`) and returns the
+     * file's path there. Sent once, never replayed: a rejection throws [PastedSecretRefused] with the server's reason, an unknown
+     * outcome [UncertainOutcomeException]. No exception carries [value].
+     */
+    suspend fun storePastedSecret(environmentId: String, threadId: String, value: String): String { throw PastedSecretRefused("Saving pasted keys is unavailable") }
     /**
      * Sends or declines a pending [FeedbackRequest] (`agentFeedback.answerRequest`), with [answerSecretRequest]'s rules.
      * [includeConversation] sends [FeedbackRequest.conversationTrace] in place of the outline.
