@@ -55,7 +55,11 @@ class WorkspaceFilesControllerTest {
                 inFlight--
             }
         }
-        override suspend fun searchWorkspaceEntries(environmentId: String, cwd: String, query: String, limit: Int): WorkspaceListing = search
+        var searchFailure: WorkspaceFilesFailure? = null
+        override suspend fun searchWorkspaceEntries(environmentId: String, cwd: String, query: String, limit: Int): WorkspaceListing {
+            searchFailure?.let { throw WorkspaceFilesException(it, "x") }
+            return search
+        }
         override suspend fun readWorkspaceFile(environmentId: String, cwd: String, relativePath: String): WorkspaceFileContent {
             gate?.await()
             failure?.let { throw WorkspaceFilesException(it, "x") }
@@ -135,6 +139,36 @@ class WorkspaceFilesControllerTest {
         assertEquals("Missing.kt", c.preview.value?.path)
         c.openLinked("docs/a.kt")
         assertEquals("docs/a.kt", c.preview.value?.path)
+    }
+
+    @Test fun aLinkedBareNameTappedOfflineIsLookedUpWhenTheConnectionReturns() {
+        val fake = Fake()
+        val c = controller(fake)
+        c.start()
+        fake.drop()
+        c.openLinked("a.kt")
+        assertEquals(FilePreviewState.Failed("a.kt", WorkspaceFilesFailure.Offline), c.preview.value)
+        fake.restore()
+        assertEquals("src/a.kt", c.preview.value?.path)
+    }
+
+    @Test fun anOfflineBareNameOfAnUnsupportedTypeSaysOffline() {
+        val fake = Fake()
+        val c = controller(fake)
+        fake.drop()
+        c.openLinked("logo.svg")
+        assertEquals(FilePreviewState.Failed("logo.svg", WorkspaceFilesFailure.Offline), c.preview.value)
+    }
+
+    @Test fun aFailedLookupStaysFailedAndRetryLooksAgain() {
+        val fake = Fake()
+        val c = controller(fake)
+        fake.searchFailure = WorkspaceFilesFailure.Unanswered
+        c.openLinked("a.kt")
+        assertEquals(FilePreviewState.Failed("a.kt", WorkspaceFilesFailure.Unanswered), c.preview.value)
+        fake.searchFailure = null
+        c.retryPreview()
+        assertEquals("src/a.kt", c.preview.value?.path)
     }
 
     @Test fun unsupportedTypesAreNotReadAndFailuresStayOnTheFile() {

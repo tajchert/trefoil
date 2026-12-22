@@ -1,5 +1,6 @@
 package com.tajchert.trefoil.ui
 
+import com.tajchert.trefoil.core.model.unwrapLinkDestination
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -400,7 +401,7 @@ private fun AnnotatedString.Builder.appendInline(text: String, c: TrefoilColors,
             g[1] != null -> append(g[1]!!.value)
             g[2] != null -> withStyle(SpanStyle(fontFamily = MonoFamily, fontSize = codeSize, background = codeBg)) { append(g[2]!!.value) }
             g[3] != null -> {
-                val url = g[4]!!.value
+                val url = unwrapLinkDestination(g[4]!!.value)
                 if (isSafeLink(url)) {
                     appendLink(url, c, onLink) { inner(g[3]!!.value) }
                 } else {

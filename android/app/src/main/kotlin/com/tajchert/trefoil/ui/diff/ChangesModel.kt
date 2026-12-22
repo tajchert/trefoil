@@ -62,6 +62,11 @@ private fun DiffRow.withFileIndex(index: Int): DiffRow = when (this) {
     is DiffRow.Notice -> copy(fileIndex = index)
 }
 
+/** One tap on a chat file link: show [path] of turn [turnCount]. [scrolled] makes the jump happen once per request. */
+internal class ChangesFocus(val turnCount: Int, val path: String, val requestId: Int) {
+    var scrolled = false
+}
+
 internal sealed interface TurnDiffState {
     data object Loading : TurnDiffState
     data class Loaded(val document: DiffDocument) : TurnDiffState

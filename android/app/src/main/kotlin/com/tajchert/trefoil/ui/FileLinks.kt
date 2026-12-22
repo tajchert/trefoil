@@ -31,7 +31,8 @@ internal fun rememberFileLinks(
     val diff by rememberUpdatedState(openDiff)
     val viewer by rememberUpdatedState(openViewer)
     val hasViewer = openViewer != null
-    return remember(cwd, hasViewer) {
+    // Without a viewer the checkpoints decide what is a link, so a new or reverted turn redraws them.
+    return remember(cwd, hasViewer, if (hasViewer) Unit else checkpoints) {
         if (cwd == null) null else FileLinks(
             resolve = { href -> workspaceFileLinkPath(href, cwd)?.takeIf { hasViewer || findLatestTurnChangingFile(turns, it) != null } },
             open = { path -> findLatestTurnChangingFile(turns, path)?.let { diff(it) } ?: viewer?.invoke(path) ?: Unit },

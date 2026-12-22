@@ -100,6 +100,7 @@ import com.tajchert.trefoil.ui.pr.PullRequestPanel
 import com.tajchert.trefoil.ui.pr.PullRequestSheet
 import com.tajchert.trefoil.ui.pr.PullRequestUi
 import com.tajchert.trefoil.ui.shell.HeaderChipsBelow
+import com.tajchert.trefoil.ui.diff.ChangesFocus
 import com.tajchert.trefoil.ui.diff.LocalChangesEntry
 import com.tajchert.trefoil.ui.shell.effectiveSidePanelMode
 import com.tajchert.trefoil.ui.shell.sidePanelTabs
@@ -290,15 +291,18 @@ fun TrefoilApp(
         var destinationEnvironment by rememberSaveable { mutableStateOf(environmentId) }
         val destination = if (savedDestination.environmentScoped && destinationEnvironment != environmentId) ShellDestination.Threads else savedDestination
         var screenFullscreen by rememberSaveable { mutableStateOf(false) }
-        // The turn the Changes screen shows (null: the newest); it belongs to the selected thread.
-        var changesTurn by rememberSaveable(state.selectedThreadId) { mutableStateOf<Int?>(null) }
-        // What a tapped chat file link asks for: the file Changes scrolls to, and the file the Files viewer opens.
-        var changesFile by remember(state.selectedThreadId) { mutableStateOf<String?>(null) }
-        var linkedFile by remember(state.selectedThreadId) { mutableStateOf<String?>(null) }
         // The side panel beside the conversation: the open tab and the last used one, saved by enum name only. It belongs to one machine.
         var sidePanelTabName by rememberSaveable { mutableStateOf(start.sidePanelTab) }
         var lastPanelTabName by rememberSaveable { mutableStateOf(start.sidePanelTab) }
         var panelEnvironment by rememberSaveable { mutableStateOf(environmentId) }
+        // These belong to one thread of one machine (the last one, while none is connected).
+        val threadKey = "${environmentId ?: panelEnvironment}:${state.selectedThreadId}"
+        // The turn the Changes screen shows (null: the newest).
+        var changesTurn by rememberSaveable(threadKey) { mutableStateOf<Int?>(null) }
+        // What a tapped chat file link asks for: the file Changes scrolls to, and the file the Files viewer opens.
+        var changesFocus by remember(threadKey) { mutableStateOf<ChangesFocus?>(null) }
+        var changesRequests by remember { mutableStateOf(0) }
+        var linkedFile by remember(threadKey) { mutableStateOf<String?>(null) }
         // The inspected side thread behind the Thread tab: its id, the tab it was opened from (Back returns there) and the selected thread it
         // belongs to. Saved with the panel; the stream itself is opened and closed by the effect below, never saved.
         var inspectorThreadId by rememberSaveable { mutableStateOf(start.inspectorThreadId) }
@@ -321,6 +325,7 @@ fun TrefoilApp(
         var issueDetailOpen by rememberSaveable { mutableStateOf(false) }
         val closePanel: () -> Unit = {
             panelIssueOpen = false
+            changesFocus = null
             if (portBrowser != null) onClosePortBrowser()
             screenFullscreen = false; onCloseScreen()
             sidePanelTabName = null
@@ -727,7 +732,7 @@ fun TrefoilApp(
                 // Changes: docked beside the conversation where a panel fits, otherwise a full-screen route. A run opens its own turn when it has a checkpoint.
                 val openChanges: (String?) -> Unit = { runId ->
                     changesTurn = runId?.let { id -> latestState.runs.firstOrNull { it.id == id }?.ordinal }
-                    changesFile = null
+                    changesFocus = null
                     if (canDock) openPanelTab(SidePanelTab.Changes) else openPanel(SidePanelTab.Changes)
                 }
                 val latestOpenChanges by rememberUpdatedState(openChanges)
@@ -739,14 +744,14 @@ fun TrefoilApp(
                 val prChipInHeader = hasPullRequests && (maxWidth.value < 600f || panes.conversation >= HeaderChipsBelow)
                 val changesEntry = remember(hasCheckpoints) { if (hasCheckpoints) ChangesEntry { runId -> latestOpenChanges(runId) } else null }
                 val changesSurface: @Composable (Modifier, (() -> Unit)?) -> Unit = { modifier, onClose ->
-                    ChangesScreen(state, changes, changesTurn, { changesTurn = it; changesFile = null }, onClose, modifier, focusFile = changesFile)
+                    ChangesScreen(state, changes, changesTurn, { changesTurn = it; changesFocus = null }, onClose, modifier, focus = changesFocus)
                 }
                 val fileLinks = rememberFileLinks(
                     cwd = selectedThread?.takeIf { draft == null }?.let { com.tajchert.trefoil.ui.files.threadWorkspaceCwd(state, it) },
                     checkpoints = state.checkpoints,
                     openDiff = { turn ->
                         changesTurn = turn.turnCount
-                        changesFile = turn.path
+                        changesFocus = ChangesFocus(turn.turnCount, turn.path, ++changesRequests)
                         if (canDock) openPanelTab(SidePanelTab.Changes) else openPanel(SidePanelTab.Changes)
                     },
                     openViewer = if (workspaceFiles != null) ({ path -> linkedFile = path; showFiles = true }) else null,

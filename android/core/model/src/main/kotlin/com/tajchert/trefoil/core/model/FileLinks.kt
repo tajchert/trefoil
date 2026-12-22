@@ -19,6 +19,12 @@ private val EXTENSIONLESS_FILES = setOf(
     "LICENSE", "LICENCE", "COPYING", "NOTICE", "AUTHORS", "CONTRIBUTORS", "CHANGELOG", "README", "CODEOWNERS",
 )
 
+/** A markdown destination without its `<…>` wrapper, if it has a matching one. */
+fun unwrapLinkDestination(destination: String): String {
+    val value = destination.trim()
+    return if (value.length >= 2 && value.startsWith('<') && value.endsWith('>')) value.substring(1, value.length - 1).trim() else value
+}
+
 /**
  * The file a markdown link names, as a `/`-separated path below the workspace root [cwd]; null for anything else.
  * The destination is untrusted: only a plain path (or a local `file:` URL) that stays inside [cwd] resolves. Every
@@ -28,7 +34,9 @@ private val EXTENSIONLESS_FILES = setOf(
 fun workspaceFileLinkPath(href: String, cwd: String?): String? {
     val root = cwd?.trim()?.replace('\\', '/')?.trimEnd('/') ?: return null
     if (root.isEmpty()) return null
-    var target = href.trim().substringBefore('#').substringBefore('?')
+    var target = unwrapLinkDestination(href)
+    if ('<' in target || '>' in target) return null
+    target = target.substringBefore('#').substringBefore('?')
     val isFileUrl = target.startsWith("file:", ignoreCase = true)
     if (isFileUrl) {
         target = target.substring(5)

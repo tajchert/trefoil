@@ -1,0 +1,52 @@
+package com.tajchert.trefoil.ui.diff
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.junit4.createComposeRule
+import com.tajchert.trefoil.core.model.CheckpointStatus
+import com.tajchert.trefoil.core.model.DiffChange
+import com.tajchert.trefoil.core.model.DiffDocument
+import com.tajchert.trefoil.core.model.DiffFile
+import com.tajchert.trefoil.core.model.DiffRow
+import com.tajchert.trefoil.core.model.ThreadCheckpoint
+import com.tajchert.trefoil.ui.TrefoilTheme
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w411dp-h891dp")
+class ChangesFocusUiTest {
+    @get:Rule val compose = createComposeRule()
+
+    private val turns = listOf(2, 1).map { ThreadCheckpoint("c$it", it, CheckpointStatus.Ready, emptyList()) }
+    private val document = DiffDocument(
+        files = listOf(DiffFile(0, "src/a.ts", change = DiffChange.Modified, additions = 0, deletions = 0, firstRowIndex = 0, endRowIndex = 1)),
+        rows = listOf<DiffRow>(DiffRow.FileHeader(0L, 0)),
+    )
+    private var selected by mutableStateOf(2)
+
+    private fun show(focus: ChangesFocus) = compose.setContent {
+        TrefoilTheme {
+            ChangesContent(
+                turns, selected, { selected = it }, TurnDiffState.Loaded(document), offline = false, onReload = {},
+                hideTests = false, onHideTestsChange = {}, wrap = false, onWrapChange = {}, onClose = null, focus = focus,
+            )
+        }
+    }
+
+    @Test fun aRequestWaitsForItsOwnTurnAndIsAnsweredOnce() {
+        val focus = ChangesFocus(1, "src/a.ts", 1)
+        show(focus)
+        compose.waitForIdle()
+        assertFalse(focus.scrolled)
+        selected = 1
+        compose.waitForIdle()
+        assertTrue(focus.scrolled)
+    }
+}

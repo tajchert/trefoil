@@ -37,6 +37,9 @@ internal const val FILES_SEARCH_LIMIT = 200
 /** T3 `WORKSPACE_BASENAME_LOOKUP_LIMIT`. */
 private const val BASENAME_LOOKUP_LIMIT = 25
 
+/** Lookup failures that a read of the bare name would only hide: the connection or the access policy. */
+private val LOOKUP_FATAL = setOf(WorkspaceFilesFailure.Offline, WorkspaceFilesFailure.Unanswered, WorkspaceFilesFailure.NotAllowed)
+
 /** The workspace root a thread works in: its own worktree, else its project's root (upstream `threadWorkspace.ts`). Null when it has neither. */
 internal fun threadWorkspaceCwd(state: ClientState, thread: ThreadSummary): String? =
     (thread.worktreePath?.takeIf { it.isNotBlank() } ?: state.projects.firstOrNull { it.id == thread.projectId }?.path?.takeIf { it.isNotBlank() })?.trim()
@@ -109,6 +112,8 @@ internal class WorkspaceFilesController(
     private val loads = HashMap<String, Job>()
     private var searchJob: Job? = null
     private var previewJob: Job? = null
+    /** The bare name of a chat link whose file is not looked up yet; a retry looks it up again. */
+    private var linkedName: String? = null
     private var watchJob: Job? = null
     private var closed = false
     private val listPermits = Semaphore(FILES_MAX_CONCURRENT_LISTS)
@@ -174,7 +179,7 @@ internal class WorkspaceFilesController(
         _tree.update { it.copy(expanded = it.expanded + offline.filter { dir -> dir.isNotEmpty() }) }
         offline.forEach { loadDirectory(it, force = true) }
         if (tree.searchError == WorkspaceFilesFailure.Offline && tree.query.isNotBlank()) search(tree.query)
-        (_preview.value as? FilePreviewState.Failed)?.takeIf { it.failure == WorkspaceFilesFailure.Offline }?.let { openFile(it.path) }
+        (_preview.value as? FilePreviewState.Failed)?.takeIf { it.failure == WorkspaceFilesFailure.Offline }?.let { retryPreview() }
     }
 
     /** Drops [directory] and everything under it: it was deleted or moved, so it is no longer a place to show. */
@@ -260,6 +265,7 @@ internal class WorkspaceFilesController(
 
     fun openFile(path: String) {
         previewJob?.cancel()
+        linkedName = null
         val kind = workspaceFileKind(path)
         if (kind == WorkspaceFileKind.Unsupported || kind == WorkspaceFileKind.Svg) { _preview.value = FilePreviewState.Unsupported(path); return }
         _preview.value = FilePreviewState.Loading(path)
@@ -287,20 +293,26 @@ internal class WorkspaceFilesController(
     fun openLinked(path: String) {
         if ('/' in path) return openFile(path)
         previewJob?.cancel()
+        linkedName = path
+        if (!isLive()) { _preview.value = FilePreviewState.Failed(path, WorkspaceFilesFailure.Offline); return }
         _preview.value = FilePreviewState.Loading(path)
         previewJob = scope.launch {
-            val match = try {
-                pickWorkspaceBasenameMatch(path, client.searchWorkspaceEntries(environmentId, cwd, path, BASENAME_LOOKUP_LIMIT).entries)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null // The open below reports what is wrong.
-            }
-            if (!closed && _preview.value?.path == path) openFile(match ?: path)
+            val found = runCatching { client.searchWorkspaceEntries(environmentId, cwd, path, BASENAME_LOOKUP_LIMIT).entries }
+            val error = found.exceptionOrNull()
+            if (error is CancellationException) throw error
+            if (closed || _preview.value?.path != path) return@launch
+            val failure = if (!isLive()) WorkspaceFilesFailure.Offline
+                else (error as? WorkspaceFilesException)?.failure?.takeIf { it in LOOKUP_FATAL }
+            if (failure != null) _preview.value = FilePreviewState.Failed(path, failure)
+            // Any other failed search: the name is opened as written, and that read reports what is wrong.
+            else openFile(pickWorkspaceBasenameMatch(path, found.getOrDefault(emptyList())) ?: path)
         }
     }
 
-    fun retryPreview() { _preview.value?.path?.let { openFile(it) } }
+    fun retryPreview() {
+        val path = _preview.value?.path ?: return
+        if (path == linkedName) openLinked(path) else openFile(path)
+    }
 
     fun closeFile() {
         previewJob?.cancel()

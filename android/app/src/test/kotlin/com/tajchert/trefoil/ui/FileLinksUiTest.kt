@@ -1,6 +1,9 @@
 package com.tajchert.trefoil.ui
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -60,6 +63,31 @@ class FileLinksUiTest {
         click("site")
         assertEquals(listOf("https://example.com/a"), external)
         assertEquals(emptyList<String>(), viewed)
+    }
+
+    @Test fun angleBracketWebLinksGoToThePlatformAndBlockedSchemesStayText() {
+        show("[site](<https://example.com/a.ts>) [bad](<intent://host/path>)")
+        assertEquals(1, linkCount("site bad"))
+        click("site bad")
+        assertEquals(listOf("https://example.com/a.ts"), external)
+        assertEquals(emptyList<String>(), viewed)
+    }
+
+    @Test fun withoutAViewerANewCheckpointMakesItsFileALink() {
+        var checkpoints by mutableStateOf(emptyList<ThreadCheckpoint>())
+        compose.setContent {
+            TrefoilTheme {
+                val links = rememberFileLinks("/repo", checkpoints, {}, null)
+                CompositionLocalProvider(LocalFileLinks provides links) { MarkdownContent("[a](src/a.ts)") }
+            }
+        }
+        assertEquals(0, linkCount("a"))
+        checkpoints = turns
+        compose.waitForIdle()
+        assertEquals(1, linkCount("a"))
+        checkpoints = emptyList()
+        compose.waitForIdle()
+        assertEquals(0, linkCount("a"))
     }
 
     @Test fun unsafeDestinationsAndUnopenableFilesAreNotLinks() {

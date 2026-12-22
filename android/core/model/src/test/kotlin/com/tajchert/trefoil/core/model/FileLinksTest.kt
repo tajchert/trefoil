@@ -23,6 +23,14 @@ class FileLinksTest {
         assertEquals("src/a.ts", resolve("C:\\work\\repo\\src\\a.ts", "c:\\work\\repo"))
     }
 
+    @Test fun angleBracketWrappersAreStrippedAndStrayOnesRejected() {
+        assertEquals("src/a.ts", resolve("<$root/src/a.ts>"))
+        assertEquals("src/a.ts", resolve("<src/a.ts:4>"))
+        listOf("<https://example.com/a.ts>", "<intent://host/path>", "<javascript:alert(1)>", "<<src/a.ts>>", "<src/a.ts", "src/a.ts>", "src/<a>.ts")
+            .forEach { assertNull(it, resolve(it)) }
+        assertEquals("https://example.com/a.ts", unwrapLinkDestination("<https://example.com/a.ts>"))
+    }
+
     @Test fun positionsAndQueriesAreDropped() {
         assertEquals("src/a.ts", resolve("src/a.ts:12"))
         assertEquals("a.ts", resolve("a.ts:12:4"))
