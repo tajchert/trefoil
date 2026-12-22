@@ -1,5 +1,15 @@
 # Android releases
 
+Release `0.38.2` (`versionCode = 63`) brings small behaviours in line with T3 Code nightly `9b7e660fe`. A typed answer
+that a suggested option replaces is kept in the thread's draft, and an unsent reply with its attachments follows a thread
+that moves (moved attachments wait for a Retry tap; the draft stays put when the target machine is not saved on the phone).
+The agents roster lists each child thread once and hides archived ones once the thread list is known to be complete. Merge
+and update-branch follow T3's pull-request gating, a hidden model is never the default for a new thread, a finished thread
+that owns its provider thread can switch provider, a pending guest message no longer counts as working, side chats offer no
+project change, a repeated `/btw` is stripped, and fuzzy skill matches rank as upstream. Checked with unit tests, lint,
+screenshot tests and a droidsim launch, not against a live T3 server; check a moved thread and the pull-request actions on
+a device.
+
 Release `0.38.1` (`versionCode = 62`) makes pending updates visible. When the connected machine has a T3 Code update or
 an agent whose version advisory is behind, a blue dot shows on the machine pill above the thread list (phones) and on
 the rail's machine avatar, and the machine menu offers "Updates available…", which opens the update sheet. Trefoil
