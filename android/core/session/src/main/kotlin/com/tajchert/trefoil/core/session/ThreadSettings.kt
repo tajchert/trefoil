@@ -40,7 +40,7 @@ internal fun providerSession(projection: JsonObject): JsonObject? {
  * `threadSupportsProviderHandoff`: an attached session decides through its advertised
  * `capabilities.sessions.supportsProviderSwitchingViaHandoff` (absent = locked); otherwise an
  * active run locks, a thread that never ran is free, and a finished one is free only while its
- * native provider thread can be handed off.
+ * active provider thread belongs to it (the saved selection may already name another provider).
  */
 internal fun providerLocked(projection: JsonObject): Boolean {
     if (projection.isEmpty()) return false
@@ -52,10 +52,8 @@ internal fun providerLocked(projection: JsonObject): Boolean {
     if (runs.any { it.string("status") in ACTIVE_RUN_STATUSES }) return true
     val thread = projection.obj("thread")
     if (thread.string("historyOrigin") == "v1_import" || runs.isEmpty()) return false
-    val instanceId = thread.obj("modelSelection").string("instanceId")
     return projection.objects("providerThreads").none {
-        it.string("id") == thread.string("activeProviderThreadId") && it.string("appThreadId") == thread.string("id") &&
-            it.string("providerInstanceId") == instanceId && it["nativeThreadRef"].let { ref -> ref != null && ref is JsonObject }
+        it.string("id") == thread.string("activeProviderThreadId") && it.string("appThreadId") == thread.string("id")
     }
 }
 

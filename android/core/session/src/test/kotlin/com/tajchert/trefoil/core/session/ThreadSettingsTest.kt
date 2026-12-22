@@ -26,13 +26,15 @@ class ThreadSettingsTest {
         assertTrue(providerLocked(withSession("""{}""")))
     }
 
-    @Test fun finishedThreadIsFreeOnlyWhileItsNativeThreadCanBeHandedOff() {
-        fun finished(nativeRef: String) = projection("""{"thread":{"id":"t","activeProviderThreadId":"pt","modelSelection":{"instanceId":"codex","model":"m"}},
+    @Test fun finishedThreadIsFreeWhileItsActiveProviderThreadBelongsToIt() {
+        fun finished(owner: String = "t", selected: String = "codex", active: String = "pt") = projection("""{"thread":{"id":"t","activeProviderThreadId":"$active","modelSelection":{"instanceId":"$selected","model":"m"}},
             "runs":[{"id":"r","status":"completed"}],
-            "providerThreads":[{"id":"pt","appThreadId":"t","providerSessionId":null,"providerInstanceId":"codex","nativeThreadRef":$nativeRef}],
+            "providerThreads":[{"id":"pt","appThreadId":"$owner","providerSessionId":null,"providerInstanceId":"codex","nativeThreadRef":null}],
             "providerSessions":[]}""")
-        assertFalse(providerLocked(finished("""{"id":"native"}""")))
-        assertTrue(providerLocked(finished("null")))
+        assertFalse("No native ref needed", providerLocked(finished()))
+        assertFalse("A pending handoff stays switchable", providerLocked(finished(selected = "claude")))
+        assertTrue(providerLocked(finished(owner = "other")))
+        assertTrue(providerLocked(finished(active = "gone")))
         assertFalse(providerLocked(projection("""{"thread":{"id":"t","historyOrigin":"v1_import"},"runs":[{"id":"r","status":"completed"}]}""")))
     }
 
