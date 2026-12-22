@@ -1,5 +1,12 @@
 # Android releases
 
+Release `0.39.0` (`versionCode = 64`) adds features from T3 Code nightly `9b7e660fe`. An agent's secret and feedback
+requests are answered from cards in the thread. A known API key pasted into a thread's composer can be saved privately on
+the server machine instead of being sent as text. A stopped or failed run can be resumed, and a thread forked with `/fork`
+or from its last reply. A group heading's menu pins, settles and snoozes all its threads. A chat link that names a
+workspace file opens its diff, or the file. An attachment upload broken by a lost connection restarts after reconnecting,
+never a message send. Each feature needs a server that supports it; none was exercised against a live T3 server.
+
 Release `0.38.2` (`versionCode = 63`) brings small behaviours in line with T3 Code nightly `9b7e660fe`. A typed answer
 that a suggested option replaces is kept in the thread's draft, and an unsent reply with its attachments follows a thread
 that moves (moved attachments wait for a Retry tap; the draft stays put when the target machine is not saved on the phone).
