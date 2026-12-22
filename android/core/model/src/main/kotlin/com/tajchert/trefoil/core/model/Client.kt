@@ -744,7 +744,8 @@ interface TrefoilClient {
      */
     suspend fun adoptHandoff(environmentId: String, threadId: String) { error("Taking over threads is unavailable") }
     /**
-     * Answers a pending [SecretRequest] (`secrets.answerRequest`) on the connected [environmentId]. Sent once, never replayed: a
+     * Answers a pending [SecretRequest] (`secrets.answerRequest`) while [threadId] is open and fresh on the connected
+     * [environmentId]; otherwise it throws before sending. Sent once, never replayed: a
      * rejection throws [RequestAnswerRefused] with the server's reason, an unknown outcome [UncertainOutcomeException]. No
      * exception carries the typed value.
      */

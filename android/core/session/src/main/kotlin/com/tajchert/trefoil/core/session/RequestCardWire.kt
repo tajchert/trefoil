@@ -16,7 +16,7 @@ private fun JsonObject.number(key: String): Long? = (get(key) as? JsonPrimitive)
 private fun JsonObject.cardItemId() = string("sourceItemId").ifBlank { string("id") }
 private fun JsonObject.cardThreadId(threadId: String) = text("sourceThreadId") ?: text("threadId") ?: threadId
 
-/** A `secret_request` turn item; [visibility] is its projected row's, when known. An unknown status or unreadable fields stay a plain row. */
+/** A `secret_request` turn item; [visibility] is its projected row's, when known. An unknown status or delivery, or unreadable fields, stay a plain row. */
 internal fun secretRequest(item: JsonObject, threadId: String, visibility: String?): SecretRequest? {
     if (item.string("type") != "secret_request") return null
     val status = when (item.text("secretStatus")) {
@@ -26,6 +26,9 @@ internal fun secretRequest(item: JsonObject, threadId: String, visibility: Strin
         "cancelled" -> SecretRequestStatus.Cancelled
         else -> return null
     }
+    // T3 `OrchestrationV2SecretRequestDelivery` has only `file`. Any other one may show the agent the value, which the card would deny.
+    val delivery = item["delivery"]?.takeUnless { it is JsonNull }
+    if (delivery != null && item.raw("delivery") != "file") return null
     // Skipping a malformed field would save an answer the server refuses, so the whole request is unreadable then.
     val fields = item["fields"]?.takeUnless { it is JsonNull }?.let { value ->
         (value as? JsonArray ?: return null).map { element ->
@@ -37,7 +40,7 @@ internal fun secretRequest(item: JsonObject, threadId: String, visibility: Strin
     return SecretRequest(
         itemId = item.cardItemId(), threadId = item.cardThreadId(threadId), status = status,
         label = item.text("label") ?: "Secret", reason = item.raw("reason").orEmpty().trim(), url = item.text("url"), placeholder = item.text("placeholder"),
-        toFile = item.text("delivery") == "file", fields = fields, inherited = visibility != null && visibility != "local",
+        toFile = delivery != null, fields = fields, inherited = visibility != null && visibility != "local",
     )
 }
 

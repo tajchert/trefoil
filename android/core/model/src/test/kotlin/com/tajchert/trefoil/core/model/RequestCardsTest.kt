@@ -24,6 +24,17 @@ class RequestCardsTest {
         assertEquals("JavaScript trims the byte order mark too", "x", (secret().saveAnswer { "\uFEFFx" } as SecretRequestAnswer.SaveValue).secret)
     }
 
+    @Test fun edgeWhitespaceIsWhatJavaScriptTrims() {
+        val spaces = "\t\n\u000B\u000C\r \u00A0\u1680\u2000\u2007\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF"
+        for (space in spaces) {
+            val name = "U+%04X".format(space.code)
+            assertNull(name, secret().saveAnswer { "$space$space" })
+            assertNull(name, secret(fields = login.map { it.copy(optional = true) }).saveAnswer { "$space" })
+            assertEquals(name, "a${space}b", (secret().saveAnswer { "${space}a${space}b$space" } as SecretRequestAnswer.SaveValue).secret)
+        }
+        assertEquals("Not whitespace in JavaScript", "\u200Bx", (secret().saveAnswer { "\u200Bx" } as SecretRequestAnswer.SaveValue).secret)
+    }
+
     @Test fun fieldsNeedEveryRequiredValueAndLeaveEmptyOptionalOnesOut() {
         val request = secret(fields = login)
         assertEquals(listOf("Email", "Password", "Backup code (optional)"), request.inputs().map { it.label })

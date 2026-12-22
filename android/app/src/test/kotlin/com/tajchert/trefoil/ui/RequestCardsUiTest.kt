@@ -1,5 +1,6 @@
 package com.tajchert.trefoil.ui
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -12,7 +13,16 @@ import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.tajchert.trefoil.FakeRequestCardClient
+import com.tajchert.trefoil.RequestCardsController
 import com.tajchert.trefoil.core.model.*
+import com.tajchert.trefoil.requestCardsUi
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -190,4 +200,76 @@ class RequestCardsUiTest {
     }
 
     @Test fun draftsNeverPrintTheirValues() = assertFalse(SecretDrafts().apply { this["s", ""] = value }.toString().contains(value))
+
+    @Test fun aCardStillShownAfterAMachineSwitchSendsNothing() {
+        val fake = FakeRequestCardClient()
+        val controller = RequestCardsController(CoroutineScope(Dispatchers.Unconfined), fake)
+        val first = fake.state.value
+        // Drawn for the first machine and never recomposed: the moment between the switch and the next frame.
+        val shown = requestCardsUi(controller.state.value, first, controller)
+        val drafts = SecretDrafts()
+        compose.setContent { MaterialTheme { Column { SecretRequestCard(single, shown, drafts); FeedbackRequestCard(report, shown) } } }
+        fun answerAll() {
+            field("").performTextInput(value); compose.onNodeWithText("Save securely").performClick()
+            field("").performTextInput(value); field("").performImeAction()
+            compose.onNodeWithText("Decline").performClick()
+            compose.onNodeWithText("Send").performClick()
+            compose.onNodeWithText("Don't send").performClick()
+            compose.waitForIdle()
+        }
+        fake.state.value = first.copy(environment = first.environment!!.copy(id = "other"))
+        answerAll()
+        assertTrue(fake.secrets.isEmpty() && fake.reports.isEmpty())
+        assertTrue(controller.state.value.answers.isEmpty())
+        fake.state.value = first
+        field("").performTextInput(value); field("").performImeAction()
+        compose.onNodeWithText("Send").performClick()
+        compose.runOnIdle { assertEquals(listOf("env"), fake.secrets.map { it.first }); assertEquals("env", fake.reports.single().first()) }
+    }
+
+    @Test fun cachedRowsTakeNoAnswerUntilTheThreadIsFresh() {
+        var fresh by mutableStateOf(false)
+        compose.setContent { CompositionLocalProvider(LocalRequestCards provides ui()) {
+            MaterialTheme { Conversation(state(secretRow()).copy(canWrite = fresh), {}, {}, { _, _, _ -> }) } } }
+        compose.onNodeWithText("Catching up with this thread…").assertExists()
+        compose.onAllNodesWithTag("secret-field:s:").assertCountEquals(0)
+        compose.onAllNodesWithText("Decline").assertCountEquals(0)
+        fresh = true
+        field("").assertExists()
+        compose.onAllNodesWithText("Catching up with this thread…").assertCountEquals(0)
+    }
+
+    @Test fun cardsOfAnotherMachineTakeNoAnswer() {
+        val cards = RequestCardsUi(canAnswer = true, answers = mapOf(requestCardKey("t", "s") to RequestAnswerState.Unknown), target = ThreadTarget("env", "t"))
+        assertSame(cards, cards.forConversation("env", "t", fresh = true))
+        for (other in listOf(cards.forConversation("other", "t", fresh = true), cards.forConversation("env", "u", fresh = true))) {
+            assertFalse(other.canAnswer); assertTrue(other.answers.isEmpty())
+        }
+        assertFalse(cards.forConversation("env", "t", fresh = false).canAnswer)
+    }
+
+    @Test fun typedValuesStayWithTheirMachineAndThread() {
+        var target by mutableStateOf("env" to "t")
+        lateinit var drafts: SecretDrafts
+        compose.setContent { drafts = rememberSecretDrafts(target.first, target.second) }
+        for (next in listOf("other" to "t", "env" to "u")) {
+            val before = compose.runOnIdle { drafts.also { it["s", ""] = value } }
+            target = next
+            compose.runOnIdle { assertNotSame(before, drafts); assertEquals("", drafts["s", ""]); assertEquals("Cleared", "", before["s", ""]) }
+        }
+    }
+
+    @Test fun aRevealedSecretIsMaskedAgainOnPause() {
+        val owner = object : LifecycleOwner { override val lifecycle = LifecycleRegistry(this) }
+        compose.runOnUiThread { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+        val drafts = SecretDrafts().apply { this["s", ""] = value }
+        compose.setContent { CompositionLocalProvider(LocalLifecycleOwner provides owner) { MaterialTheme { SecretRequestCard(single, ui(), drafts) } } }
+        compose.onNodeWithContentDescription("Show Example API key").performClick()
+        assertTrue(shownText("").contains(value))
+        compose.runOnUiThread { owner.lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE) }
+        assertFalse(shownText("").contains(value))
+        compose.runOnUiThread { owner.lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_RESUME) }
+        assertFalse(shownText("").contains(value))
+        compose.runOnIdle { assertEquals("What was typed stays", value, drafts["s", ""]) }
+    }
 }

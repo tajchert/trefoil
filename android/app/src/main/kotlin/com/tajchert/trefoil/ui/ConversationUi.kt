@@ -629,7 +629,10 @@ internal fun Conversation(
     val mcpSignIn = remember(appMcpSignIn, readOnly, draft == null, state.selectedThreadId) {
         appMcpSignIn.forConversation(state.selectedThreadId?.takeIf { draft == null && !readOnly })
     }
-    val requestCards = if (readOnly) InspectorRequestCards else LocalRequestCards.current
+    val appRequestCards = LocalRequestCards.current
+    val requestCards = remember(appRequestCards, readOnly, state.environment?.id, state.selectedThreadId, steadyWrite) {
+        if (readOnly) InspectorRequestCards else appRequestCards.forConversation(state.environment?.id, state.selectedThreadId, fresh = steadyWrite)
+    }
     val secretDrafts = rememberSecretDrafts(state.environment?.id, state.selectedThreadId)
     // The layout follows the width of the pane this conversation is given, never the window: a pane under 600dp is the phone UI.
     BoxWithConstraints(Modifier.fillMaxSize()) {

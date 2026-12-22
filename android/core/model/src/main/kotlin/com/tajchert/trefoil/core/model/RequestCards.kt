@@ -77,7 +77,7 @@ sealed interface SecretRequestAnswer {
     class SaveFields(val values: Map<String, String>) : Save()
 }
 
-/** JavaScript `trim()`: the server refuses a value with edge whitespace, which there includes the byte order mark. */
+/** JavaScript `trim()`: the server refuses a value with edge whitespace, which there includes the byte order mark. [isWhitespace] covers no-break spaces. */
 private fun String.trimmed() = trim { it.isWhitespace() || it == '\uFEFF' }
 
 /** T3 `secretRequestAnswerInput`: null until every required input, and at least one, has a value. */

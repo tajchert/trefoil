@@ -303,9 +303,9 @@ A markdown link in a conversation that names a file inside the thread's workspac
 
 An agent's `secret_request` and `feedback_request` items are cards in the thread, beside the handoff request. See `protocol/REQUEST_CARDS.md`.
 
-- Secret: the user types one value, or several named ones (optional and non-secret fields), or declines. Secret fields are masked with Show, never autofilled or autocorrected, and live only in memory (`SecretDrafts`): cleared on submit, decline, an answer from elsewhere, and leaving the thread. A page button appears only for an http(s) address.
+- Secret: the user types one value, or several named ones (optional and non-secret fields), or declines. Secret fields are masked with Show (masked again when the app pauses), never autofilled or autocorrected, and live only in memory (`SecretDrafts`): cleared on submit, decline, an answer from elsewhere, and leaving the thread. A page button appears only for an http(s) address.
 - Feedback: the card shows the report and, behind a tap, its outline; "Include the conversation" adds the message text to what is shown and sent. A report with parts Trefoil cannot show can be declined but not sent.
-- `RequestCardsController` sends each answer once as a counted mutation. A refusal shows the server's reason, an uncertain outcome is shown as unknown and never replayed. Offline, without `orchestration:operate`, and in the read-only inspector the cards take no answer.
+- `RequestCardsController` sends each answer once as a counted mutation. A refusal shows the server's reason, an uncertain outcome is shown as unknown and never replayed. Offline, without `orchestration:operate`, until the open thread is fresh, and in the read-only inspector the cards take no answer. An answer carries the machine and thread its card was drawn for, and `T3Client` refuses any other before sending.
 - A pending secret shows as "Needs input" in the thread list and notifications through the existing `pendingRuntimeRequest`; T3 does not list pending feedback, so Trefoil does not either.
 - Not supported: answering with a secret provider reference.
 - Tests: `RequestCardsTest`, `RequestCardSessionTest`, `RequestCardsControllerTest`, `RequestCardsUiTest`; previews `RequestCardsScreenshots`.

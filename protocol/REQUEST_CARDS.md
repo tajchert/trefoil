@@ -15,7 +15,7 @@ Both are turn items, so they arrive in snapshots, history pages and `turn-item.u
 - `feedback_request`: `preview` (`kind`, `subject`, `expected`, `actual`, `workaround`, `trace?`), `conversationTrace?` and
   `feedbackStatus` (`pending`, `sent`, `declined`, `cancelled`).
 
-An unknown status, or a secret field that cannot be read, stays a plain activity row. An item inherited by a fork can only be
+An unknown status, a `delivery` other than `file`, or a secret field that cannot be read, stays a plain activity row. An item inherited by a fork can only be
 answered in the thread that asked. A pending secret is also the shell's `pendingRuntimeRequest`
 (`user_input`, `userOnly: true`); pending feedback is not.
 
@@ -33,6 +33,8 @@ a `reason`, so the client holds T3's sentence for each one.
 
 - Values are trimmed before sending (the server refuses edge whitespace); an empty optional field is left out, and at least one
   value is needed.
+- An answer goes only to the machine and thread its card was drawn for, and only while that thread is open and fresh: rows from
+  the cache take no answer.
 - An answer is sent once and never replayed. The typed failures above are refusals; a defect, an unknown failure tag, a lost
   connection or a timeout is an unknown outcome, and the item's status settles it.
 - Typed values never reach logs, saved state, drafts, the disk cache, exception messages or `toString`.

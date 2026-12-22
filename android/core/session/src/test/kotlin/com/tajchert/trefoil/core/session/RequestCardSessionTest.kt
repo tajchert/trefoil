@@ -59,6 +59,13 @@ class RequestCardSessionTest {
         assertEquals("t", old.threadId)
     }
 
+    @Test fun anUnknownDeliveryPromisesNothingAndStaysAPlainRow() {
+        fun one(delivery: String) = toolActivities(projection(secretItem.replace("\"delivery\":\"file\"", "\"delivery\":$delivery"))).single()
+        for (unknown in listOf("\"environment\"", "\"\"", "7", "{}")) assertNull(unknown, one(unknown).secretRequest)
+        assertFalse(one("null").secretRequest!!.toFile)
+        assertTrue(one("\"file\"").secretRequest!!.toFile)
+    }
+
     @Test fun aForkedCopyBelongsToTheThreadThatAsked() {
         val projection = json("""{"thread":{"id":"fork"},"visibleTurnItems":[
             {"position":0,"visibility":"inherited","sourceThreadId":"t","sourceItemId":"s1","item":$secretItem},{"position":1,"visibility":"inherited","sourceThreadId":"t","sourceItemId":"f1","item":$feedbackItem}]}""")
@@ -137,6 +144,8 @@ class RequestCardSessionTest {
         val calls = CopyOnWriteArrayList<Pair<String, JsonObject>>()
         /** Exit cause per answer; null succeeds, [SILENT] never answers. */
         @Volatile var failure: String? = null
+        /** Whether a thread's snapshot arrives; without it the thread is open but not fresh. */
+        @Volatile var threadLoads = true
         private val config = """{"providers":[],"environment":{"capabilities":{}},"settings":{}}"""
         init {
             server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
@@ -155,7 +164,11 @@ class RequestCardSessionTest {
                             when (val tag = frame.string("tag")) {
                                 "server.getConfig" -> exit("""{"_tag":"Success","value":$config}""")
                                 "subscribeServerConfig" -> chunk("""{"version":1,"type":"snapshot","config":$config}""")
-                                "orchestration.subscribeShell" -> chunk("""{"kind":"snapshot","snapshot":{"snapshotSequence":10,"projects":[],"threads":[{"id":"t","projectId":"p","title":"T"}]}},{"kind":"synchronized"}""")
+                                "orchestration.subscribeShell" -> chunk("""{"kind":"snapshot","snapshot":{"snapshotSequence":10,"projects":[],"threads":[{"id":"t","projectId":"p","title":"T"},{"id":"u","projectId":"p","title":"U"}]}},{"kind":"synchronized"}""")
+                                "orchestration.subscribeThread" -> if (threadLoads) {
+                                    val thread = frame.obj("payload").string("threadId")
+                                    chunk("""{"kind":"snapshot","projection":{"thread":{"id":"$thread","projectId":"p"},"messages":[],"runs":[],"turnItems":[],"runtimeRequests":[]}},{"kind":"synchronized"}""")
+                                }
                                 "secrets.answerRequest", "agentFeedback.answerRequest" -> {
                                     calls += tag to frame.obj("payload")
                                     when (val cause = failure) { null -> exit("""{"_tag":"Success","value":{}}"""); SILENT -> Unit; else -> exit("""{"_tag":"Failure","cause":$cause}""") }
@@ -172,6 +185,10 @@ class RequestCardSessionTest {
             client.connect(SavedEnvironment("env", "Fixture", server.url("/").toString(), "fake-bearer"))
             withTimeout(30_000) { client.state.first { it.canWriteThreads } }
         }
+        suspend fun open(thread: String = "t") {
+            client.selectThread(thread)
+            withTimeout(30_000) { client.state.first { it.selectedThreadId == thread && it.canWrite } }
+        }
         override fun close() { client.close(); scope.cancel(); server.shutdown() }
         companion object {
             const val SILENT = "silent"
@@ -187,7 +204,7 @@ class RequestCardSessionTest {
 
     @Test fun answersCarryTheExactPayloadOnce() = runBlocking<Unit> {
         Fixture().use { f ->
-            f.connect()
+            f.connect(); f.open()
             assertNull(f.save())
             f.client.answerSecretRequest("env", "t", "s1", SecretRequestAnswer.SaveFields(mapOf("user" to "me@example.com", "password" to typed)))
             f.client.answerSecretRequest("env", "t", "s1", SecretRequestAnswer.Decline)
@@ -206,7 +223,7 @@ class RequestCardSessionTest {
 
     @Test fun aRefusalShowsTheServersReasonAndKeepsTheSession() = runBlocking<Unit> {
         Fixture().use { f ->
-            f.connect()
+            f.connect(); f.open()
             f.failure = Fixture.fail("SecretRequestError", "\"reason\":\"agent_stopped\"")
             val refused = f.save()
             assertTrue("$refused", refused is RequestAnswerRefused)
@@ -237,7 +254,7 @@ class RequestCardSessionTest {
         val causes = listOf("""[{"_tag":"Die","defect":"boom"}]""", Fixture.fail("SomethingNew", "\"message\":\"No\""), Fixture.SILENT)
         for (cause in causes) for (feedback in listOf(false, true)) {
             Fixture(requestTimeoutMillis = 2_000).use { f ->
-                f.connect()
+                f.connect(); f.open()
                 f.failure = cause
                 val error = if (feedback) f.report() else f.save()
                 assertTrue("$cause: $error", error is UncertainOutcomeException)
@@ -249,13 +266,37 @@ class RequestCardSessionTest {
 
     @Test fun nothingIsSentOfflineOrToAnotherMachine() = runBlocking<Unit> {
         Fixture().use { f ->
-            f.connect()
+            f.connect(); f.open()
             val other = runCatching { f.client.answerSecretRequest("other", "t", "s1", SecretRequestAnswer.SaveValue(typed)) }.exceptionOrNull()
             assertNotNull(other); assertClean(other); assertFalse(other is UncertainOutcomeException)
             f.client.disconnect()
             val offline = f.save()
             assertNotNull(offline); assertClean(offline); assertFalse(offline is UncertainOutcomeException)
             assertNotNull(f.report())
+            assertTrue(f.calls.isEmpty())
+        }
+    }
+
+    @Test fun onlyTheOpenThreadTakesAnswers() = runBlocking<Unit> {
+        Fixture().use { f ->
+            f.connect()
+            for (open in listOf(null, "u")) {
+                open?.let { f.open(it) }
+                for (error in listOf(f.save(), f.report())) { assertNotNull(error); assertClean(error); assertFalse(error is UncertainOutcomeException) }
+            }
+            assertTrue(f.calls.isEmpty())
+            assertEquals(ConnectionStatus.Connected, f.client.state.value.connection)
+        }
+    }
+
+    @Test fun aThreadThatIsNotFreshTakesNoAnswer() = runBlocking<Unit> {
+        Fixture().use { f ->
+            f.threadLoads = false
+            f.connect()
+            f.client.selectThread("t")
+            withTimeout(30_000) { f.client.state.first { it.selectedThreadId == "t" } }
+            assertTrue("Thread writes alone are allowed", f.client.state.value.canWriteThreads)
+            for (error in listOf(f.save(), f.report())) { assertNotNull(error); assertClean(error); assertFalse(error is UncertainOutcomeException) }
             assertTrue(f.calls.isEmpty())
         }
     }

@@ -338,7 +338,7 @@ class MainActivity : ComponentActivity() {
                 mcpSignInUi(mcpSignInState, state, model.mcpSignIn)
             }
             val requestCardsState by model.requestCards.state.collectAsStateWithLifecycle()
-            val requestCards = remember(requestCardsState, state.environment?.id, state.connection, state.canWriteThreads) {
+            val requestCards = remember(requestCardsState, state.environment?.id, state.selectedThreadId, state.connection, state.shellLive, state.canWriteThreads) {
                 requestCardsUi(requestCardsState, state, model.requestCards)
             }
             val mcpSettingsState by model.mcpSettings.state.collectAsStateWithLifecycle()

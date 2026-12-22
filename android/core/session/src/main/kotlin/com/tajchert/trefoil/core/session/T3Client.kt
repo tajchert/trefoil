@@ -3644,13 +3644,31 @@ class T3Client(
         refusableMutation(environmentId, "take-over", "threadHandoff.adopt", threadHandoffAdoptPayload(threadId), HANDOFF_ADOPT_ERROR_TAGS,
             "T3 did not let this thread be taken over.", ::ThreadHandoffRefused)
     }
-    override suspend fun answerSecretRequest(environmentId: String, threadId: String, itemId: String, answer: SecretRequestAnswer) {
-        refusableMutation(environmentId, "secret answer", "secrets.answerRequest", secretAnswerPayload(threadId, itemId, answer), SECRET_ERROR_TAGS,
-            SECRET_ANSWER_FAILED, ::RequestAnswerRefused, ::secretFailure)
+    /**
+     * For an answer to a request card in [threadId]: fails unless that thread is open on [environmentId], waits out a short
+     * refresh, and returns the check to repeat under [lifecycleLock] just before sending. A card may come from the cache, so
+     * nothing is answered until the thread itself is fresh.
+     */
+    private suspend fun requestCardCheck(environmentId: String, threadId: String): () -> Unit {
+        fun requireOpen() {
+            val current = state.value
+            if (current.environment?.id != environmentId || current.selectedThreadId != threadId) throw CommandNotSent("Open that thread first")
+        }
+        requireOpen()
+        awaitFreshThread()
+        return { requireOpen(); if (!threadReady) throw CommandNotSent() }
     }
-    override suspend fun answerFeedbackRequest(environmentId: String, threadId: String, itemId: String, send: Boolean, includeConversation: Boolean) {
+    override suspend fun answerSecretRequest(environmentId: String, threadId: String, itemId: String, answer: SecretRequestAnswer): Unit = mutating {
+        val check = requestCardCheck(environmentId, threadId)
+        refusableMutation(environmentId, "secret answer", "secrets.answerRequest", secretAnswerPayload(threadId, itemId, answer), SECRET_ERROR_TAGS,
+            SECRET_ANSWER_FAILED, ::RequestAnswerRefused, ::secretFailure, check)
+        Unit
+    }
+    override suspend fun answerFeedbackRequest(environmentId: String, threadId: String, itemId: String, send: Boolean, includeConversation: Boolean): Unit = mutating {
+        val check = requestCardCheck(environmentId, threadId)
         refusableMutation(environmentId, "feedback answer", "agentFeedback.answerRequest", feedbackAnswerPayload(threadId, itemId, send, includeConversation), FEEDBACK_ERROR_TAGS,
-            FEEDBACK_ANSWER_FAILED, ::RequestAnswerRefused, ::feedbackFailure)
+            FEEDBACK_ANSWER_FAILED, ::RequestAnswerRefused, ::feedbackFailure, check)
+        Unit
     }
     /* `threads.moveWorkspace` and the workspace check adapted from T3 Code mobile `useThreadWorkspace` (MIT).
      * Copyright (c) 2026 T3 Tools Inc. See licenses/T3-Code-MIT.txt.

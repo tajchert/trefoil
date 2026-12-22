@@ -55,6 +55,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.tajchert.trefoil.core.model.FeedbackPreview
 import com.tajchert.trefoil.core.model.FeedbackRequest
 import com.tajchert.trefoil.core.model.FeedbackTrace
@@ -63,6 +65,7 @@ import com.tajchert.trefoil.core.model.SecretRequest
 import com.tajchert.trefoil.core.model.SecretRequestAnswer
 import com.tajchert.trefoil.core.model.SecretRequestInput
 import com.tajchert.trefoil.core.model.SecretRequestStatus
+import com.tajchert.trefoil.core.model.ThreadTarget
 import com.tajchert.trefoil.core.model.ToolActivity
 import com.tajchert.trefoil.core.model.conversationHint
 import com.tajchert.trefoil.core.model.display
@@ -94,7 +97,7 @@ internal fun requestCardKey(threadId: String, itemId: String): String = "$thread
 
 /**
  * Request cards as the conversation sees them. Without [canAnswer] a pending card takes no input and shows [blockedReason].
- * [answers] are by [requestCardKey]; each answer is sent once.
+ * [answers] are by [requestCardKey]; each answer is sent once, only to [target], the thread these cards belong to.
  */
 @Immutable
 class RequestCardsUi(
@@ -103,7 +106,15 @@ class RequestCardsUi(
     val answers: Map<String, RequestAnswerState> = emptyMap(),
     val onAnswerSecret: (SecretRequest, SecretRequestAnswer) -> Unit = { _, _ -> },
     val onAnswerFeedback: (FeedbackRequest, send: Boolean, includeConversation: Boolean) -> Unit = { _, _, _ -> },
-)
+    val target: ThreadTarget? = null,
+) {
+    /** For the conversation showing [threadId]: no answers until its rows are [fresh] (cached ones may be long settled), or when they belong elsewhere. */
+    internal fun forConversation(environmentId: String?, threadId: String?, fresh: Boolean): RequestCardsUi {
+        val elsewhere = target != null && (target.environmentId != environmentId || target.threadId != threadId)
+        if (!elsewhere && (fresh || !canAnswer)) return this
+        return RequestCardsUi(blockedReason = blockedReason ?: "Catching up with this thread…", answers = if (elsewhere) emptyMap() else answers, target = target)
+    }
+}
 
 /** The read-only inspector shows the cards and leaves answering to the thread itself. */
 internal val InspectorRequestCards = RequestCardsUi(blockedReason = "Open the thread full screen to answer.")
@@ -213,6 +224,8 @@ private fun PendingSecretRequest(request: SecretRequest, ui: RequestCardsUi, dra
 private fun SecretField(input: SecretRequestInput, showLabel: Boolean, value: String, onValue: (String) -> Unit, last: Boolean, onDone: () -> Unit, tag: String) {
     val c = Tf.colors
     var revealed by remember(input.key) { mutableStateOf(false) }
+    // Masked again before the app can be seen in Recents.
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { revealed = false }
     val masked = input.secret && !revealed
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (showLabel) Text(input.label, style = TrefoilType.meta, color = c.muted)
