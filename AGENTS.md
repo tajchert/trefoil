@@ -6,13 +6,20 @@ Native T3 Code mobile client. Android uses Kotlin/Compose (`android/`, applicati
 
 Use Java 21 and Gradle 9.8. When `android/local.properties` is absent, set `ANDROID_HOME=/opt/homebrew/share/android-commandlinetools` for this checkout. Run Gradle from `android/`.
 
-Relevant existing checks:
+Everyday check: only the module you changed, narrowed to the test class while iterating.
+
+```sh
+./gradlew :core:session:test --tests '*SomeTest'   # or :core:model, :core:ssh, :core:protocol
+./gradlew :app:testDebugUnitTest --tests '*SomeTest'
+```
+
+Full chain: once, by whoever merges, on the final merged commit (not per task, stream or review fix). `scripts/release.sh` runs its own gate.
 
 ```sh
 ./gradlew :core:model:test :core:ssh:test :core:protocol:test :core:session:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-Screenshot tests: `./gradlew :app:testDebugScreenshotTestDefaultTestSuite` validates, `:app:updateDebugScreenshotTestDefaultTestSuite` re-records; narrow either with `--tests '*AreaScreenshotsKt'` and commit changed reference PNGs. See `docs/SCREENSHOT_TESTING.md`.
+Screenshot tests: `./gradlew :app:testDebugScreenshotTestDefaultTestSuite` validates, `:app:updateDebugScreenshotTestDefaultTestSuite` re-records; narrow either to one area, e.g. `--tests '*DiffScreenshotsKt'`, and commit changed reference PNGs. See `docs/SCREENSHOT_TESTING.md`.
 
 Baseline profile: `:baselineprofile` generates `app/src/release/generated/baselineProfiles/` with `./gradlew :app:generateBaselineProfile` on one running API 33+ or rooted emulator; see `docs/BASELINE_PROFILE.md`.
 
@@ -41,4 +48,4 @@ Focused thread image coverage belongs in `:core:model:test`, `:core:session:test
 - Never install, restart, update, or stop a remote T3 server during onboarding.
 - Direct private-LAN HTTP requires explicit saved consent and literal RFC1918 IP validation. Public HTTP stays blocked; never bypass shared URL policy.
 - Preserve Flocket Apache-2.0 and T3 MIT attribution on adapted code.
-- Use Conventional Commits and verify relevant checks before committing.
+- Use Conventional Commits and run the changed module's check before committing.
