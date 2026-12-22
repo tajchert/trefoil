@@ -332,7 +332,7 @@ private fun FeedbackOutline(trace: FeedbackTrace) {
 }
 
 @Composable
-private fun CardFrame(tag: String, title: String, content: @Composable () -> Unit) {
+internal fun CardFrame(tag: String, title: String, content: @Composable () -> Unit) {
     val c = Tf.colors
     Surface(Modifier.fillMaxWidth().testTag(tag), shape = RoundedCornerShape(16.dp), color = c.s1, contentColor = c.text, border = BorderStroke(1.dp, c.line)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -359,7 +359,7 @@ private fun AnsweredRow(title: String, display: RequestCardDisplay, modifier: Mo
 }
 
 @Composable
-private fun SendingRow(label: String) = Row(Modifier.heightIn(min = 40.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+internal fun SendingRow(label: String) = Row(Modifier.heightIn(min = 40.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     WorkingSpinner(size = 14.dp)
     Text(label, style = MaterialTheme.typography.bodySmall, color = Tf.colors.muted)

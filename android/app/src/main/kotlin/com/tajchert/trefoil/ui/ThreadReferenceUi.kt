@@ -58,6 +58,7 @@ import com.tajchert.trefoil.core.model.ContextLinkMatch
 import com.tajchert.trefoil.core.model.collectContextLinkMatches
 import com.tajchert.trefoil.core.model.joinCitationDraft
 import com.tajchert.trefoil.core.model.joinThreadReferenceDraft
+import com.tajchert.trefoil.core.model.linkPastedSecretReferences
 import com.tajchert.trefoil.core.model.sanitizeContextLabel
 import com.tajchert.trefoil.core.model.sideThreadKind
 import com.tajchert.trefoil.core.model.splitCitationDraft
@@ -327,7 +328,9 @@ internal fun userTextParts(text: String, matches: List<ContextLinkMatch>): List<
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun UserWords(text: String, modifier: Modifier = Modifier) {
+internal fun UserWords(raw: String, modifier: Modifier = Modifier) {
+    // A saved key shows as its name, never the path the agent reads.
+    val text = remember(raw) { linkPastedSecretReferences(raw) }
     val matches = remember(text) { collectContextLinkMatches(text) }
     if (matches.isEmpty()) {
         Text(rememberLinkified(text), modifier, style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp))
@@ -363,6 +366,7 @@ internal fun UserWords(text: String, modifier: Modifier = Modifier) {
 private fun contextKindIcon(kind: String) = when (kind) {
     "image", "file" -> TfIcons.File
     "terminal" -> TfIcons.Terminal
+    "secret" -> TfIcons.Lock
     else -> TfIcons.Link
 }
 

@@ -259,6 +259,8 @@ internal fun Conversation(
         if (editRevision == revisionAtSend || (answersSinceSend.isNotEmpty() && text == appendUnsentAnswers(sentText, answersSinceSend))) text = appendUnsentAnswers("", answersSinceSend)
         submitted = null
     }
+    // Keys just pasted hold the message until the user saves them or keeps them as text; see PastedKeysUi.
+    val pastedKeyHold = !readOnly && draft == null && state.selectedThreadId in LocalPastedKeys.current.offers
     /** The send settled: the composer clears unless the text was edited since the submission. */
     fun settle(clear: Boolean) {
         if (clear) {
@@ -281,7 +283,7 @@ internal fun Conversation(
      * user chose (the button's label or the menu entry); it is revalidated against the live state, never downgraded to a plain send.
      */
     fun submit(value: String, requested: FollowUpMode? = null): Boolean {
-        if (value.isBlank() || submitted != null || !canSend || workspaceHold || attachmentHold != null) return false
+        if (value.isBlank() || submitted != null || !canSend || workspaceHold || attachmentHold != null || pastedKeyHold) return false
         val route = routeSend(state, draft != null, requested)
         if (route == SendRoute.Refused) return false
         if (clearedEarly()) editText(text) // the earlier message is superseded: the stored draft is what is sent now
@@ -397,7 +399,7 @@ internal fun Conversation(
         !readOnly && state.canWriteThreads && state.connection == ConnectionStatus.Connected && !state.busy
     }?.let { environmentId -> { chat -> sideChat.delete(ThreadTarget(environmentId, chat.id)) } }
     fun startSideChat(question: String) {
-        if (sideChat.inFlight || readOnly || draft != null || workspaceHold) return
+        if (sideChat.inFlight || readOnly || draft != null || workspaceHold || pastedKeyHold) return
         sideNotice = null
         sideSubmitted = true
         sideRevision = editRevision
@@ -897,13 +899,16 @@ internal fun ConversationComposer(
     val sideQuestion = if (answerMode != null) null else sideChatQuestion(fullText, state, draft != null)
     val resolved = if (sideQuestion != null) ComposerButton(ComposerPrimary.Send, state.canWrite && sideQuestion.isNotBlank() && !sideInFlight && !waiting)
         else resolveComposerButton(state, draft != null, fullText, waiting, stopPending)
+    // Keys pasted here wait outside the draft until the user chooses; only a thread's message takes them (T3), never a new thread or an answer.
+    val pastedKeys = if (draft != null || answerMode != null) PastedKeysUi() else LocalPastedKeys.current
+    val keyOffer = state.selectedThreadId?.let(pastedKeys.offers::get)
     // `/fork` as the whole message forks the thread instead of sending; with attachments it is an ordinary message.
     val composerAttachments = LocalComposerAttachments.current
     val hasAttachments = composerAttachments.of(state.environment?.id?.let { environment -> state.selectedThreadId?.let { ComposerDraftKey.Reply(environment, it) } }).isNotEmpty()
-    val forkTyped = draft == null && answerMode == null && !hasAttachments && isForkCommand(fullText)
+    val forkTyped = draft == null && answerMode == null && keyOffer == null && !hasAttachments && isForkCommand(fullText)
     val button = when {
         forkTyped -> ComposerButton(ComposerPrimary.Send, state.canWrite && !forkInFlight && !waiting)
-        sendHeldNotice != null -> heldComposerButton(resolved, state, stopPending)
+        sendHeldNotice != null || keyOffer != null -> heldComposerButton(resolved, state, stopPending)
         else -> resumeComposerButton(resolved, state, draft != null, fullText.isBlank() && !hasAttachments, waiting, queueBusy || !canWriteNow) ?: resolved
     }
     val send: (FollowUpMode?) -> Unit = { mode -> if (answerMode != null) answerMode.onAdvance() else if (forkTyped) { if (onFork()) onFullText("") } else if (sideQuestion != null) onStartSideChat(sideQuestion) else onSend(mode) }
@@ -916,6 +921,24 @@ internal fun ConversationComposer(
     var edit by remember { mutableStateOf(TextFieldValue(text, TextRange(caretStart.coerceIn(0, text.length), caretEnd.coerceIn(0, text.length)))) }
     val value = if (edit.text == text) edit else TextFieldValue(text, TextRange(text.length))
     fun edited(next: TextFieldValue) { edit = next; caretStart = next.selection.start; caretEnd = next.selection.end; if (next.text != text) onText(next.text) }
+    val requestCards = LocalRequestCards.current
+    val secretDrafts = LocalSecretDrafts.current
+    /** The field's own edits. A pasted key never gets past here into the draft: it fills a pending request, or waits in an offer. */
+    fun typed(next: TextFieldValue) {
+        if (keyOffer != null) return
+        val threadId = state.selectedThreadId
+        val paste = if (threadId == null || draft != null || answerMode != null) null else pastedSecretsInEdit(value.text, next.text)
+        if (paste == null) return edited(next)
+        if (paste.text.isEmpty() && paste.secrets.size == 1 && fillPendingSecretRequest(latestState().activities, requestCards, secretDrafts, paste.secrets.single().value)) return
+        if (!pastedKeys.canStore) return edited(next)
+        val before = next.text.substring(0, paste.start)
+        pastedKeys.onOffer(threadId!!, PastedKeyOffer(before, paste.text, next.text.substring(paste.start, paste.end), paste.secrets))
+        edited(TextFieldValue(before + paste.text + next.text.substring(paste.end), TextRange(before.length + paste.text.length)))
+    }
+    fun replaceWith(result: Pair<String, Int>) = edited(TextFieldValue(result.first, TextRange(result.second)))
+    LaunchedEffect(keyOffer) {
+        if (keyOffer?.status == PastedKeyStatus.Saved && pastedKeys.onTake(state.selectedThreadId!!, keyOffer)) replaceWith(keyOffer.withReferences(value.text))
+    }
     // Voice dictation: this composer's draft key is its target; a transcript lands at the selection (replacing it). See VoiceDictationUi.kt.
     val dictationKey = state.environment?.id?.let { environment ->
         if (draft != null) ComposerDraftKey.NewThread(environment, draft.projectId) else state.selectedThreadId?.let { ComposerDraftKey.Reply(environment, it) }
@@ -940,13 +963,13 @@ internal fun ConversationComposer(
             // Ctrl+Shift+Enter while a turn runs sends the way the primary button does not (Steer <-> Queue); with no alternate it is the primary send.
             ComposerEnterDecision.Send -> { send((if (key.ctrl && key.shift && answerMode == null) alternateFollowUp(button, state.canSteer) else null) ?: button.action.followUp); true }
             ComposerEnterDecision.Newline -> {
-                if (key.isDown) edited(value.withLineBreak())
+                if (key.isDown) typed(value.withLineBreak())
                 true
             }
         }
     }
     // Prompt suggestion: a ghost in the empty field's placeholder slot. Accepting writes it into the draft (never sends); see PromptSuggestionHint.kt.
-    val candidate = if (answerMode != null) null else promptSuggestionCandidate(state, draft != null, fullText, waiting, canWriteNow, promptSuggestions.dismissed)
+    val candidate = if (answerMode != null || keyOffer != null) null else promptSuggestionCandidate(state, draft != null, fullText, waiting, canWriteNow, promptSuggestions.dismissed)
     val hint = rememberSettledPromptSuggestion(candidate, promptSuggestions.appearDelayMs)
     val ghostOn = hint.shown
     val reducedMotion = rememberAnimationsOff()
@@ -1036,6 +1059,8 @@ internal fun ConversationComposer(
         if (sideNotice != null) Text(sideNotice, Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("side-chat-notice"), style = noticeStyle.copy(color = c.red))
         else if (sideQuestion != null) Text(stringResource(if (sideInFlight) R.string.side_chat_starting else R.string.side_chat_hint), Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("side-chat-hint"), style = noticeStyle)
         if (draft == null && answerMode == null && (state.queuedMessages.isNotEmpty() || state.queueHeld)) QueuedMessagesStrip(state, canWriteNow && !queueBusy, onCancelQueued, onSteerQueued, onResumeQueue, onReorder = onReorderQueued, canSendNow = canWriteNow && !queueBusy && sendHeldNotice == null)
+        if (keyOffer != null) PastedKeyCard(keyOffer, pastedKeys, onSave = { pastedKeys.onSave(state.selectedThreadId!!) },
+            onKeepText = { if (pastedKeys.onTake(state.selectedThreadId!!, keyOffer)) replaceWith(keyOffer.pastedAsText(value.text)) }, Modifier.padding(bottom = 8.dp))
         ComposerMenuPopover(menu, ::selectMenuItem, Modifier.padding(bottom = 6.dp))
         Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = c.s1, contentColor = c.text, border = BorderStroke(1.dp, c.line)) {
             Column {
@@ -1050,7 +1075,7 @@ internal fun ConversationComposer(
                 val fieldTop = if (compactHeight) 10.dp else 14.dp
                 val fieldScroll = rememberMultilineFieldScroll(value, if (compactHeight) 2 else 6, MaterialTheme.typography.bodyLarge, verticalPadding = fieldTop + 2.dp)
                 BasicTextField(
-                    value = value, onValueChange = ::edited, enabled = answerMode?.fieldEnabled ?: true,
+                    value = value, onValueChange = ::typed, enabled = answerMode?.fieldEnabled ?: true, readOnly = keyOffer != null,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = fieldColor), cursorBrush = SolidColor(c.accent), onTextLayout = fieldScroll.onTextLayout,
                     modifier = menu.keys.then(suggestionKeys).then(enterKeys).then(suggestionSwipe).focusRequester(focus)
                         // The size animation is only for the hint wrapping onto a second line; typed text must grow the field as before.
@@ -1201,7 +1226,7 @@ internal fun QueuedMessagesStrip(state: ClientState, canWrite: Boolean, onCancel
                     val moves = queuedRunMoves(state.queuedMessages, index)
                     Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(TfIcons.Queue, null, Modifier.size(16.dp), tint = c.muted)
-                        Text(assistantCitationsToPlainText(queued.text), Modifier.weight(1f).padding(horizontal = 8.dp), style = TrefoilType.preview, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(pastedSecretReferencesToNames(assistantCitationsToPlainText(queued.text)), Modifier.weight(1f).padding(horizontal = 8.dp), style = TrefoilType.preview, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (moves != QueuedMoves.None) {
                             TfIconButton(TfIcons.ChevronUp, "Move queued message up", { moves.up?.let { onReorder(queued.runId, it.beforeRunId) } }, Modifier.size(32.dp), enabled = canWrite && moves.up != null, iconSize = 16.dp)
                             TfIconButton(TfIcons.ChevronDown, "Move queued message down", { moves.down?.let { onReorder(queued.runId, it.beforeRunId) } }, Modifier.size(32.dp), enabled = canWrite && moves.down != null, iconSize = 16.dp)

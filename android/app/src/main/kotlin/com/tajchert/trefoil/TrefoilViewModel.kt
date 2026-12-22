@@ -1058,6 +1058,8 @@ class TrefoilViewModel internal constructor(
     init { MovedThreadDrafts(composerDraftStore, attachments, client.state, _environments.map { saved -> saved.mapTo(HashSet()) { it.id } }, _sendsInFlight).start(viewModelScope) }
     /** Answers to agents' secret and feedback requests; each is a counted mutation, sent once. */
     val requestCards = RequestCardsController(viewModelScope, client, track = { block -> mutationsInFlight.tracked { block() } })
+    /** Keys pasted into a composer, until the user saves them privately or keeps them as text; each save is a counted mutation, sent once. */
+    val pastedKeys = PastedKeysController(viewModelScope, client, track = { block -> mutationsInFlight.tracked { block() } })
     /** "Open on <machine>": a moved thread's continuation, opened like a notification tap (saved machines only). */
     fun openHandoffThread(environmentId: String, threadId: String) = openThreadFromNotification(OpenThreadRequest(environmentId, threadId))
     private val _sideChat = MutableStateFlow(SideChatState())
@@ -1500,6 +1502,7 @@ class TrefoilViewModel internal constructor(
         if (pendingOpen?.environmentId == environment.id) dropPendingOpen()
         attachments.forget(environment.id)
         composerDraftStore.clearEnvironment(environment.id)
+        pastedKeys.clear(environment.id)
         RecentSearchStore.get(getApplication()).clear(environment.id)
         if (drafts.environmentId == environment.id || state.value.environment?.id == environment.id) clearDraft()
         if (selectedEnvironment?.id == environment.id || state.value.environment?.id == environment.id) { cancelSsh(); keepAliveLatched = true; agentAlerts.cancelAll() }
