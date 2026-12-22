@@ -53,7 +53,7 @@ private fun Composer(state: ClientState, text: String = "", dark: Boolean = fals
         Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.background) {
             CompositionLocalProvider(LocalCompactHeight provides compactHeight) {
                 ConversationComposer(state, null, text, {}, false, stopPending, {}, {}, { _, _ -> }, stop = {}, onSend = {},
-                    onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = {}, promptSuggestions = hint)
+                    onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = { _, _ -> }, promptSuggestions = hint)
             }
         }
     }

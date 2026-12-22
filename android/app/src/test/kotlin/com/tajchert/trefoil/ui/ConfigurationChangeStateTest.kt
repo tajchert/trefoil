@@ -43,7 +43,7 @@ class ConfigurationChangeStateTest {
         restoration.setContent {
             TrefoilTheme {
                 ConversationComposer(composerState, null, "one two three", {}, waiting = false, stopPending = false, onSetRuntimeMode = {}, onSetModel = {},
-                    onSetModelOption = { _, _ -> }, stop = {}, onSend = {}, onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = {})
+                    onSetModelOption = { _, _ -> }, stop = {}, onSend = {}, onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = { _, _ -> })
             }
         }
         compose.onNode(hasSetTextAction()).performTextInputSelection(TextRange(4, 7))

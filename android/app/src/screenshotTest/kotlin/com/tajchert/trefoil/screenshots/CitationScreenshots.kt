@@ -43,7 +43,7 @@ private fun CitationComposer(dark: Boolean) {
     PinnedTheme(darkTheme = dark) {
         Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.background) {
             ConversationComposer(fx.chatState(), null, joinCitationDraft("Apply both.", Quotes), {}, false, false, {}, {}, { _, _ -> }, stop = {}, onSend = {},
-                onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = {})
+                onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = { _, _ -> })
         }
     }
 }

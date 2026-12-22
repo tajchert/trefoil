@@ -297,6 +297,12 @@ class TrefoilViewModel internal constructor(
     private val queueGuard = QueueOperationGuard(StopGuard(android.os.SystemClock::elapsedRealtime))
     /** Threads (see [stopKey]) with a queue operation in flight; the queue strip disables its controls for them. */
     internal val queueOperationPending: StateFlow<Set<String>> = queueGuard.pending
+    /** The keys whose latest queue operation is a Resume; it may be over, see [resuming]. */
+    private val resumeKeys = MutableStateFlow(emptySet<String>())
+    private fun resuming(key: String) = key in resumeKeys.value && key in queueGuard.pending.value
+    /** The part of [queueOperationPending] that is a Resume: the composer holds its sends for it, so two messages never race. */
+    internal val resumePending: StateFlow<Set<String>> =
+        combine(queueGuard.pending, resumeKeys) { pending, resumes -> pending intersect resumes }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
     /** Unsent new conversation; while non-null the UI shows the draft instead of the selected thread. */
     val draft: StateFlow<ThreadDraft?> = drafts.draft
     /** "Thread started; the issue was not linked": its action sends one new explicit link, never an automatic resend. */
@@ -1036,7 +1042,8 @@ class TrefoilViewModel internal constructor(
             val files = key?.let { attachments.ready(it) }
             val failure = if (current.environment?.id != submission.environmentId || current.selectedThreadId != submission.threadId) {
                 "The conversation changed before the message was sent. Send it again."
-            } else if (key != null && files == null) "Wait for attachments to finish uploading"
+            } else if (resuming(stopKey(submission.environmentId, submission.threadId))) "The thread is being resumed. Send the message again in a moment."
+            else if (key != null && files == null) "Wait for attachments to finish uploading"
             else if (key != null && !attachments.begin(key, files!!)) "This message is already being sent"
             else try {
                 if (!files.isNullOrEmpty()) composerClient.sendMessage(submission.text, mode, files)
@@ -1145,16 +1152,16 @@ class TrefoilViewModel internal constructor(
         }
     }
     internal fun consumeFork() = _fork.update { it.copy(created = null) }
-    /** Forks the selected thread from its last completed reply. Never replayed; a second call while one is in flight is ignored. */
-    internal fun forkThread() {
-        val current = client.state.value
-        val environmentId = current.environment?.id ?: return
-        val sourceId = current.selectedThreadId ?: return
+    /**
+     * Forks [source] from its last completed reply [point], both as the user saw them. Never replayed; a second call is ignored
+     * until the first has ended and a conversation has consumed its thread.
+     */
+    internal fun forkThread(source: ThreadTarget, point: ThreadForkPoint) {
         val idle = _fork.value
-        if (idle.inFlight || !_fork.compareAndSet(idle, ForkState(inFlight = true))) return
+        if (idle.busy || !_fork.compareAndSet(idle, ForkState(inFlight = true))) return
         viewModelScope.launch {
             var created: ForkCreated? = null
-            try { created = ForkCreated(environmentId, sourceId, mutationsInFlight.tracked { client.forkThread() }) }
+            try { created = ForkCreated(source.environmentId, source.threadId, mutationsInFlight.tracked { client.forkThread(source, point) }) }
             catch (e: CancellationException) { coroutineContext.ensureActive(); _notice.value = FORK_UNCERTAIN }
             catch (_: UncertainOutcomeException) { _notice.value = FORK_UNCERTAIN }
             catch (e: Exception) { _notice.value = e.message ?: "Could not fork thread." }
@@ -1178,10 +1185,11 @@ class TrefoilViewModel internal constructor(
      * A queue command (Resume, Send now, Remove) for the selected thread. The per-thread guard is taken here, synchronously at
      * the tap: a second tap before the projection catches up is a no-op, never a second command.
      */
-    private fun queueOperation(failure: String, block: suspend () -> Unit) {
+    private fun queueOperation(failure: String, resume: Boolean = false, block: suspend () -> Unit) {
         val current = client.state.value
         val key = stopKey(current.environment?.id, current.selectedThreadId)
         val token = queueGuard.tryBegin(key, current.queueSignature()) ?: return
+        resumeKeys.update { if (resume) it + key else it - key }
         viewModelScope.launch { delay(queueGuard.holdMs); queueGuard.expire(key, token) }
         mutation(failure) {
             try {
@@ -1194,10 +1202,13 @@ class TrefoilViewModel internal constructor(
     fun cancelQueued(runId: String) = queueOperation("Could not remove the queued message. Check the queue before trying again.") { client.cancelQueuedMessage(runId) }
     fun steerQueued(runId: String) = queueOperation("Could not send the queued message now. Check the queue before trying again.") { client.steerQueuedMessage(runId) }
     fun reorderQueued(runId: String, beforeRunId: String?) = queueOperation("Could not move the queued message. Check the queue before trying again.") { client.reorderQueuedMessage(runId, beforeRunId) }
-    /** Resume, from the composer or the paused queue: continues a stopped run (which also releases a held queue), else only releases the queue. */
-    fun resumeQueue() =
-        if (client.state.value.runResume != null) queueOperation("Could not resume the thread. Check the thread status before trying again.") { client.resumeThread() }
-        else queueOperation("Could not resume the queue. Check the thread status before trying again.") { client.resumeQueue() }
+    /** Resume, from the composer or the paused queue of [target] as shown: continues its stopped run [runId] (which also releases a held queue), else only releases the queue. */
+    fun resumeQueue(target: ThreadTarget, runId: String?) {
+        val current = client.state.value
+        if (current.environment?.id != target.environmentId || current.selectedThreadId != target.threadId) { _notice.value = "The conversation changed before it was resumed. Try again."; return }
+        if (runId != null) queueOperation("Could not resume the thread. Check the thread status before trying again.", resume = true) { client.resumeThread(target, runId) }
+        else queueOperation("Could not resume the queue. Check the thread status before trying again.", resume = true) { client.resumeQueue(target) }
+    }
     fun loadActivity(id: String) = action("Could not load activity output. Reconnect and try again.") { client.loadActivity(id) }
     // A read, never queued or replayed; failures show in the history row from `ClientState.threadHistory`.
     // Leaves the notice alone (a scroll-triggered load must not wipe an unread one) and ignores the Result.

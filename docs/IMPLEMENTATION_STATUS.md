@@ -312,8 +312,9 @@ An agent's `secret_request` and `feedback_request` items are cards in the thread
 
 ## Resume a stopped run, and fork a thread (unreleased)
 
-- When the last run was stopped, hit a usage limit or failed because its folder was missing, the empty composer's button is "Resume thread". It continues that run and then releases a held queue; the paused queue's Resume does the same. Typing brings Send back. It is hidden while a request is pending, while the folder is still missing or while the thread is busy, and disabled when writes are.
-- `/fork` (whole message, or chosen in the `/` menu) and "Fork from this response" on the last completed reply create a fork and open it, unless the conversation was left meanwhile. With attachments, or in a new-thread draft, `/fork` is ordinary text.
+- When the last run was stopped, hit a usage limit or failed because its folder was missing, the empty composer's button is "Resume thread". It continues that run and then releases a held queue; the paused queue's Resume does the same. A paused queue without such a run is only released. Typing brings Send back, held until a Resume in flight is done. Neither Resume is available while a request blocks the run, the folder is missing, the thread is at work or loading, or writes are disabled. Once the run is continued, a failed queue release is not reported as a failed resume; the queue simply stays paused.
+- `/fork` (whole message, or chosen in the `/` menu) and "Fork from this response" on the last completed reply create a fork and open it, unless the conversation was left meanwhile. A thread at work cannot be forked, except from a reply whose own run is only waiting. With attachments `/fork` is ordinary text; in a new thread it starts nothing and says it cannot fork.
+- Both act on the machine, thread, run and reply they were drawn for; if any of these changed, nothing is sent.
 - Both are counted mutations, sent once. An unknown outcome is reported and never resent. Wire details in [SPEC](../protocol/SPEC.md) and [side chats](../protocol/SIDE_CHATS.md).
 - Tests: `ThreadResumeForkTest`, `ThreadResumeForkSessionTest`, `ResumeForkUiTest`; previews in `ComposerScreenshots`. Not exercised against a live T3 server.
 

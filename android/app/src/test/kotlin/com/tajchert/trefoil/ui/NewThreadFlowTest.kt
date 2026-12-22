@@ -48,6 +48,20 @@ class NewThreadFlowTest {
         }
     }
 
+    @Test fun forkAsTheFirstPromptStartsNothingAndSaysWhy() {
+        var started = 0
+        sheet(state) { _, _ -> started++ }
+        compose.onNodeWithText("What should the agent do?").performTextInput("/fork")
+        compose.onNodeWithTag("fork-notice").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Start").performClick()
+        compose.onNodeWithText(FORK_UNAVAILABLE).assertExists()
+        compose.runOnIdle { assertEquals(0, started) }
+        compose.onNodeWithText("/fork").performTextInput(" the repository")
+        compose.onNodeWithTag("fork-notice").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Start").performClick()
+        compose.runOnIdle { assertEquals(1, started) }
+    }
+
     private val many = state.copy(projects = (1..12).map { Project("p$it", "Project %02d".format(it), "/work/team/project-$it") })
 
     @Test fun manyProjectsShowRecentFiveThenAllAndSearchFiltersTitleAndPath() {

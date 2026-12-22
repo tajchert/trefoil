@@ -95,14 +95,28 @@ internal fun threadForkPoint(projection: JsonObject, items: List<JsonObject> = p
     val item = items.lastOrNull { it.string("type") == "assistant_message" && it.string("status") == "completed" } ?: return null
     val runId = item.trimmedString("runId") ?: return null
     val source = item.trimmedString("sourceThreadId") ?: threadId
-    if (source == threadId) {
-        val run = projection.objects("runs").firstOrNull { it.string("id") == runId }
-        if (run != null && run.string("status") !in FORKABLE_RUN_STATUSES) return null
-        val sessionId = projection.objects("providerThreads").firstOrNull { it.string("id") == item.string("providerThreadId") }?.trimmedString("providerSessionId")
-        val session = sessionId?.let { id -> projection.objects("providerSessions").firstOrNull { it.string("id") == id } }
-        if (!canForkFrom(session?.get("capabilities") as? JsonObject)) return null
-    }
+    if (source == threadId && !sourceAllowsFork(projection, runId, item.string("providerThreadId"))) return null
     return ThreadForkPoint(source, runId, item.trimmedString("messageId") ?: item.string("id"))
+}
+
+/**
+ * For a reply [point] inherited from another thread: whether that thread's run and agent allow the fork, as upstream reads
+ * them from its cached projection ([cached]). A source that is not in memory allows it, and the server decides.
+ */
+internal fun inheritedForkAllowed(projection: JsonObject, threadId: String?, point: ThreadForkPoint, cached: (String) -> JsonObject?): Boolean {
+    if (point.sourceThreadId == threadId) return true
+    val source = cached(point.sourceThreadId) ?: return true
+    val item = presentationItems(projection).lastOrNull { it.string("type") == "assistant_message" && it.string("runId") == point.runId }
+    return sourceAllowsFork(source, point.runId, item?.string("providerThreadId").orEmpty())
+}
+
+/** [source] is the projection of the thread that ran [runId]; what it does not know allows the fork. */
+private fun sourceAllowsFork(source: JsonObject, runId: String, providerThreadId: String): Boolean {
+    val run = source.objects("runs").firstOrNull { it.string("id") == runId }
+    if (run != null && run.string("status") !in FORKABLE_RUN_STATUSES) return false
+    val sessionId = source.objects("providerThreads").firstOrNull { it.string("id") == providerThreadId }?.trimmedString("providerSessionId")
+    val session = sessionId?.let { id -> source.objects("providerSessions").firstOrNull { it.string("id") == id } }
+    return canForkFrom(session?.get("capabilities") as? JsonObject)
 }
 
 private fun canForkFrom(capabilities: JsonObject?): Boolean {

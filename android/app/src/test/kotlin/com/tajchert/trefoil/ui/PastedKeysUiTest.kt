@@ -45,7 +45,7 @@ class PastedKeysUiTest {
             CompositionLocalProvider(LocalPastedKeys provides ui(), LocalRequestCards provides cards, LocalSecretDrafts provides secrets) {
                 MaterialTheme {
                     ConversationComposer(state, null, text, { drafts += it; text = it }, waiting = false, stopPending = false, onSetRuntimeMode = {}, onSetModel = {},
-                        onSetModelOption = { _, _ -> }, stop = {}, onSend = { sent += text }, onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = {})
+                        onSetModelOption = { _, _ -> }, stop = {}, onSend = { sent += text }, onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = { _, _ -> })
                 }
             }
         }

@@ -266,6 +266,7 @@ class MainActivity : ComponentActivity() {
             val stopPending by model.stopPending.collectAsStateWithLifecycle()
             val answersPending by model.answersPending.collectAsStateWithLifecycle()
             val queueOperations by model.queueOperationPending.collectAsStateWithLifecycle()
+            val resumes by model.resumePending.collectAsStateWithLifecycle()
             val sshHostKey by model.sshHostKey.collectAsStateWithLifecycle()
             val sshLogin by model.sshLogin.collectAsStateWithLifecycle()
             val connectionAttempt by model.connectionAttempt.collectAsStateWithLifecycle()
@@ -405,7 +406,7 @@ class MainActivity : ComponentActivity() {
                 onSubmitMessage = model::submitMessage,
                 onConsumeSendOutcome = model::consumeSendOutcome,
                 stopPendingKeys = stopPending,
-                queueOperationKeys = queueOperations,
+                queueOperationKeys = queueOperations, resumeKeys = resumes,
                 sendOutcomes = sendOutcomes,
                 sendsInFlight = sendsInFlight,
                 onStop = model::stopThread,

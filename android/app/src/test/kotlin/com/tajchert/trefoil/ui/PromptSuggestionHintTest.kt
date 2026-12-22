@@ -123,7 +123,7 @@ class PromptSuggestionComposerTest {
     private fun show(s: ClientState = state) = compose.setContent {
         TrefoilTheme {
             ConversationComposer(s, null, text, { text = it }, waiting = false, stopPending = false, onSetRuntimeMode = {}, onSetModel = {},
-                onSetModelOption = { _, _ -> }, stop = {}, onSend = { sent += it }, onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = {},
+                onSetModelOption = { _, _ -> }, stop = {}, onSend = { sent += it }, onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = { _, _ -> },
                 promptSuggestions = PromptSuggestionUi(dismissed, { dismissed = dismissed + it }, appearDelayMs = 0))
         }
     }

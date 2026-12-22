@@ -440,7 +440,7 @@ class T3Client(
             retainedRawThreads.remove(id)
             retainedRawThreads[id] = rawShellThreads
             environmentStates.remove(id)
-            environmentStates[id] = current.copy(canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), projectClonesLoaded = false, pullRequestsSupported = false, pullRequestChecksSupported = false, canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = null, screens = ScreenCatalog(), localServers = LocalServerCatalog(), portForwards = emptyList(), promptSuggestion = null, inspector = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, canManageProviders = false, usageAccessAnswers = null, threads = visibleShellThreads(rawShellThreads, false), olderSettled = current.olderSettled?.idle(), threadGroupsSupported = false, threadGroupsEnabled = false)
+            environmentStates[id] = current.copy(canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), projectClonesLoaded = false, pullRequestsSupported = false, pullRequestChecksSupported = false, canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, runResume = null, forkPoint = null, canSteer = false, canStop = false, busy = false, error = null, screens = ScreenCatalog(), localServers = LocalServerCatalog(), portForwards = emptyList(), promptSuggestion = null, inspector = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, canManageProviders = false, usageAccessAnswers = null, threads = visibleShellThreads(rawShellThreads, false), olderSettled = current.olderSettled?.idle(), threadGroupsSupported = false, threadGroupsEnabled = false)
             evictRetained()
         }
     }
@@ -821,7 +821,7 @@ class T3Client(
             clearProjection()
             // The inspector's stream ended with the old connection; a reconnect to the same environment keeps its stale rows.
             val staleInspector = state.value.inspector?.takeIf { state.value.environment?.id == environment.id }?.copy(ready = false)
-            update { retained.copy(inspector = staleInspector, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, canManageProviders = false, usageAccessAnswers = null, environment = environment, connection = ConnectionStatus.Connecting, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), projectClonesLoaded = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = null, settlementUndo = null, threadActionsConfigured = false, activeRoute = null,
+            update { retained.copy(inspector = staleInspector, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, canManageProviders = false, usageAccessAnswers = null, environment = environment, connection = ConnectionStatus.Connecting, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), projectClonesLoaded = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, runResume = null, forkPoint = null, canSteer = false, canStop = false, busy = false, error = null, settlementUndo = null, threadActionsConfigured = false, activeRoute = null,
                 localServers = LocalServerCatalog(), previewTunnelSetting = null, previewTunnelDisabled = false, portForwards = emptyList(), promptSuggestion = null, threads = shownShellThreads(rawShellThreads, false), olderSettled = retained.olderSettled?.let { if (shellExtras.isEmpty) it.copy(pages = emptyMap()) else it.idle() }, familiesRead = retained.familiesRead?.let { if (keepsExtras) it else emptySet() }, threadGroupsSupported = false, threadGroupsEnabled = false) }
         }
         // Set once the session check succeeded: any later failure is [ConnectFailure.AfterSession].
@@ -1608,7 +1608,7 @@ class T3Client(
         stopPortForwards()
         undoPlan = null; pendingModelSelections = null; serverPreferences = ModelPreferences(); pendingFavorites.clear()
         threadGroupsEnabled = false
-        update { it.copy(connection =ConnectionStatus.Error, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), projectClonesLoaded = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = message, threadActionsConfigured = false, settlementUndo = null, activeRoute = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, issuesSupported = false, issueLinkedThreadsSupported = false, canManageProviders = false, usageAccessAnswers = null, threadGroupsSupported = false, threadGroupsEnabled = false, threads = shownShellThreads(rawShellThreads, false)) }
+        update { it.copy(connection =ConnectionStatus.Error, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), projectClonesLoaded = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, runResume = null, forkPoint = null, canSteer = false, canStop = false, busy = false, error = message, threadActionsConfigured = false, settlementUndo = null, activeRoute = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, issuesSupported = false, issueLinkedThreadsSupported = false, canManageProviders = false, usageAccessAnswers = null, threadGroupsSupported = false, threadGroupsEnabled = false, threads = shownShellThreads(rawShellThreads, false)) }
         pending.values.forEach { it.completeExceptionally(IllegalStateException(message)) }; pending.clear()
         streams.clear(); heartbeat?.cancel(); stopReplyWatch(); socket?.cancel(); socket = null
         pullRequestSessionLost()
@@ -1643,7 +1643,7 @@ class T3Client(
         stopPortForwards()
         undoPlan = null; pendingModelSelections = null; serverPreferences = ModelPreferences(); pendingFavorites.clear()
         threadGroupsEnabled = false
-        update { it.copy(connection =ConnectionStatus.Disconnected, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), projectClonesLoaded = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, busy = false, error = reason ?: it.error, threadActionsConfigured = false, settlementUndo = null, activeRoute = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, issuesSupported = false, issueLinkedThreadsSupported = false, canManageProviders = false, usageAccessAnswers = null, threadGroupsSupported = false, threadGroupsEnabled = false, threads = shownShellThreads(rawShellThreads, false), olderSettled = it.olderSettled?.idle()) }
+        update { it.copy(connection =ConnectionStatus.Disconnected, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), projectClonesLoaded = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, runResume = null, forkPoint = null, canSteer = false, canStop = false, busy = false, error = reason ?: it.error, threadActionsConfigured = false, settlementUndo = null, activeRoute = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, hostPressure = null, issuesSupported = false, issueLinkedThreadsSupported = false, canManageProviders = false, usageAccessAnswers = null, threadGroupsSupported = false, threadGroupsEnabled = false, threads = shownShellThreads(rawShellThreads, false), olderSettled = it.olderSettled?.idle()) }
     }
 
     private fun usageEnvironment(): SavedEnvironment {
@@ -2999,7 +2999,8 @@ class T3Client(
             runs = shown.runs, attempts = shown.attempts, subagents = shown.subagents,
             backgroundWork = shown.backgroundWork,
             queuedMessages = shown.queuedMessages, queueHeld = shown.queueHeld,
-            runResume = shown.runResume.takeIf { live }, forkPoint = shown.forkPoint.takeIf { live },
+            runResume = shown.runResume.takeIf { live },
+            forkPoint = shown.forkPoint?.takeIf { point -> live && inheritedForkAllowed(value, threadId, point) { source -> environmentId?.let { id -> threadProjections[id to source]?.projection } } },
             canSteer = live && shown.steerable, canStop = live && shown.stoppable,
             selectedRuntimeMode = shown.runtimeMode,
             selectedModel = selectedModel(shown.modelSelection, it.models),
@@ -3618,17 +3619,18 @@ class T3Client(
         return synchronized(lifecycleLock) { epoch == generation && threadWritable() && state.value.threads.any { it.id == target } }
     }
     /** T3 `forkFromRun`: one `thread.fork` at the last completed reply's run, then a wait for the shell to list the new thread, which stays unselected. */
-    override suspend fun forkThread(): String = mutating {
-        awaitFreshThread()
+    override suspend fun forkThread(source: ThreadTarget, point: ThreadForkPoint): String = mutating {
+        val sameThread = requestCardCheck(source.environmentId, source.threadId)
         val target = UUID.randomUUID().toString()
+        val offered = { state.value.let { it.forkPoint == point && !it.workBlocksFork(point) } }
         val (session, fork) = synchronized(lifecycleLock) {
-            requireWrite(); requireNotMoved()
+            sameThread(); requireWrite(); requireNotMoved()
             val current = state.value
-            val point = current.forkPoint ?: error(FORK_UNAVAILABLE)
+            if (!offered()) throw CommandNotSent(FORK_UNAVAILABLE)
             val title = current.threads.firstOrNull { it.id == current.selectedThreadId }?.title?.takeIf { it.isNotBlank() }?.let { "$it fork" }
             threadSession() to forkCommand(UUID.randomUUID().toString(), point.sourceThreadId, target, point.runId, title, sideChat = false) { provenance() }
         }
-        sendInSession(session, "fork", fork)
+        sendInSession(session, "fork", fork, offered)
         check(awaitForkListed(session.epoch, target)) { "Fork created. Its thread data did not reach this client. Reconnect and try opening it from the thread list." }
         target
     }
@@ -3659,7 +3661,7 @@ class T3Client(
             "T3 did not let this thread be taken over.", ::ThreadHandoffRefused)
     }
     /**
-     * For an answer to a request card in [threadId]: fails unless that thread is open on [environmentId], waits out a short
+     * For an answer to a request card in [threadId], or a Resume or Fork drawn for it: fails unless that thread is open on [environmentId], waits out a short
      * refresh, and returns the check to repeat under [lifecycleLock] just before sending. A card may come from the cache, so
      * nothing is answered until the thread itself is fresh.
      */
@@ -4278,22 +4280,43 @@ class T3Client(
             command("queued-run.reorder", buildJsonObject { put("runId", moving.runId); put("beforeRunId", before?.runId?.let(::JsonPrimitive) ?: JsonNull) })
         }
     }
-    override suspend fun resumeQueue() {
-        dispatchSelected("queue change") { check(state.value.queueHeld) { "The queue is not paused" }; command("queue.resume", JsonObject(emptyMap())) }
+    override suspend fun resumeQueue(target: ThreadTarget): Unit = mutating {
+        val sameThread = requestCardCheck(target.environmentId, target.threadId)
+        val offered = { state.value.let { it.queueHeld && it.runResume == null } }
+        val (session, resume) = synchronized(lifecycleLock) {
+            sameThread(); requireWrite()
+            check(state.value.queueHeld) { "The queue is not paused" }
+            // A run that can be continued goes first; releasing only the queue would skip it.
+            if (!offered()) throw CommandNotSent("The conversation changed; try again")
+            threadSession() to threadCommand("queue.resume", target.threadId)
+        }
+        sendInSession(session, "queue change", resume, offered)
     }
-    /** T3 `resumeThread`: continues the stopped run, then releases a held queue. The first failure stops; nothing is replayed. */
-    override suspend fun resumeThread(): Unit = mutating {
-        awaitFreshThread()
-        val (session, commands) = synchronized(lifecycleLock) {
-            requireWrite(); requireNotMoved()
+    /**
+     * T3 `resumeThread`: continues the stopped run, then releases a held queue. Once the continuation is accepted this succeeds:
+     * the queue follow-up goes out on the same connection only, whichever thread is open by then, and what became of it shows
+     * in [ClientState.queueHeld] (an unknown outcome fails the session like any other). Nothing is replayed.
+     */
+    override suspend fun resumeThread(target: ThreadTarget, runId: String): Unit = mutating {
+        val sameThread = requestCardCheck(target.environmentId, target.threadId)
+        val offered = { state.value.let { it.runResume == RunResume(runId) && !it.threadBusy } }
+        val (session, message, held) = synchronized(lifecycleLock) {
+            sameThread(); requireWrite(); requireNotMoved()
             val resume = state.value.runResume ?: error("There is nothing to resume")
             check(!resume.blocked) { "Answer the pending request first" }
-            threadSession() to listOfNotNull(
-                command("message.dispatch", resumeRunMessage(resume.runId, UUID.randomUUID().toString()) { provenance() }),
-                if (state.value.queueHeld) command("queue.resume", JsonObject(emptyMap())) else null,
-            )
+            if (!offered()) throw CommandNotSent("The conversation changed; try again")
+            Triple(threadSession(), threadCommand("message.dispatch", target.threadId, resumeRunMessage(runId, UUID.randomUUID().toString()) { provenance() }), state.value.queueHeld)
         }
-        commands.forEach { sendInSession(session, "resume", it) }
+        sendInSession(session, "resume", message, offered)
+        if (held) releaseQueueAfterResume(session.epoch, target.threadId)
+    }
+    private suspend fun releaseQueueAfterResume(epoch: Long, threadId: String) {
+        val payload = synchronized(lifecycleLock) {
+            if (epoch != generation || !threadWritable()) return
+            threadCommand("queue.resume", threadId)
+        }
+        try { mutation(epoch, "queue change") { requireReceipt(rpc("orchestration.dispatchCommand", payload, epoch, guard = ::threadWritable)) } }
+        catch (error: Exception) { currentCoroutineContext().ensureActive() }
     }
     /**
      * Sends the draft's own `threadId` and `commandId`, so an explicit resend after an uncertain
@@ -4693,12 +4716,13 @@ class T3Client(
     /**
      * Sends one command of [session] once, after waiting briefly for a stale projection to refresh (an earlier command of
      * the same stop marks it stale). The guard re-checks selection and [ClientState.canWrite] under the send lock, so a
-     * selection change or a still-stale thread sends nothing ([CommandNotSent], which ends a multi-command stop).
+     * selection change or a still-stale thread sends nothing ([CommandNotSent], which ends a multi-command stop). [stillOffered]
+     * is checked there too, for a command that depends on what the refreshed thread offers.
      */
-    private suspend fun sendInSession(session: ThreadSession, subject: String, payload: JsonObject) {
+    private suspend fun sendInSession(session: ThreadSession, subject: String, payload: JsonObject, stillOffered: () -> Boolean = { true }) {
         if (!state.value.canWrite) withTimeoutOrNull(FRESH_THREAD_WAIT_MS) { state.first { it.canWrite || it.connection != ConnectionStatus.Connected } }
         if (!writableSession(session)) throw CommandNotSent()
-        mutation(session.epoch, subject) { requireReceipt(rpc("orchestration.dispatchCommand", payload, session.epoch, guard = { writableSession(session) })) }
+        mutation(session.epoch, subject) { requireReceipt(rpc("orchestration.dispatchCommand", payload, session.epoch, guard = { writableSession(session) && stillOffered() })) }
     }
     /**
      * [stoppedChildren] holds the child threads this batch already stopped: each task still gets its parent `subagent.stop`,

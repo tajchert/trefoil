@@ -196,7 +196,7 @@ fun Conversation_AnswerMode_SecondQuestion_Light() = Frame {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(Modifier.padding(16.dp)) { RequestCard(request, enabled = true, draft = draft, answering = true) { _, _, _ -> } }
         ConversationComposer(fx.chatState().copy(requests = listOf(request)), null, draft.composerText(request), {}, false, false, {}, {}, { _, _ -> }, stop = {}, onSend = {},
-            onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = {},
+            onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = { _, _ -> },
             answerMode = AnswerComposerMode(answerPlaceholder(question), answerButtonLabel(request, draft), fieldEnabled = true, canAdvance = draft.resolves(question), onAdvance = {}))
     }
 }
@@ -507,7 +507,7 @@ private val References = listOf(threadReferenceFor("side-1", "Why the retry?"), 
 @Composable
 private fun ReferenceComposer(dark: Boolean) = Frame(dark) {
     ConversationComposer(sideChatsState(), null, joinComposerText("Compare the two approaches.", emptyList(), References), {}, false, false, {}, {}, { _, _ -> }, stop = {}, onSend = {},
-        onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = {})
+        onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = { _, _ -> })
 }
 
 /** Thread references in the composer: one removable chip each above the words, in the same row style as the quotes. */

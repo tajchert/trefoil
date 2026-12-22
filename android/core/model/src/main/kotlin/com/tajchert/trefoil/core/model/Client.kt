@@ -654,8 +654,8 @@ interface TrefoilClient {
      * queued run), or last when null. Refused while disconnected or not writable; never replayed.
      */
     suspend fun reorderQueuedMessage(runId: String, beforeRunId: String?) { error("Queue changes are unavailable") }
-    /** `queue.resume`: restarts a held queue. */
-    suspend fun resumeQueue() { error("Queue changes are unavailable") }
+    /** `queue.resume`: restarts the held queue of [target], the thread it was offered on. Refused if another thread is open or a run became resumable. */
+    suspend fun resumeQueue(target: ThreadTarget) { error("Queue changes are unavailable") }
     /**
      * Stops one subagent of the selected (parent) thread, following T3 mobile's
      * `resolveSubagentStopTarget` rules. Never replayed; outcomes reconcile from the projection.
@@ -734,10 +734,16 @@ interface TrefoilClient {
     fun closeInspector() {}
     /** Forks the selected thread into a side chat, sends [question] there, and returns the new thread id. */
     suspend fun startSideChat(question: String): String { error("Side chats are unavailable") }
-    /** Forks the selected thread after its last completed reply ([ClientState.forkPoint]) and returns the new thread id. Sent once. */
-    suspend fun forkThread(): String { error(FORK_UNAVAILABLE) }
-    /** Continues [ClientState.runResume], then releases a held queue. Each command is sent once. */
-    suspend fun resumeThread() { error("Resuming is unavailable") }
+    /**
+     * Forks [source] after its last completed reply [point] and returns the new thread id. Sent once, and only while [source]
+     * is the open thread and [point] is still its [ClientState.forkPoint].
+     */
+    suspend fun forkThread(source: ThreadTarget, point: ThreadForkPoint): String { error(FORK_UNAVAILABLE) }
+    /**
+     * Continues the stopped run [runId] of [target], then releases a held queue. Each command is sent once, and the first only
+     * while [target] is the open thread and [runId] its [ClientState.runResume]. Returns normally once the run was continued.
+     */
+    suspend fun resumeThread(target: ThreadTarget, runId: String) { error("Resuming is unavailable") }
     /** Linked machines [threadId] can move to (`threadHandoff.options`); read-only. Only when [ClientState.threadHandoffSupported]. */
     suspend fun handoffOptions(threadId: String): List<ThreadHandoffOption> { error("Moving threads is unavailable") }
     /** Moves [threadId] to [environmentId] (`threadHandoff.start`), answering the request [turnItemId] when set. Sent once. */

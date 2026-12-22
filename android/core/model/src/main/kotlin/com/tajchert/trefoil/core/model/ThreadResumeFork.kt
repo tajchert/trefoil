@@ -1,4 +1,5 @@
-/* `/fork` command text and copy adapted from T3 Code (MIT): packages/shared/src/composerTrigger.ts (`isForkComposerCommand`)
+/* Resume and fork availability adapted from T3 Code (MIT): packages/client-runtime/src/state/threadExecution.ts (`canResumeThread`);
+ * `/fork` command text and copy adapted from T3 Code (MIT): packages/shared/src/composerTrigger.ts (`isForkComposerCommand`)
  * and packages/client-runtime/src/state/composerDispatch.ts (`FORK_UNAVAILABLE`).
  * Copyright (c) 2026 T3 Tools Inc. See licenses/T3-Code-MIT.txt.
  */
@@ -15,6 +16,19 @@ data class RunResume(val runId: String, val blocked: Boolean = false)
  * [sourceThreadId] is the thread that ran it, which differs from the selected one for a reply inherited from a fork's source.
  */
 data class ThreadForkPoint(val sourceThreadId: String, val runId: String, val messageId: String)
+
+/** T3 `canResumeThread` for an idle thread: a stopped run without a pending request, or a held queue with no run to continue. */
+val ClientState.canResumeThread: Boolean get() = !busy && !threadBusy && (runResume?.let { !it.blocked } ?: queueHeld)
+
+/**
+ * Whether work on the selected thread rules out a fork at [point]. Its own run may be waiting (for a subagent or background
+ * work): the reply is complete, and T3 forks from it.
+ */
+fun ClientState.workBlocksFork(point: ThreadForkPoint): Boolean {
+    if (!threadBusy) return false
+    val waiting = runs.any { it.id == point.runId && it.status == "waiting" } && (activeRunId == null || activeRunId == point.runId)
+    return !waiting || copy(activeRunId = null, runs = runs.filterNot { it.id == point.runId }).threadBusy
+}
 
 const val FORK_UNAVAILABLE = "Cannot fork from the last response."
 

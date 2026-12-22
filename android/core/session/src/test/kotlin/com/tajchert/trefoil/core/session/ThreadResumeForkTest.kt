@@ -54,6 +54,19 @@ class ThreadResumeForkTest {
         assertEquals(ThreadForkPoint("source", "old", "a1"), point(projection(run("completed"), reply(run = "old", extra = ""","sourceThreadId":"source""""), capabilities = "{}")))
     }
 
+    @Test fun anInheritedReplyFollowsItsSourceThreadWhenThatIsInMemory() {
+        val fork = projection(run("completed"), reply(run = "old", extra = ""","sourceThreadId":"source""""))
+        val point = ThreadForkPoint("source", "old", "a1")
+        fun source(status: String, capabilities: String? = null) = projection(run(status).replace("r1", "old"), capabilities = capabilities)
+        fun allowed(source: kotlinx.serialization.json.JsonObject?) = inheritedForkAllowed(fork, "t", point) { id -> source.also { assertEquals("source", id) } }
+        assertEquals("not in memory: the server decides", true, allowed(null))
+        assertEquals(true, allowed(source("completed")))
+        assertEquals(true, allowed(source("waiting")))
+        assertEquals(false, allowed(source("running")))
+        assertEquals(false, allowed(source("completed", capabilities = "{}")))
+        assertEquals("its own reply was already checked", true, inheritedForkAllowed(fork, "t", point.copy(sourceThreadId = "t")) { error("not read") })
+    }
+
     @Test fun theAgentMustBeAbleToForkOrHandOverTheThread() {
         fun point(capabilities: String?): ThreadForkPoint? {
             val p = projection(run("completed"), reply(), capabilities = capabilities)

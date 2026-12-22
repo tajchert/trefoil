@@ -23,6 +23,9 @@ class ThreadResumeForkSessionTest {
         @Volatile var shellStream: Pair<WebSocket, String>? = null
         @Volatile var fork = Reply.Accept
         @Volatile var message = Reply.Accept
+        @Volatile var queue = Reply.Accept
+        /** Runs before the continuation is answered. */
+        @Volatile var onMessage: () -> Unit = {}
         /** Whether an accepted fork reaches the shell. */
         @Volatile var listFork = true
         init {
@@ -49,7 +52,8 @@ class ThreadResumeForkSessionTest {
                                 "orchestration.getThreadProjection" -> complete(webSocket, id, projection(frame.obj("payload").string("threadId")))
                                 "orchestration.dispatchCommand" -> {
                                     val command = frame.obj("payload"); commands += command
-                                    val reply = when (command.string("type")) { "thread.fork" -> fork; "message.dispatch" -> message; else -> Reply.Accept }
+                                    val reply = when (command.string("type")) { "thread.fork" -> fork; "message.dispatch" -> message; "queue.resume" -> queue; else -> Reply.Accept }
+                                    if (command.string("type") == "message.dispatch") onMessage()
                                     when (reply) {
                                         Reply.Accept -> {
                                             if (command.string("type") == "thread.fork" && listFork) {
@@ -90,6 +94,9 @@ class ThreadResumeForkSessionTest {
         }
     }
 
+    private val parent = ThreadTarget("env", "parent")
+    private val point = ThreadForkPoint("parent", "r1", "a1")
+
     private suspend fun failure(block: suspend () -> Unit): Throwable =
         try { block(); fail("Expected a failure"); error("unreachable") } catch (error: Exception) { if (error is CancellationException) throw error; error }
 
@@ -104,7 +111,7 @@ class ThreadResumeForkSessionTest {
     @Test fun forksOnceAtTheLastCompletedReplyAndKeepsTheSelection() = runBlocking<Unit> {
         Fixture(thread("completed")).use { f ->
             f.connect(); f.select { it.forkPoint != null }
-            val id = f.client.forkThread()
+            val id = f.client.forkThread(parent, point)
             val fork = f.commands.single()
             assertEquals(setOf("type", "commandId", "createdBy", "creationSource", "sourceThreadId", "targetThreadId", "sourcePoint", "title"), fork.keys)
             assertEquals("thread.fork", fork.string("type"))
@@ -121,10 +128,10 @@ class ThreadResumeForkSessionTest {
         Fixture(thread("completed")).use { f ->
             f.connect(); f.select { it.forkPoint != null }
             f.fork = Reply.Reject
-            assertFalse(failure { f.client.forkThread() } is UncertainOutcomeException)
+            assertFalse(failure { f.client.forkThread(parent, point) } is UncertainOutcomeException)
             assertEquals(1, f.commands.size)
             f.fork = Reply.Accept; f.listFork = false
-            assertTrue(failure { f.client.forkThread() }.message.orEmpty().startsWith("Fork created."))
+            assertTrue(failure { f.client.forkThread(parent, point) }.message.orEmpty().startsWith("Fork created."))
             assertEquals("The created thread is not deleted", listOf("thread.fork", "thread.fork"), f.commands.map { it.string("type") })
             assertEquals(ConnectionStatus.Connected, f.client.state.value.connection)
         }
@@ -134,7 +141,7 @@ class ThreadResumeForkSessionTest {
         Fixture(thread("completed"), requestTimeoutMillis = 1_500).use { f ->
             f.connect(); f.select { it.forkPoint != null }
             f.fork = Reply.Silent
-            assertTrue(failure { f.client.forkThread() } is UncertainOutcomeException)
+            assertTrue(failure { f.client.forkThread(parent, point) } is UncertainOutcomeException)
             assertEquals(1, f.commands.size)
             assertEquals(ConnectionStatus.Error, f.client.state.value.connection)
         }
@@ -143,10 +150,10 @@ class ThreadResumeForkSessionTest {
     @Test fun nothingIsSentWithoutAForkPointOrARunToResume() = runBlocking<Unit> {
         Fixture(thread("completed", requests = pending)).use { f ->
             f.connect(); f.select { it.requests.isNotEmpty() }
-            assertEquals(FORK_UNAVAILABLE, failure { f.client.forkThread() }.message)
-            failure { f.client.resumeThread() }
+            assertEquals(FORK_UNAVAILABLE, failure { f.client.forkThread(parent, point) }.message)
+            failure { f.client.resumeThread(parent, "r1") }
             f.client.disconnect()
-            failure { f.client.forkThread() }; failure { f.client.resumeThread() }
+            failure { f.client.forkThread(parent, point) }; failure { f.client.resumeThread(parent, "r1") }
             assertTrue(f.commands.isEmpty())
         }
     }
@@ -155,7 +162,7 @@ class ThreadResumeForkSessionTest {
         Fixture(thread("interrupted")).use { f ->
             f.connect()
             assertEquals(RunResume("r1"), f.select { it.runResume != null }.runResume)
-            f.client.resumeThread()
+            f.client.resumeThread(parent, "r1")
             val message = f.commands.single()
             assertEquals("message.dispatch", message.string("type"))
             assertEquals("parent", message.string("threadId"))
@@ -171,10 +178,10 @@ class ThreadResumeForkSessionTest {
         Fixture(held).use { f ->
             f.connect(); f.select { it.runResume != null && it.queueHeld }
             f.message = Reply.Reject
-            failure { f.client.resumeThread() }
+            failure { f.client.resumeThread(parent, "r1") }
             assertEquals(listOf("message.dispatch"), f.commands.map { it.string("type") })
             f.message = Reply.Accept
-            f.client.resumeThread()
+            f.client.resumeThread(parent, "r1")
             assertEquals(listOf("message.dispatch", "message.dispatch", "queue.resume"), f.commands.map { it.string("type") })
         }
     }
@@ -183,7 +190,7 @@ class ThreadResumeForkSessionTest {
         Fixture(held, requestTimeoutMillis = 1_500).use { f ->
             f.connect(); f.select { it.runResume != null && it.queueHeld }
             f.message = Reply.Silent
-            assertTrue(failure { f.client.resumeThread() } is UncertainOutcomeException)
+            assertTrue(failure { f.client.resumeThread(parent, "r1") } is UncertainOutcomeException)
             assertEquals(listOf("message.dispatch"), f.commands.map { it.string("type") })
             assertEquals(ConnectionStatus.Error, f.client.state.value.connection)
         }
@@ -193,8 +200,62 @@ class ThreadResumeForkSessionTest {
         Fixture(thread("interrupted", requests = pending)).use { f ->
             f.connect()
             assertEquals(RunResume("r1", blocked = true), f.select { it.runResume != null }.runResume)
-            assertEquals("Answer the pending request first", failure { f.client.resumeThread() }.message)
+            assertEquals("Answer the pending request first", failure { f.client.resumeThread(parent, "r1") }.message)
             assertTrue(f.commands.isEmpty())
+        }
+    }
+
+    @Test fun aForkOrResumeShownForSomethingElseSendsNothing() = runBlocking<Unit> {
+        Fixture(thread("interrupted")).use { f ->
+            f.connect(); f.select { it.forkPoint != null && it.runResume != null }
+            assertEquals(FORK_UNAVAILABLE, failure { f.client.forkThread(parent, point.copy(runId = "r0", messageId = "a0")) }.message)
+            failure { f.client.forkThread(ThreadTarget("env", "other"), point) }
+            failure { f.client.forkThread(ThreadTarget("elsewhere", "parent"), point) }
+            failure { f.client.resumeThread(parent, "r0") }
+            failure { f.client.resumeThread(ThreadTarget("env", "other"), "r1") }
+            failure { f.client.resumeQueue(parent) }
+            assertTrue(f.commands.isEmpty())
+            assertEquals(ConnectionStatus.Connected, f.client.state.value.connection)
+        }
+    }
+
+    @Test fun aHeldQueueIsNotReleasedAloneOnceARunCanBeResumed() = runBlocking<Unit> {
+        Fixture(held).use { f ->
+            f.connect(); f.select { it.runResume != null && it.queueHeld }
+            failure { f.client.resumeQueue(parent) }
+            assertTrue(f.commands.isEmpty())
+        }
+    }
+
+    @Test fun leavingTheThreadAfterTheContinuationStillReleasesItsQueue() = runBlocking<Unit> {
+        Fixture(held).use { f ->
+            f.connect(); f.select { it.runResume != null && it.queueHeld }
+            f.onMessage = { f.scope.launch(Dispatchers.Unconfined) { f.client.selectThread("other") } }
+            f.client.resumeThread(parent, "r1")
+            assertEquals(listOf("message.dispatch", "queue.resume"), f.commands.map { it.string("type") })
+            assertEquals("parent", f.commands.last().string("threadId"))
+            assertEquals("other", f.client.state.value.selectedThreadId)
+        }
+    }
+
+    @Test fun aFailedQueueReleaseDoesNotFailTheAcceptedContinuation() = runBlocking<Unit> {
+        Fixture(held, requestTimeoutMillis = 1_500).use { f ->
+            f.connect(); f.select { it.runResume != null && it.queueHeld }
+            f.queue = Reply.Reject
+            f.client.resumeThread(parent, "r1")
+            assertEquals(ConnectionStatus.Connected, f.client.state.value.connection)
+            f.commands.clear(); f.queue = Reply.Silent
+            f.client.resumeThread(parent, "r1")
+            assertEquals(listOf("message.dispatch", "queue.resume"), f.commands.map { it.string("type") })
+            assertEquals("an unknown outcome still fails the session", ConnectionStatus.Error, f.client.state.value.connection)
+        }
+    }
+
+    @Test fun disconnectClearsTheResumeAndForkOffers() = runBlocking<Unit> {
+        Fixture(thread("interrupted")).use { f ->
+            f.connect(); f.select { it.forkPoint != null && it.runResume != null }
+            f.client.disconnect()
+            assertNull(f.client.state.value.runResume); assertNull(f.client.state.value.forkPoint)
         }
     }
 }

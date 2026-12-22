@@ -37,16 +37,23 @@ class ResumeForkUiTest {
     private val forkable = base.copy(forkPoint = ThreadForkPoint("p", "r1", "a1"))
     private val sent = mutableListOf<String>()
     private val opened = mutableListOf<String>()
-    private var resumed = 0
-    private var forks = 0
+    private val resumes = mutableListOf<Pair<ThreadTarget, String?>>()
+    private val resumed get() = resumes.size
+    private val forked = mutableListOf<Pair<ThreadTarget, ThreadForkPoint>>()
+    private val forks get() = forked.size
+    private var resumeKeys by mutableStateOf(emptySet<String>())
     private var consumed = 0
     private var state by mutableStateOf(base)
     private var forkState by mutableStateOf(ForkState())
 
     private fun show(initial: ClientState, draft: ThreadDraft? = null) {
         state = initial
-        compose.setContent { MaterialTheme { Conversation(state, { sent += it }, {}, { _, _, _ -> }, draft = draft, submitMessage = { s, _ -> sent += s.text }, onOpenThread = { opened += it },
-            onResumeQueue = { resumed++ }, fork = ForkUi(forkState, { forks++; forkState = ForkState(inFlight = true) }, { consumed++; forkState = forkState.copy(created = null) })) } }
+        compose.setContent { Content(draft) }
+    }
+    @androidx.compose.runtime.Composable private fun Content(draft: ThreadDraft? = null) {
+        MaterialTheme { Conversation(state, { sent += it }, {}, { _, _, _ -> }, draft = draft, submitMessage = { s, _ -> sent += s.text }, onOpenThread = { opened += it },
+            onResumeQueue = { target, run -> resumes += target to run }, queueOperationKeys = resumeKeys, resumeKeys = resumeKeys,
+            fork = ForkUi(forkState, { target, point -> forked += target to point; forkState = ForkState(inFlight = true) }, { consumed++; forkState = forkState.copy(created = null) })) }
     }
     private fun field() = compose.onNode(hasSetTextAction())
     private fun fieldText() = field().fetchSemanticsNode().config[SemanticsProperties.EditableText].text
@@ -56,7 +63,7 @@ class ResumeForkUiTest {
     @Test fun anEmptyComposerResumesAStoppedRunAndTypingSendsInstead() {
         show(stopped)
         button("Resume thread").assertIsEnabled().performClick()
-        compose.runOnIdle { assertEquals(1, resumed); assertTrue(sent.isEmpty()) }
+        compose.runOnIdle { assertEquals(listOf(ThreadTarget("env", "p") to "r1"), resumes); assertTrue(sent.isEmpty()) }
         field().performTextInput("next")
         count("Resume thread", 0)
         button("Send message").performClick()
@@ -83,7 +90,7 @@ class ResumeForkUiTest {
         show(forkable)
         field().performTextInput("/fork")
         button("Send message").performClick()
-        compose.runOnIdle { assertEquals(1, forks); assertTrue(sent.isEmpty()) }
+        compose.runOnIdle { assertEquals(listOf(ThreadTarget("env", "p") to ThreadForkPoint("p", "r1", "a1")), forked); assertTrue(sent.isEmpty()) }
         assertEquals("", fieldText())
         button("Fork from this response").assertIsNotEnabled()
         forkState = ForkState(created = ForkCreated("env", "p", "new"))
@@ -126,10 +133,73 @@ class ResumeForkUiTest {
         compose.runOnIdle { assertTrue(opened.isEmpty()); assertEquals(1, consumed) }
     }
 
-    @Test fun inANewThreadForkIsAnOrdinaryPrompt() {
+    @Test fun aPausedQueueWithoutAStoppedRunResumesFromTheComposer() {
+        show(base.copy(queueHeld = true))
+        button("Resume thread").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(listOf(ThreadTarget("env", "p") to null), resumes) }
+    }
+
+    @Test fun nothingResumesOrForksWhileTheThreadIsAtWorkOrLoading() {
+        val both = stopped.copy(queueHeld = true, forkPoint = forkable.forkPoint)
+        show(both)
+        for (blocked in listOf(both.copy(activeRunId = "r2"), both.copy(runs = listOf(ConversationRun("r2", "starting"))), both.copy(busy = true))) {
+            state = blocked
+            count("Resume thread", 0)
+            compose.onNodeWithText("Resume").assertIsNotEnabled()
+            count("Fork from this response", if (blocked.activeRunId == null) 1 else 0)
+            assertTrue(!forkAvailable(blocked, isDraft = false))
+        }
+    }
+
+    @Test fun aReplyWhoseOwnRunIsWaitingCanBeForked() {
+        val messages = listOf(ConversationMessage("u1", "user", "Hello", runId = "r1"), ConversationMessage("a1", "assistant", "Done", runId = "r1"))
+        val waiting = forkable.copy(messages = messages, activeRunId = "r1", canStop = true, runs = listOf(ConversationRun("r1", "waiting")))
+        show(waiting)
+        button("Fork from this response").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(1, forks) }
+        assertTrue(!forkAvailable(waiting.copy(runs = waiting.runs + ConversationRun("r2", "running")), isDraft = false))
+    }
+
+    @Test fun sendsWaitForAResumeAndTheTextStays() {
+        show(stopped)
+        resumeKeys = setOf(stopKey("env", "p"))
+        button("Resume thread").assertIsNotEnabled()
+        field().performTextInput("next")
+        button("Send message").assertIsNotEnabled().performClick()
+        compose.runOnIdle { assertTrue(sent.isEmpty()) }
+        assertEquals("next", fieldText())
+        resumeKeys = emptySet()
+        button("Send message").performClick()
+        compose.runOnIdle { assertEquals(listOf("next"), sent) }
+    }
+
+    @Test fun aForkStartedBeforeARotationStillOpens() {
+        val restoration = androidx.compose.ui.test.junit4.StateRestorationTester(compose)
+        state = forkable
+        restoration.setContent { Content() }
+        button("Fork from this response").performClick()
+        restoration.emulateSavedInstanceStateRestore()
+        forkState = ForkState(created = ForkCreated("env", "p", "new"))
+        compose.runOnIdle { assertEquals(listOf("new"), opened) }
+    }
+
+    @Test fun aForkFlagTheProcessForgotOpensNothingLater() {
+        val restoration = androidx.compose.ui.test.junit4.StateRestorationTester(compose)
+        state = forkable
+        restoration.setContent { Content() }
+        button("Fork from this response").performClick()
+        compose.runOnIdle { forkState = ForkState() }
+        restoration.emulateSavedInstanceStateRestore()
+        forkState = ForkState(created = ForkCreated("env", "p", "new"))
+        compose.runOnIdle { assertTrue(opened.isEmpty()) }
+    }
+
+    @Test fun inANewThreadForkStartsNothingAndSaysWhy() {
         show(base.copy(selectedThreadId = null, messages = emptyList(), models = listOf(ModelOption("codex", "gpt"))), draft = ThreadDraft("proj", ModelOption("codex", "gpt")))
         field().performTextInput("/fork")
         button("Send message").performClick()
-        compose.runOnIdle { assertEquals(0, forks); assertEquals(listOf("/fork"), sent) }
+        compose.onNodeWithText(FORK_UNAVAILABLE).assertExists()
+        compose.runOnIdle { assertEquals(0, forks); assertTrue(sent.isEmpty()) }
+        assertEquals("/fork", fieldText())
     }
 }

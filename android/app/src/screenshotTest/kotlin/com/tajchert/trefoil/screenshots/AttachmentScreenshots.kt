@@ -36,7 +36,7 @@ private fun AttachmentComposer(items: List<ComposerAttachment>, text: String = "
         Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.background) {
             CompositionLocalProvider(LocalComposerAttachments provides ui) {
                 ConversationComposer(state, null, text, {}, false, false, {}, {}, { _, _ -> }, stop = {}, onSend = {},
-                    onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = {}, sendHeldNotice = attachmentSendHold(items))
+                    onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = { _, _ -> }, sendHeldNotice = attachmentSendHold(items))
             }
         }
     }

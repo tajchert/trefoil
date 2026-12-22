@@ -47,7 +47,7 @@ class ComposerScrollTest {
     private fun show() = compose.setContent {
         TrefoilTheme {
             ConversationComposer(state, null, text, { text = it }, waiting = false, stopPending = false, onSetRuntimeMode = {}, onSetModel = {},
-                onSetModelOption = { _, _ -> }, stop = {}, onSend = {}, onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = {})
+                onSetModelOption = { _, _ -> }, stop = {}, onSend = {}, onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = { _, _ -> })
         }
     }
 

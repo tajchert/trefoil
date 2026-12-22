@@ -77,33 +77,66 @@ class TrefoilViewModelLifecycleTest {
     }
     private fun setPongAge(age: Long) = listOf("pongAt", "frameAt").forEach { T3Client::class.java.getDeclaredField(it).apply { isAccessible = true }.setLong(client, System.currentTimeMillis() - age) }
 
+    private val shown = ThreadTarget("fixture", "thread")
+    /** As after the open thread's projection arrived on an authorized connection: commands bound to it may go out. */
+    private fun openFreshThread() = listOf("authorized", "threadReady").forEach {
+        T3Client::class.java.getDeclaredField(it).apply { isAccessible = true }.setBoolean(client, true)
+    }
+
     @Test fun aSecondQueueTapDuringAnInFlightOperationSendsNothing() {
-        T3Client::class.java.getDeclaredField("authorized").apply { isAccessible = true }.setBoolean(client, true)
+        openFreshThread()
         mutable.value = mutable.value.copy(queueHeld = true, queuedMessages = listOf(QueuedMessage("run-q", "msg-q", "later", canSendNow = true)))
-        model.resumeQueue()
-        model.resumeQueue()
+        model.resumeQueue(shown, null)
+        model.resumeQueue(shown, null)
         model.steerQueued("run-q")
         model.cancelQueued("run-q")
         advance(500)
         assertEquals("only the first tap dispatches", 1, sent.count { it.contains("queue.resume") || it.contains("queued-run") || it.contains("queued-message") })
+        assertEquals("and it is the Resume", 1, sent.count { it.contains("queue.resume") })
         assertEquals(setOf("fixture:thread"), model.queueOperationPending.value)
     }
 
     @Test fun resumeContinuesAStoppedRunOnceInsteadOfOnlyReleasingTheQueue() {
-        T3Client::class.java.getDeclaredField("authorized").apply { isAccessible = true }.setBoolean(client, true)
+        openFreshThread()
         mutable.value = mutable.value.copy(runResume = RunResume("run-stopped"))
-        model.resumeQueue()
-        model.resumeQueue()
+        model.resumeQueue(shown, "run-stopped")
+        model.resumeQueue(shown, "run-stopped")
         advance(500)
         assertEquals(1, sent.count { it.contains("manualContinuationOfRunId") && it.contains("run-stopped") })
         assertEquals("the queue waits for the continuation's outcome", 0, sent.count { it.contains("queue.resume") })
+        assertEquals(setOf("fixture:thread"), model.resumePending.value)
+    }
+
+    @Test fun aMessageSentBesideAResumeIsRefusedAndItsTextComesBack() {
+        openFreshThread()
+        mutable.value = mutable.value.copy(runResume = RunResume("run-stopped"))
+        model.resumeQueue(shown, "run-stopped")
+        model.submitMessage(com.tajchert.trefoil.ui.ComposerSubmission("s1", "fixture", "thread", "typed meanwhile"), null)
+        advance(500)
+        assertEquals(com.tajchert.trefoil.ui.SendOutcome.Failed, model.sendOutcomes.value["s1"])
+        assertEquals(1, sent.count { it.contains("message.dispatch") })
+    }
+
+    @Test fun aResumeOrForkShownForAnotherThreadOrRunSendsNothing() {
+        openFreshThread()
+        mutable.value = mutable.value.copy(runResume = RunResume("run-stopped"), forkPoint = ThreadForkPoint("thread", "run-2", "msg-2"))
+        model.resumeQueue(ThreadTarget("fixture", "other"), "run-stopped")
+        model.resumeQueue(ThreadTarget("elsewhere", "thread"), "run-stopped")
+        model.resumeQueue(shown, "run-older")
+        advance(500)
+        model.forkThread(shown, ThreadForkPoint("thread", "run-1", "msg-1"))
+        advance(500)
+        model.forkThread(ThreadTarget("elsewhere", "thread"), ThreadForkPoint("thread", "run-2", "msg-2"))
+        advance(500)
+        assertEquals(0, sent.count { it.contains("message.dispatch") || it.contains("queue.resume") || it.contains("thread.fork") })
+        assertTrue(model.queueOperationPending.value.isEmpty() && !model.fork.value.busy)
     }
 
     @Test fun aSecondForkWhileOneIsInFlightSendsNothing() {
-        T3Client::class.java.getDeclaredField("authorized").apply { isAccessible = true }.setBoolean(client, true)
+        openFreshThread()
         mutable.value = mutable.value.copy(forkPoint = ThreadForkPoint("thread", "run-1", "msg-1"))
-        model.forkThread()
-        model.forkThread()
+        model.forkThread(shown, ThreadForkPoint("thread", "run-1", "msg-1"))
+        model.forkThread(shown, ThreadForkPoint("thread", "run-1", "msg-1"))
         advance(500)
         assertEquals(1, sent.count { it.contains("thread.fork") })
         assertTrue(model.fork.value.inFlight)

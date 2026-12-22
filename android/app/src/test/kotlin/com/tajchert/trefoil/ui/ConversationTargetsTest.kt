@@ -45,7 +45,7 @@ class ConversationTargetsTest {
     private fun showComposer(widthDp: Int, state: ClientState = writable) = compose.setContent {
         Pane(widthDp) {
             ConversationComposer(state, null, "hello", {}, waiting = false, stopPending = false, onSetRuntimeMode = {}, onSetModel = {},
-                onSetModelOption = { _, _ -> }, stop = {}, onSend = {}, onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = {})
+                onSetModelOption = { _, _ -> }, stop = {}, onSend = {}, onCancelQueued = {}, onSteerQueued = {}, onResumeQueue = { _, _ -> })
         }
     }
 

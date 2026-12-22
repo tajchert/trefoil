@@ -322,6 +322,16 @@ internal fun NewThreadSheetContent(
     val canStart = state.canLaunchThreads && !state.busy && selectedProject != null && model != null && attachmentHold == null && clone == null && !cloneStatusLoading
     // Ctrl/Meta+Enter starts the thread exactly as the Start button does, under the same rule, once: a held key or a second press does nothing.
     var startedByKey by remember { mutableStateOf(false) }
+    // `/fork` forks an existing thread; here there is none, and the command must not become the first prompt.
+    var forkRefused by rememberSaveable { mutableStateOf(false) }
+    val forkTyped = isForkCommand(prompt) && attachments.of(attachmentKey).isEmpty()
+    /** False when nothing was started. */
+    fun startThread(): Boolean {
+        val chosen = model ?: return false
+        if (forkTyped) { forkRefused = true; return false }
+        start(ThreadDraft(projectId, chosen, mode, modelOptions = chosen.validOptions(explicitOptions), envMode = envMode), prompt)
+        return true
+    }
     // The field edits a TextFieldValue that follows the prompt (as the message box does), so the key handler can see an IME composition.
     var promptEdit by remember { mutableStateOf(TextFieldValue(prompt, TextRange(prompt.length))) }
     val promptValue = if (promptEdit.text == prompt) promptEdit else TextFieldValue(prompt, TextRange(prompt.length))
@@ -480,12 +490,13 @@ internal fun NewThreadSheetContent(
                 if (attachmentHold != null) Text(attachmentHold, Modifier.weight(1f).padding(start = 8.dp).testTag("attachment-hold-notice"), style = TrefoilType.meta.copy(fontSize = 12.sp), color = c.amber)
                 else if (clone != null) Text(CLONE_HOLD, Modifier.weight(1f).padding(start = 8.dp).testTag("clone-hold-notice"), style = TrefoilType.meta.copy(fontSize = 12.sp), color = c.amber)
                 else if (cloneStatusLoading) Text(CLONE_STATUS_HOLD, Modifier.weight(1f).padding(start = 8.dp).testTag("clone-status-hold-notice"), style = TrefoilType.meta.copy(fontSize = 12.sp), color = c.muted)
+                else if (forkRefused && forkTyped) Text(FORK_UNAVAILABLE, Modifier.weight(1f).padding(start = 8.dp).testTag("fork-notice"), style = TrefoilType.meta.copy(fontSize = 12.sp), color = c.red)
                 else Spacer(Modifier.weight(1f))
                 AttachButton(attachmentKey)
                 DictationMicButton(dictationTarget, enabled = promptEditable,
                     hints = { dictationHintInput(state, dictationKey!!, promptValue.text.substring(0, promptValue.selection.min.coerceIn(0, promptValue.text.length))) })
                 TfTooltip("Start") { FilledIconButton(
-                    onClick = { model?.let { start(ThreadDraft(projectId, it, mode, modelOptions = it.validOptions(explicitOptions), envMode = envMode), prompt) } }, enabled = canStart, modifier = Modifier.size(48.dp).focusRing().handPointer(canStart),
+                    onClick = { startThread() }, enabled = canStart, modifier = Modifier.size(48.dp).focusRing().handPointer(canStart),
                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = c.accent, contentColor = c.onAccent, disabledContainerColor = c.accent.copy(alpha = .35f), disabledContentColor = c.onAccent.copy(alpha = .7f)),
                 ) { Icon(TfIcons.Send, "Start") } }
             } }
@@ -552,8 +563,7 @@ internal fun NewThreadSheetContent(
         // While the IME composes, the key belongs to it (the message box does the same): starting now would send half-composed text.
         if (promptValue.composition != null) return@onPreviewKeyEvent false
         if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0 && canStart && !startedByKey) {
-            startedByKey = true
-            model?.let { start(ThreadDraft(projectId, it, mode, modelOptions = it.validOptions(explicitOptions), envMode = envMode), prompt) }
+            startedByKey = startThread()
         }
         true
     }) {

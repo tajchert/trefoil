@@ -202,7 +202,7 @@ class FollowUpQueueTest {
     assertEquals("queued-message.promote-to-steer", promote.string("type"))
     assertEquals("q-1", promote.string("queuedRunId")); assertEquals("run-1", promote.string("targetRunId"))
     assertTrue(runCatching { client.cancelQueuedMessage("missing") }.isFailure)
-    assertTrue(runCatching { client.resumeQueue() }.isFailure)
+    assertTrue(runCatching { client.resumeQueue(ThreadTarget(client.state.value.environment!!.id, client.state.value.selectedThreadId!!)) }.isFailure)
     assertTrue(sent().isEmpty())
   }
 
@@ -240,7 +240,7 @@ class FollowUpQueueTest {
   @Test fun idleSendNowStartsTheQueuedRunAndHeldQueueResumes() = connected(idle(held = true)) {
     assertTrue(client.state.value.queueHeld)
     client.steerQueuedMessage("q-1")
-    client.resumeQueue()
+    client.resumeQueue(ThreadTarget(client.state.value.environment!!.id, client.state.value.selectedThreadId!!))
     val (start, resume) = sent()
     assertEquals("queued-run.start", start.string("type")); assertEquals("q-1", start.string("runId"))
     assertEquals("queue.resume", resume.string("type")); assertEquals(setOf("type", "commandId", "threadId"), resume.keys)

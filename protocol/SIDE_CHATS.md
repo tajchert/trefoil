@@ -81,7 +81,10 @@ assistant reply:
 
 - `ClientState.forkPoint` (`threadForkPoint`) is null, and nothing is sent, when: the thread is archived; a request is pending; the
   reply's run is still going (`waiting` and ended runs are fine); or the agent supports neither a fork from a turn with strong native ids nor a full
-  thread handoff. Missing capabilities allow it, as upstream. An inherited reply forks its own source thread.
+  thread handoff. Missing capabilities allow it, as upstream. An inherited reply forks its own source thread;
+  the run and agent checks then read that thread's projection when it is in memory, and pass when it is not.
+- `workBlocksFork`: other work on the thread rules a fork out too; the reply's own run may be `waiting`.
+- The call names the machine, thread and fork point the user saw. If any differs when it is sent, nothing is sent.
 - Sent once. After the receipt the client waits up to 10 s for the shell to list the thread. If it does not, the error says the
   fork was created; nothing is deleted or resent.
 
