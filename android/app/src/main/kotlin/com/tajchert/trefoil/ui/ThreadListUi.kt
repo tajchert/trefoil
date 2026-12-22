@@ -555,6 +555,7 @@ internal fun ThreadList(
     var ungrouping by rememberSaveable(state.environment?.id) { mutableStateOf<String?>(null) }
     // The threads under the heading being snoozed, and why a group could not snooze.
     var snoozingGroup by rememberSaveable(state.environment?.id) { mutableStateOf(emptyList<String>()) }
+    var snoozingGroupId by rememberSaveable { mutableStateOf("") }
     var snoozeBlocked by rememberSaveable(state.environment?.id) { mutableStateOf<String?>(null) }
     val liveState by rememberUpdatedState(state)
     fun write(writes: List<ThreadWrite>) {
@@ -630,7 +631,7 @@ internal fun ThreadList(
                                         actions = groupHeadingMenu(section.title, members), configured = groupsWritable && state.threadActionsConfigured,
                                         onPin = { write(groupPinWrites(environment, section.title, outline.groupId, members, state.threads)) },
                                         onSettle = { write(groupSettleWrites(environment, section.title, members)) },
-                                        onSnooze = { if (section.title == "Snoozed") write(actionWrites(environment, members, ThreadAction.Wake)) else snoozingGroup = members.map { it.id } })
+                                        onSnooze = { if (section.title == "Snoozed") write(actionWrites(environment, members, ThreadAction.Wake)) else { snoozingGroupId = outline.groupId; snoozingGroup = members.map { it.id } } })
                                 })) { recents.remember(query); select(thread.id) }
                         }
                         if (section.title == "Settled" && older != null && older.canLoadMore(projectId, state.threads)) {
@@ -663,7 +664,7 @@ internal fun ThreadList(
         SnoozeDialog("Snooze group", enabled = writable && state.threadActionsConfigured, onDismiss = { snoozingGroup = emptyList() }) { until ->
             val now = liveState
             if (now.environment?.id != environment) return@SnoozeDialog
-            val members = now.threads.filter { it.id in picked && it.group != null }
+            val members = groupSnoozeMembers(now.threads, environment, snoozingGroupId, picked)
             val blocked = groupSnoozeBlocked(members)
             if (blocked != null) snoozeBlocked = blocked else write(actionWrites(environment, members, ThreadAction.Snooze, until))
         }

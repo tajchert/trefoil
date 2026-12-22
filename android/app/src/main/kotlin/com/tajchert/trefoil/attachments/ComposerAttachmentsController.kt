@@ -10,6 +10,7 @@ import com.tajchert.trefoil.core.model.TrefoilClient
 import com.tajchert.trefoil.core.model.UploadedAttachment
 import com.tajchert.trefoil.core.session.ComposerDraftKey
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -122,6 +123,13 @@ class ComposerAttachmentsController(private val scope: CoroutineScope, private v
         item.uploaded?.let { uploaded -> scope.launch { runCatching { client.releaseAttachment(key.environmentId, uploaded.id) } } }
     }
 
+    /** The machine was removed: stops and drops every attachment of its drafts. */
+    fun forget(environmentId: String) {
+        val gone = _state.value.filterKeys { it.environmentId == environmentId }
+        gone.values.flatten().forEach { jobs.remove(it.id)?.cancel(); picks.remove(it.id)?.discard(true) }
+        _state.update { it - gone.keys }
+    }
+
     /** The uploaded attachments to send with [key]'s message; null while any is still uploading or failed. */
     fun ready(key: ComposerDraftKey): List<UploadedAttachment>? {
         val items = _state.value[key].orEmpty()
@@ -191,22 +199,29 @@ class ComposerAttachmentsController(private val scope: CoroutineScope, private v
     }
 
     /**
-     * Uploads [pick], starting over (a new upload slot, never a message) when the connection to its machine dropped under
-     * the attempt: up to [MAX_RESTARTS] times, each once that machine takes writes again. It waits outside the permit.
+     * Uploads [pick] once its machine takes uploads, and starts over (a new upload slot, never a message) when that
+     * stopped being true under the attempt: up to [MAX_RESTARTS] times. All waiting happens outside the permit.
      */
     private suspend fun upload(key: ComposerDraftKey, id: String, pick: AttachmentPick): UploadedAttachment = coroutineScope {
+        val environmentId = key.environmentId
         var source: AttachmentSource? = null
         var restarts = 0
-        while (true) {
-            var lost = false
+        var uploaded: UploadedAttachment? = null
+        while (uploaded == null) {
+            client.state.first { it.takesUploads(environmentId) || it.uploadRefusal(environmentId) != null }
+                .uploadRefusal(environmentId)?.let { error(it) }
+            val lost = AtomicBoolean()
             try {
-                return@coroutineScope uploads.withPermit {
+                uploaded = uploads.withPermit {
                     // Unconfined, so a drop and reconnect in quick succession is not conflated away.
-                    val watch = launch(Dispatchers.Unconfined) { client.state.collect { if (!it.reaches(key.environmentId)) lost = true } }
+                    val watch = launch(Dispatchers.Unconfined) { client.state.collect { if (!it.takesUploads(environmentId)) lost.set(true) } }
                     try {
                         val bytes = source ?: pick.prepare().also { source = it }
+                        // Gone while this one queued or was read: wait again, which costs no restart.
+                        if (!client.state.value.takesUploads(environmentId)) return@withPermit null
+                        lost.set(false)
                         change(key, id) { it.copy(sizeBytes = bytes.sizeBytes, progress = 0f) }
-                        client.uploadAttachment(key.environmentId, bytes) { sent, total ->
+                        client.uploadAttachment(environmentId, bytes) { sent, total ->
                             val fraction = if (total > 0) (sent.toFloat() / total).coerceIn(0f, 1f) else 0f
                             change(key, id) { if (it.progress == null || fraction - it.progress >= 0.01f || fraction == 1f) it.copy(progress = fraction) else it }
                         }
@@ -214,16 +229,24 @@ class ComposerAttachmentsController(private val scope: CoroutineScope, private v
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                if (source == null || restarts == MAX_RESTARTS || !(lost || !client.state.value.reaches(key.environmentId))) throw e
+                if (source == null || restarts == MAX_RESTARTS || !(lost.get() || !client.state.value.takesUploads(environmentId))) throw e
                 restarts++
                 change(key, id) { it.copy(progress = null) }
-                client.state.first { it.reaches(key.environmentId) && it.canWriteThreads && it.attachmentUploads != null }
             }
         }
-        error("unreachable")
+        uploaded
     }
 
     private fun ClientState.reaches(environmentId: String) = environment?.id == environmentId && connection == ConnectionStatus.Connected
+
+    private fun ClientState.takesUploads(environmentId: String) = reaches(environmentId) && canWriteThreads && attachmentUploads != null
+
+    /** Why [environmentId], connected with its shell in, will not take an upload; null while it may still. */
+    private fun ClientState.uploadRefusal(environmentId: String): String? = when {
+        !reaches(environmentId) || !shellLive || takesUploads(environmentId) -> null
+        attachmentUploads == null -> "This server does not accept attachments"
+        else -> "This connection cannot change threads."
+    }
 
     private fun find(key: ComposerDraftKey, id: String) = _state.value[key]?.firstOrNull { it.id == id }
     private fun change(key: ComposerDraftKey, id: String, transform: (ComposerAttachment) -> ComposerAttachment) =

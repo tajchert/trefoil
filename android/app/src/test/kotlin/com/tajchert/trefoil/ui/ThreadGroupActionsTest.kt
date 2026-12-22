@@ -59,4 +59,18 @@ class ThreadGroupActionsTest {
         assertTrue(groupSnoozeBlocked(listOf(thread("a").copy(pendingGuestMessageCount = 1)), now)!!.startsWith("A guest sent"))
         assertTrue(groupSnoozeBlocked(listOf(thread("a").copy(status = "starting")), now)!!.startsWith("This thread is still starting"))
     }
+
+    @Test fun aChildWaitingOnApprovalBlocksTheGroupSnooze() {
+        val child = ThreadSummary("c", "p", "c", parentThreadId = "a", relationshipToParent = "subagent", status = "running", pendingRequestKind = "command")
+        val members = groupSnoozeMembers(listOf(thread("a"), thread("b"), child), "env", "g1", setOf("a", "b"))
+        assertEquals(listOf("a", "b"), members.map { it.id })
+        assertTrue(groupSnoozeBlocked(members)!!.startsWith("This thread is waiting on you."))
+    }
+
+    @Test fun membersThatLeftTheGroupWhileThePickerWasOpenAreNotSnoozed() {
+        val moved = thread("b").copy(group = ThreadGroup("g2", "Other"))
+        val archived = thread("c").copy(archivedAt = "2026-09-02T00:00:00Z")
+        val members = groupSnoozeMembers(listOf(thread("a"), moved, archived), "env", "g1", setOf("a", "b", "c"))
+        assertEquals(listOf("a"), members.map { it.id })
+    }
 }

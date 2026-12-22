@@ -1471,6 +1471,7 @@ class TrefoilViewModel internal constructor(
         // Before anything suspends: a cache read still running for this machine is never restored.
         shellCacheRead += environment.id
         if (pendingOpen?.environmentId == environment.id) dropPendingOpen()
+        attachments.forget(environment.id)
         composerDraftStore.clearEnvironment(environment.id)
         RecentSearchStore.get(getApplication()).clear(environment.id)
         if (drafts.environmentId == environment.id || state.value.environment?.id == environment.id) clearDraft()

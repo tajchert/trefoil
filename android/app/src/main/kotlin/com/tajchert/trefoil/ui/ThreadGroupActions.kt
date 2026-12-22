@@ -44,3 +44,10 @@ internal fun groupSnoozeBlocked(members: List<ThreadSummary>, now: Instant = Ins
         else -> "This thread is still starting a turn. Try again once it's running."
     }
 }
+
+/**
+ * The members to snooze when the picker is confirmed: of those picked, the ones still in the group and not archived,
+ * as list rows, which carry what a child thread is waiting on.
+ */
+internal fun groupSnoozeMembers(threads: List<ThreadSummary>, environmentId: String, groupId: String, ids: Set<String>): List<ThreadSummary> =
+    threadListRows(threads, environmentId).filter { it.id in ids && it.group?.id == groupId && !it.archived && it.archivedAt == null }

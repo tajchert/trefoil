@@ -19,6 +19,7 @@ class ComposerAttachmentsControllerTest {
         var failure: Exception? = null
         override suspend fun uploadAttachment(environmentId: String, source: AttachmentSource, onProgress: (Long, Long) -> Unit): UploadedAttachment {
             uploads += source.name
+            check(state.value.canWriteThreads) { "Wait for a fresh connection before writing" }
             onProgress(source.sizeBytes / 2, source.sizeBytes)
             gate.await()
             duringUpload()
@@ -39,8 +40,8 @@ class ComposerAttachmentsControllerTest {
     private companion object {
         fun online(environmentId: String) = ClientState(
             environment = SavedEnvironment(environmentId, "Fixture", "https://example.test", "fixture"),
-            connection = ConnectionStatus.Connected, canWriteThreads = true, attachmentUploads = AttachmentUploadSupport(null))
-        fun offline(environmentId: String) = online(environmentId).copy(connection = ConnectionStatus.Error, canWriteThreads = false)
+            connection = ConnectionStatus.Connected, canWriteThreads = true, shellLive = true, attachmentUploads = AttachmentUploadSupport(null))
+        fun offline(environmentId: String) = online(environmentId).copy(connection = ConnectionStatus.Error, canWriteThreads = false, shellLive = false)
     }
 
     private fun Fake.breakNextUpload() {
@@ -250,5 +251,66 @@ class ComposerAttachmentsControllerTest {
         fake.state.value = offline("env"); settleCoroutines()
         fake.state.value = online("env"); settleCoroutines()
         assertEquals(1, fake.uploads.size)
+    }
+
+    @Test fun aReconnectWaitsForTheShellBeforeUploading() = runBlocking {
+        val fake = Fake(); fake.breakNextUpload()
+        val controller = ComposerAttachmentsController(this, fake)
+        controller.add(key, listOf(pick("a.png"))); settleCoroutines()
+        fake.state.value = online("env").copy(canWriteThreads = false, shellLive = false); settleCoroutines()
+        assertEquals("Not before the shell has synced", 1, fake.uploads.size)
+        assertNull(controller.state.value.getValue(key).single().error)
+        fake.state.value = online("env"); settleCoroutines()
+        assertEquals(2, fake.uploads.size)
+        assertNotNull(controller.ready(key)!!.single())
+    }
+
+    @Test fun anUploadAddedWhileDisconnectedWaitsAndKeepsItsRestarts() = runBlocking {
+        val fake = Fake(); fake.state.value = offline("env")
+        val controller = ComposerAttachmentsController(this, fake)
+        controller.add(key, listOf(pick("a.png"))); settleCoroutines()
+        assertEquals(0, fake.uploads.size)
+        fun breaking(): Unit { fake.state.value = offline("env"); throw IllegalStateException("Upload failed") }
+        fake.duringUpload = ::breaking
+        repeat(6) { fake.state.value = online("env"); settleCoroutines() }
+        assertEquals(1 + ComposerAttachmentsController.MAX_RESTARTS, fake.uploads.size)
+    }
+
+    @Test fun uploadsWaitingForAnotherMachineDoNotBlockThisOne() = runBlocking {
+        val fake = Fake(); fake.state.value = online("other")
+        val controller = ComposerAttachmentsController(this, fake)
+        controller.add(key, listOf(pick("a.png"), pick("b.png"))); settleCoroutines()
+        controller.add(ComposerDraftKey.Reply("other", "t"), listOf(pick("c.png"))); settleCoroutines()
+        assertEquals(listOf("c.png"), fake.uploads)
+        coroutineContext.cancelChildren()
+    }
+
+    @Test fun aLiveMachineThatRefusesUploadsFailsTheChipWithTheReason() = runBlocking {
+        for ((refusing, reason) in listOf(
+            online("env").copy(canWriteThreads = false, shellLive = true) to "This connection cannot change threads.",
+            online("env").copy(attachmentUploads = null, shellLive = true) to "This server does not accept attachments",
+        )) {
+            val fake = Fake(); fake.state.value = offline("env")
+            val controller = ComposerAttachmentsController(this, fake)
+            controller.add(key, listOf(pick("a.png"))); settleCoroutines()
+            fake.state.value = refusing; settleCoroutines()
+            val item = controller.state.value.getValue(key).single()
+            coroutineContext.cancelChildren()
+            assertEquals(reason, item.error)
+            assertEquals(0, fake.uploads.size)
+        }
+    }
+
+    @Test fun forgettingAMachineDropsItsWaitingUploads() = runBlocking {
+        val fake = Fake(); fake.state.value = offline("env")
+        val controller = ComposerAttachmentsController(this, fake)
+        controller.add(key, listOf(pick("a.png"))); settleCoroutines()
+        controller.forget("env"); settleCoroutines()
+        val left = controller.state.value[key]
+        fake.state.value = online("env"); settleCoroutines()
+        coroutineContext.cancelChildren()
+        assertNull(left)
+        assertTrue(fake.uploads.isEmpty())
+        assertEquals(listOf("a.png:true"), discarded)
     }
 }
