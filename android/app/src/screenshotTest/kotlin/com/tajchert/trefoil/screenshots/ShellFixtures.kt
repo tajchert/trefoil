@@ -51,14 +51,17 @@ internal object ShellFixtures {
      * The Add screenshot previews conversation with everything the side panel can show: its dev servers (5173 started by the thread),
      * the screen catalog and a running subagent roster.
      */
-    fun sidePanel(): ClientState = FormFactorFixtures.conversationState().copy(
+    fun sidePanel(): ClientState = FormFactorFixtures.conversationState().let { state -> state.copy(
         subagents = ConversationFixtures.subagents,
+        // Settled agents stay in the roster only while their child thread is listed.
+        threads = state.threads + ConversationFixtures.subagents.mapNotNull { it.childThreadId }.distinct()
+            .map { ConversationFixtures.subagentThread.copy(id = it) },
         localServers = LocalServerCatalog(
             servers = listOf(PortsFixtures.vite.copy(agentThreadId = "t-chat", terminalThreadId = "t-chat"), PortsFixtures.api.copy(terminalThreadId = "t-chat")),
             live = true, supported = true,
         ),
         screens = FormFactorFixtures.screensState().screens,
-    )
+    ) }
     /**
      * The Thread tab: the sidePanel conversation with the running subagent "Audit SSH host key handling" open read-only beside it. The child is a
      * thread of the selected one, and its streamed rows arrive as [ClientState.inspector].
