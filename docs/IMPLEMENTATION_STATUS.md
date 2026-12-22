@@ -298,3 +298,14 @@ An attachment upload that fails because its connection dropped starts over (new 
 ## Chat file links (0.39.0)
 
 A markdown link in a conversation that names a file inside the thread's workspace (relative, absolute under the root, or a local `file:` URL) is tappable. It opens Changes at the latest turn whose checkpoint lists the file, scrolled to it (also as a hidden test file), and otherwise the Files viewer; a bare name is looked up like T3 does. Anything else, including paths that leave the workspace and non-http schemes, stays plain text, and a file link never reaches the platform URI handler. Differences from T3: T3 opens the viewer on tap and offers "Open diff" in the long-press menu; inline code paths and nested-repository diffs are not linked. Tests: `FileLinksTest`, `FileLinksUiTest`.
+
+## Secret and feedback requests (unreleased)
+
+An agent's `secret_request` and `feedback_request` items are cards in the thread, beside the handoff request. See `protocol/REQUEST_CARDS.md`.
+
+- Secret: the user types one value, or several named ones (optional and non-secret fields), or declines. Secret fields are masked with Show, never autofilled or autocorrected, and live only in memory (`SecretDrafts`): cleared on submit, decline, an answer from elsewhere, and leaving the thread. A page button appears only for an http(s) address.
+- Feedback: the card shows the report and, behind a tap, its outline; "Include the conversation" adds the message text to what is shown and sent. A report with parts Trefoil cannot show can be declined but not sent.
+- `RequestCardsController` sends each answer once as a counted mutation. A refusal shows the server's reason, an uncertain outcome is shown as unknown and never replayed. Offline, without `orchestration:operate`, and in the read-only inspector the cards take no answer.
+- A pending secret shows as "Needs input" in the thread list and notifications through the existing `pendingRuntimeRequest`; T3 does not list pending feedback, so Trefoil does not either.
+- Not supported: answering with a secret provider reference.
+- Tests: `RequestCardsTest`, `RequestCardSessionTest`, `RequestCardsControllerTest`, `RequestCardsUiTest`; previews `RequestCardsScreenshots`.

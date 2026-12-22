@@ -24,6 +24,8 @@ Checking for and installing a newer T3 Code on the connected machine (`server.ge
 
 Side chats (`thread.fork` with `sideChat`), the read-only thread inspector and thread context references are described in [side chats](SIDE_CHATS.md).
 
+Agents' secret and feedback requests (`secrets.answerRequest`, `agentFeedback.answerRequest`) are described in [request cards](REQUEST_CARDS.md).
+
 Fixtures are synthetic examples shaped from the pinned contracts and contain no user data. The isolated server wire probe lives in `scripts/validate-t3-wire.mjs` and never touches a developer's T3 state.
 
 ## Thread history
