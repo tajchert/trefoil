@@ -123,6 +123,30 @@ class PendingAnswerTest {
         assertEquals(draft, draft.chosen(pick, "unknown"))
     }
 
+    @Test fun choosingAnOptionDisplacesOnlyNonBlankTypedText() {
+        val typed = PendingAnswerDraft().withCustom(pick, "  a branch of my own ")
+        assertEquals(listOf("a branch of my own"), displacedCustomAnswers(typed, typed.toggled(pick, "dev")))
+        assertEquals(listOf("a branch of my own"), displacedCustomAnswers(typed, typed.chosen(pick, "dev")))
+        val several = PendingAnswerDraft().withCustom(multi, "all of them")
+        assertEquals(listOf("all of them"), displacedCustomAnswers(several, several.toggled(multi, "lint")))
+        assertTrue(displacedCustomAnswers(several.toggled(multi, "lint"), several.toggled(multi, "lint").toggled(multi, "tests")).isEmpty())
+        val blank = PendingAnswerDraft().withCustom(pick, "  ")
+        assertTrue(displacedCustomAnswers(blank, blank.toggled(pick, "dev")).isEmpty())
+        // An option that is not offered changes nothing; neither does moving between questions, typing or clearing the field.
+        assertTrue(displacedCustomAnswers(typed, typed.toggled(pick, "unknown")).isEmpty())
+        assertTrue(displacedCustomAnswers(typed, typed.withActive(two, 0)).isEmpty())
+        assertTrue(displacedCustomAnswers(typed, typed.withCustom(pick, "")).isEmpty())
+        // Another question's typed answer stays where it is.
+        val both = typed.withCustom(free, "Name")
+        assertEquals(listOf("a branch of my own"), displacedCustomAnswers(both, both.toggled(pick, "dev")))
+        assertEquals("Name", both.toggled(pick, "dev").custom["q1"])
+    }
+
+    @Test fun unsentAnswersFollowTheDraft() {
+        assertEquals("one\n\ntwo", appendUnsentAnswers("", listOf("one", "two")))
+        assertEquals("draft\n\none", appendUnsentAnswers("draft \n", listOf("one")))
+    }
+
     @Test fun draftsSurviveSaveAndRestore() {
         val drafts = mapOf("r" to PendingAnswerDraft(mapOf("q2" to listOf("dev")), mapOf("q1" to "Name"), "q2"), "s" to PendingAnswerDraft())
         val saved = with(PendingAnswerDraftsSaver) { SaverScope { true }.save(drafts) }!!

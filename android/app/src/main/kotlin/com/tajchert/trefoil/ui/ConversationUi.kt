@@ -246,9 +246,15 @@ internal fun Conversation(
     val workspaceHold = !readOnly && draft == null && workspaceBlocksSending(workspace, state.environment?.id, state.selectedThreadId)
     // Attachments still uploading (or failed) hold the message until they are ready or removed; see ComposerAttachmentsUi.
     val attachmentHold = LocalComposerAttachments.current.sendHold(editorKey)
+    // Typed answers put after the text of the submission in flight; they stay when the sent part clears.
+    var answersSinceSend by rememberSaveable(state.environment?.id, composerKey) { mutableStateOf(arrayListOf<String>()) }
+    fun clearSentText() {
+        if (editRevision == revisionAtSend) text = ""
+        else if (answersSinceSend.isNotEmpty() && text == appendUnsentAnswers(sentText, answersSinceSend)) editText(appendUnsentAnswers("", answersSinceSend))
+    }
     /** The send settled: the composer clears unless the text was edited since the submission. */
     fun settle(clear: Boolean) {
-        if (clear && editRevision == revisionAtSend) text = ""
+        if (clear) clearSentText()
         submitted = null
         submissionId?.let(onConsumeSendOutcome)
         submissionId = null
@@ -270,6 +276,7 @@ internal fun Conversation(
         edited = true // the accepted send clears the stored draft; a late-loading one must not refill the composer
         idsAtSend = ArrayList(state.messages.map { it.id } + state.queuedMessages.map { it.messageId })
         revisionAtSend = editRevision
+        answersSinceSend = arrayListOf()
         submitted = value
         sentText = value
         if (draft != null) send(value)
@@ -286,7 +293,29 @@ internal fun Conversation(
     // the message draft above stays untouched and comes back once the request is gone.
     var answerDrafts by rememberSaveable(state.environment?.id, composerKey, stateSaver = PendingAnswerDraftsSaver) { mutableStateOf(emptyMap<String, PendingAnswerDraft>()) }
     fun answerDraft(requestId: String) = answerDrafts[requestId] ?: PendingAnswerDraft()
-    fun updateAnswerDraft(requestId: String, change: (PendingAnswerDraft) -> PendingAnswerDraft) { answerDrafts = answerDrafts + (requestId to change(answerDraft(requestId))) }
+    // Typed answers an option replaced, on their way into the message draft; they wait here until the stored draft loaded and has room.
+    var displacedAnswers by rememberSaveable(state.environment?.id, composerKey) { mutableStateOf(arrayListOf<String>()) }
+    fun keepDisplacedAnswers() {
+        if (displacedAnswers.isEmpty() || !composerDrafts.loaded) return
+        val current = if (!edited && text.isBlank()) editorKey?.let { composerDrafts.get(it)?.text }.orEmpty() else text
+        val next = appendUnsentAnswers(current, displacedAnswers)
+        if (next.length > ComposerDraftStore.MAX_TEXT) { sideNotice = ANSWER_DRAFT_FULL_NOTICE; return }
+        val sending = submitted != null && (editRevision == revisionAtSend || answersSinceSend.isNotEmpty())
+        val moved = displacedAnswers
+        displacedAnswers = arrayListOf()
+        editText(next)
+        if (sending) answersSinceSend = ArrayList(answersSinceSend + moved)
+    }
+    LaunchedEffect(editorKey, composerDrafts.loaded, displacedAnswers) {
+        if (displacedAnswers.isNotEmpty() && composerDrafts.loaded) snapshotFlow { text }.collect { keepDisplacedAnswers() }
+    }
+    fun updateAnswerDraft(requestId: String, change: (PendingAnswerDraft) -> PendingAnswerDraft) {
+        val before = answerDraft(requestId)
+        val after = change(before)
+        answerDrafts = answerDrafts + (requestId to after)
+        val displaced = displacedCustomAnswers(before, after)
+        if (displaced.isNotEmpty()) { displacedAnswers = ArrayList(displacedAnswers + displaced); keepDisplacedAnswers() }
+    }
     // Never sent twice: [answersPending] (the view model's in-flight and sent-but-still-listed requests) outlives this composition;
     // [claimedAnswers] covers the moment between a tap and that set arriving, and is checked and set synchronously at call time.
     var claimedAnswers by remember(state.environment?.id, composerKey) { mutableStateOf(emptySet<String>()) }
@@ -397,7 +426,7 @@ internal fun Conversation(
             // A matching message may be another client's. A correlated send frees the composer but keeps its submission, so its own
             // outcome still decides: a later failure brings the text back (unless it was edited meanwhile).
             if (submissionId == null) settle(clear = true)
-            else { if (editRevision == revisionAtSend) text = ""; submitted = null }
+            else { clearSentText(); submitted = null }
         }
     }
     // The view model's answer for this submission: accepted (done, whether or not the message shows up yet) or failed (text stays).
@@ -670,6 +699,7 @@ internal fun Conversation(
                             { typed -> updateAnswerDraft(answerRequest.id) { it.withCustom(question, typed) } }, answeringNow(answerRequest.id), stopPending,
                             onSetRuntimeMode, onSetModel, onSetModelOption, onSetModelFavorite, onSetEnvMode = onSetEnvMode, stop = onComposerStop, onSend = {}, canWriteNow = rawState.canWrite,
                             onCancelQueued = onCancelQueued, onSteerQueued = onSteerQueued, onReorderQueued = onReorderQueued, onResumeQueue = onResumeQueue,
+                            sideNotice = ANSWER_DRAFT_FULL_NOTICE.takeIf { displacedAnswers.isNotEmpty() && composerDrafts.loaded },
                             answerMode = AnswerComposerMode(answerPlaceholder(question), answerButtonLabel(answerRequest, answerDraftNow),
                                 fieldEnabled = canAnswer(answerRequest.id) && question.acceptsCustom, canAdvance = canAnswer(answerRequest.id) && answerDraftNow.resolves(question),
                                 onAdvance = { advanceAnswer(answerRequest) }), latestState = latestStateProvider)

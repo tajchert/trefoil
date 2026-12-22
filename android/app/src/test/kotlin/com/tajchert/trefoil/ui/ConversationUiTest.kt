@@ -6,8 +6,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.*
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
@@ -15,6 +17,8 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.tajchert.trefoil.core.model.*
+import com.tajchert.trefoil.core.session.ComposerDraft
+import com.tajchert.trefoil.core.session.ComposerDraftKey
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -218,6 +222,86 @@ class ConversationUiTest {
         requests.value = emptyList()
         compose.onNodeWithText("Reply…").assertExists()
         compose.onNodeWithContentDescription("Send message").assertExists()
+    }
+
+    /** A reply draft store for one thread: [stored] is what is persisted. */
+    private class ReplyDraft(initial: String) {
+        val key = ComposerDraftKey.Reply("env", "fixture")
+        var stored by mutableStateOf(initial)
+        fun ui(loaded: Boolean = true) = ComposerDraftUi(get = { if (loaded && it == key && stored.isNotEmpty()) ComposerDraft(key, stored, updatedAtMillis = 1) else null },
+            updateText = { k, text -> check(loaded && k == key); stored = text }, loaded = loaded)
+    }
+    private val fixtureEnvironment = SavedEnvironment("env", "E", "https://e.test", "t")
+    private fun asking(vararg questions: Question) = ClientState(environment = fixtureEnvironment, selectedThreadId = "fixture", canWrite = true, connection = ConnectionStatus.Connected,
+        requests = listOf(RuntimeRequest("ask", "Before I tag", questions = questions.toList())))
+
+    @Test fun anOptionTappedOverATypedAnswerMovesItBehindTheDraft() {
+        val draft = ReplyDraft("Unsent reply")
+        val state = mutableStateOf(asking(Question("checks", "Which checks?", options = listOf("lint", "tests"), multiple = true), Question("branch", "Which branch?", options = listOf("main", "dev"))))
+        compose.setContent { MaterialTheme { Conversation(state.value, {}, {}, { _, _, _ -> }, composerDrafts = draft.ui()) } }
+        compose.onNode(hasSetTextAction()).performTextInput(" all of them ")
+        compose.onNodeWithText("lint").performClick()
+        compose.runOnIdle { assertEquals("Unsent reply\n\nall of them", draft.stored) }
+        // The next option of the multi-choice question has nothing left to move; a blank answer moves nothing.
+        compose.onNodeWithText("tests").performClick()
+        compose.onNodeWithContentDescription("Next").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("  ")
+        compose.onNodeWithText("dev").performClick()
+        compose.runOnIdle { assertEquals("Unsent reply\n\nall of them", draft.stored); state.value = state.value.copy(requests = emptyList()) }
+        compose.onNode(hasSetTextAction()).assertTextContains("Unsent reply\n\nall of them")
+    }
+
+    @Test fun aQuickReplyKeepsTheTypedAnswerAsTheDraft() {
+        val draft = ReplyDraft("")
+        val answers = mutableListOf<Pair<Map<String, List<String>>, Map<String, String>>>()
+        compose.setContent { MaterialTheme { Conversation(asking(Question("q", "Pick one", options = listOf("Unit", "All"))), {}, {}, { _, _, _ -> }, composerDrafts = draft.ui(), answer = { _, chosen, typed -> answers += chosen to typed }) } }
+        compose.onNode(hasSetTextAction()).performTextInput("only the slow ones")
+        compose.onNodeWithText("Unit").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(mapOf("q" to listOf("Unit")) to emptyMap<String, String>()), answers)
+            assertEquals("only the slow ones", draft.stored)
+        }
+    }
+
+    @Test fun aDisplacedAnswerWaitsForTheStoredDraftAndForRoom() {
+        val draft = ReplyDraft("Stored reply")
+        val loaded = mutableStateOf(false)
+        val state = mutableStateOf(asking(Question("q", "Which branch?", options = listOf("main", "dev")), Question("n", "Name?")))
+        compose.setContent { MaterialTheme { Conversation(state.value, {}, {}, { _, _, _ -> }, composerDrafts = draft.ui(loaded.value)) } }
+        compose.onNode(hasSetTextAction()).performTextInput("my own")
+        compose.onNodeWithText("dev").performClick()
+        compose.runOnIdle { assertEquals("Stored reply", draft.stored); loaded.value = true }
+        compose.runOnIdle { assertEquals("Stored reply\n\nmy own", draft.stored) }
+    }
+
+    @Test fun aDisplacedAnswerThatDoesNotFitIsKeptUntilTheDraftIsShorter() {
+        val full = "x".repeat(com.tajchert.trefoil.core.session.ComposerDraftStore.MAX_TEXT)
+        val draft = ReplyDraft(full)
+        val state = mutableStateOf(asking(Question("q", "Which branch?", options = listOf("main", "dev")), Question("n", "Name?")))
+        compose.setContent { MaterialTheme { Conversation(state.value, {}, {}, { _, _, _ -> }, composerDrafts = draft.ui()) } }
+        compose.onNode(hasSetTextAction()).performTextInput("my own")
+        compose.onNodeWithText("dev").performClick()
+        compose.onNodeWithText(ANSWER_DRAFT_FULL_NOTICE).assertExists()
+        compose.runOnIdle { assertEquals(full, draft.stored); state.value = state.value.copy(requests = emptyList()) }
+        compose.onNode(hasSetTextAction()).performTextReplacement("short")
+        compose.runOnIdle { assertEquals("short\n\nmy own", draft.stored) }
+    }
+
+    @Test fun aDisplacedAnswerStaysWhenTheMessageInFlightIsAccepted() {
+        val draft = ReplyDraft("")
+        val idle = asking().copy(requests = emptyList())
+        val state = mutableStateOf(idle)
+        val sent = mutableListOf<ComposerSubmission>()
+        val outcomes = mutableStateOf(emptyMap<String, SendOutcome>())
+        compose.setContent { MaterialTheme { Conversation(state.value, {}, {}, { _, _, _ -> }, composerDrafts = draft.ui(), submitMessage = { submission, _ -> sent += submission },
+            sendOutcomes = outcomes.value, sendsInFlight = sent.mapTo(HashSet()) { it.id }) } }
+        compose.onNode(hasSetTextAction()).performTextInput("the message")
+        compose.onNodeWithContentDescription("Send message").performClick()
+        compose.runOnIdle { state.value = asking(Question("q", "Which branch?", options = listOf("main", "dev")), Question("n", "Name?")) }
+        compose.onNode(hasSetTextAction()).performTextInput("my own")
+        compose.onNodeWithText("dev").performClick()
+        compose.runOnIdle { assertEquals("Kept with the message until its outcome is known", "the message\n\nmy own", draft.stored); outcomes.value = mapOf(sent.single().id to SendOutcome.Accepted) }
+        compose.runOnIdle { assertEquals("my own", draft.stored) }
     }
 
     @Test fun quickRepliesSendOnceThroughTheAnswerPathAndLeaveOtherApprovalsAlone() {

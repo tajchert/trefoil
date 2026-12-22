@@ -112,6 +112,17 @@ internal fun PendingAnswerDraft.toggled(question: Question, option: String): Pen
 internal fun PendingAnswerDraft.chosen(question: Question, option: String): PendingAnswerDraft =
     if (option !in question.options) this else copy(selections = selections + (question.id to listOf(option)), custom = custom - question.id, activeId = question.id)
 
+/** T3 `displacedCustomAnswer`: the typed answers a change from [before] to [after] dropped (an option was chosen over them), trimmed. */
+internal fun displacedCustomAnswers(before: PendingAnswerDraft, after: PendingAnswerDraft): List<String> =
+    before.custom.filterKeys { it !in after.custom }.values.map { it.trim() }.filter { it.isNotEmpty() }
+
+/** Shown while a displaced answer waits for room in a full message draft. */
+internal const val ANSWER_DRAFT_FULL_NOTICE = "Your typed answer does not fit in this draft. Shorten the draft to add it."
+
+/** T3 `appendUnsentAnswers`: [answers] after the message draft, a blank line apart. */
+internal fun appendUnsentAnswers(draftText: String, answers: List<String>): String =
+    (listOf(draftText.trimEnd()).filter { it.isNotEmpty() } + answers).joinToString("\n\n")
+
 /** Shows an option as chosen only while no typed answer overrides it. */
 internal fun PendingAnswerDraft.isChosen(question: Question, option: String): Boolean =
     usableCustom(question) == null && option in validSelections(question)
