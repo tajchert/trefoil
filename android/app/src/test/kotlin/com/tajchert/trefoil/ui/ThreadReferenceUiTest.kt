@@ -120,6 +120,15 @@ class ThreadReferenceUiTest {
         assertNull(sideChatQuestion("plain", state(), false))
     }
 
+    @Test fun aRepeatedBtwCountsOnce() {
+        assertEquals("why?", sideChatQuestion("/btw /btw why?", state(), false))
+        assertEquals("why?", sideChatQuestion("/BTW /Btw  /btw why?", state(), false))
+        assertEquals("", sideChatQuestion("/btw /btw ", state(), false))
+        assertEquals("Why?", sideChatQuestion("/Side Why?", state(), false))
+        assertEquals("After /side it stays in the question", "/btw route", sideChatQuestion("/side /btw route", state(), false))
+        assertEquals("/btwx", sideChatQuestion("/btw /btwx", state(), false))
+    }
+
     @Test fun btwIsTheSideCommandsAliasOnTheSendPath() {
         assertEquals("why?", sideChatQuestion("/btw why?", state(), false))
         assertEquals("", sideChatQuestion("/btw ", state(), false))
