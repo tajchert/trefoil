@@ -209,6 +209,8 @@ data class ModelOption(
     val descriptors: List<ModelOptionDescriptor> = emptyList(),
     /** Catalog metadata (T3 `ServerProviderModel`): optional short name, backend, legacy/default flags and `badge` ("new"). */
     val shortName: String? = null, val subProvider: String? = null, val isLegacy: Boolean = false, val isDefault: Boolean = false, val badge: String? = null,
+    /** A model the user added (`isCustom`); never hidden from new-thread defaults. */
+    val isCustom: Boolean = false,
 ) {
     /** The model's reasoning control (T3 `isReasoningSelect`): the first reasoning select. */
     val reasoning: ModelOptionDescriptor.Select? get() = descriptors.filterIsInstance<ModelOptionDescriptor.Select>().firstOrNull { it.isReasoning }
@@ -256,12 +258,14 @@ data class NewThreadDefaults(val model: ModelDefault? = null, val runtimeMode: R
 /**
  * T3 `resolveProjectSettings` for new threads: a project override wins over the environment setting. A configured
  * model the catalog does not offer (provider disabled, model gone) is skipped, so the next scope applies; with neither,
- * [NewThreadSettings.model] is the catalog's first model. Options keep only values the model still offers.
+ * [NewThreadSettings.model] is the catalog's first model. Options keep only values the model still offers. Hidden models
+ * are never a default (configured or first) unless custom, or every model is hidden.
  */
 fun ClientState.newThreadSettings(projectId: String?): NewThreadSettings {
     val project = projectId?.let { projectDefaults[it] }
-    fun offered(selection: ModelDefault?) = selection?.let { s -> models.firstOrNull { it.instanceId == s.instanceId && it.model == s.model }?.let { it to s } }
-    val (model, selection) = offered(project?.model) ?: offered(defaultModelSelection) ?: (models.firstOrNull() to null)
+    val defaultable = models.filter { it.isCustom || it.model !in modelPreferences.hiddenModels[it.instanceId].orEmpty() }.ifEmpty { models }
+    fun offered(selection: ModelDefault?) = selection?.let { s -> defaultable.firstOrNull { it.instanceId == s.instanceId && it.model == s.model }?.let { it to s } }
+    val (model, selection) = offered(project?.model) ?: offered(defaultModelSelection) ?: (defaultable.firstOrNull() to null)
     return NewThreadSettings(model, selection?.let { model?.validOptions(it.options) }.orEmpty(), project?.runtimeMode ?: defaultRuntimeMode ?: RuntimeMode.ApprovalRequired,
         project?.envMode ?: defaultThreadEnvMode ?: ThreadEnvMode.Local)
 }

@@ -71,6 +71,20 @@ class ModelOptionsTest {
         assertEquals("A project override wins over the server default", ThreadEnvMode.Local, server.newThreadSettings("local").envMode)
     }
 
+    @Test fun newThreadsNeverDefaultToAHiddenModel() {
+        val hidden = ModelOption("codex", "hidden")
+        val visible = ModelOption("codex", "visible")
+        val custom = ModelOption("codex", "mine", isCustom = true)
+        fun state(models: List<ModelOption>, configured: String? = null, vararg hiddenSlugs: String) = ClientState(models = models,
+            defaultModelSelection = configured?.let { ModelDefault("codex", it) }, modelPreferences = ModelPreferences(hiddenModels = mapOf("codex" to hiddenSlugs.toSet())))
+        assertEquals(visible, state(listOf(hidden, visible), null, "hidden").newThreadSettings(null).model)
+        assertEquals("A hidden configured default is skipped", visible, state(listOf(visible, hidden), "hidden", "hidden").newThreadSettings(null).model)
+        val project = state(listOf(visible, hidden), null, "hidden").copy(projectDefaults = mapOf("p" to NewThreadDefaults(model = ModelDefault("codex", "hidden"))))
+        assertEquals(visible, project.newThreadSettings("p").model)
+        assertEquals("Custom models stay selectable", custom, state(listOf(custom, visible), null, "mine").newThreadSettings(null).model)
+        assertEquals("All hidden", hidden, state(listOf(hidden), null, "hidden").newThreadSettings(null).model)
+    }
+
     @Test fun threadEnvModeWireLiterals() {
         assertEquals(ThreadEnvMode.Local, ThreadEnvMode.fromWire("local"))
         assertEquals(ThreadEnvMode.Worktree, ThreadEnvMode.fromWire("worktree"))

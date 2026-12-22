@@ -107,12 +107,12 @@ private fun JsonObject.isTrue(key: String): Boolean = (get(key) as? JsonPrimitiv
 
 /**
  * A `ServerProviderModel` of provider instance [instanceId], with the provider's runtime [modes]. Optional catalog
- * metadata (`shortName`, `subProvider`, `isLegacy`, `isDefault`, `badge`) defaults when absent or malformed.
+ * metadata (`shortName`, `subProvider`, `isLegacy`, `isDefault`, `badge`, `isCustom`) defaults when absent or malformed.
  */
 internal fun catalogModelOption(instanceId: String, modes: List<RuntimeMode>, model: JsonObject): ModelOption = ModelOption(
     instanceId, model.string("slug"), model.string("name"), modes, modelOptionDescriptors(model),
     shortName = model.text("shortName"), subProvider = model.text("subProvider"),
-    isLegacy = model.isTrue("isLegacy"), isDefault = model.isTrue("isDefault"), badge = model.text("badge"),
+    isLegacy = model.isTrue("isLegacy"), isDefault = model.isTrue("isDefault"), badge = model.text("badge"), isCustom = model.isTrue("isCustom"),
 )
 
 /**
