@@ -38,7 +38,8 @@ class WorkspaceRecoveryControllerTest {
 
     private fun run(fake: Fake, vararg answers: suspend () -> Boolean, block: suspend CoroutineScope.(Fake, WorkspaceRecoveryController) -> Unit) = runBlocking {
         fake.answers += answers
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        // Unconfined: the controller handles every snapshot as it is set. On another thread, StateFlow may skip a short-lived one.
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try { withTimeout(30_000) { block(fake, WorkspaceRecoveryController(scope, fake)) } } finally { scope.cancel() }
     }
 
