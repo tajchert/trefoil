@@ -2,6 +2,7 @@ package com.tajchert.trefoil.core.model
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -209,6 +210,14 @@ class ComposerCommandsTest {
     @Test fun selectionClampsStaleRanges() {
         val result = applyComposerMenuSelection("/r", ComposerTrigger(ComposerTriggerKind.Slash, "rev", 0, 9), ComposerMenuItem.Command(ProviderSlashCommand("review")))
         assertEquals(ComposerMenuSelection("/review ", 8), result)
+    }
+
+    @Test fun skillNamesAndLabelsMatchFuzzily() {
+        assertNotNull(scoreSlashSkillQuery(ProviderSkill("code-review", "/"), "cdrv"))
+        val label = ProviderSkill("x", "/", displayName = "Code Review")
+        assertNotNull(scoreSlashSkillQuery(label, "cdrv"))
+        assertTrue(scoreSlashSkillQuery(ProviderSkill("code-review", "/"), "cdrv")!! >= 100)
+        assertTrue(scoreSlashSkillQuery(label, "cdrv")!! >= 110)
     }
 
     @Test fun scoringPrimitives() {

@@ -279,8 +279,8 @@ internal fun scoreSlashSkillQuery(skill: ProviderSkill, query: String): Int? {
     }
     if (skillQuery.isEmpty()) return 0
     return listOfNotNull(
-        scoreQueryMatch(skill.name.lowercase(), skillQuery, 0, 2, 4, 6, boundaryMarkers = NAME_BOUNDARIES),
-        scoreQueryMatch(skill.displayName?.lowercase().orEmpty(), skillQuery, 1, 3, 5, 7),
+        scoreQueryMatch(skill.name.lowercase(), skillQuery, 0, 2, 4, 6, fuzzyBase = 100, boundaryMarkers = NAME_BOUNDARIES),
+        scoreQueryMatch(skill.displayName?.lowercase().orEmpty(), skillQuery, 1, 3, 5, 7, fuzzyBase = 110),
         scoreQueryMatch(skill.shortDescription?.lowercase().orEmpty(), skillQuery, 20, 22, 24, 26),
         scoreQueryMatch(skill.description?.lowercase().orEmpty(), skillQuery, 30, 32, 34, 36),
     ).minOrNull()
