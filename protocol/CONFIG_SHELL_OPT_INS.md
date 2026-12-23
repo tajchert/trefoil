@@ -1,6 +1,6 @@
 # Config stream, PR refresh and shell resume opt-ins
 
-Pinned to T3 Code `53262fd9d93` (scoped PR refreshes since `eb1265b8e58`; sparse settings defaults and digest at `9b7e660fe`). Sources: `packages/contracts/src/server.ts`
+Pinned to T3 Code `53262fd9d93` (scoped PR refreshes since `eb1265b8e58`; sparse settings defaults and digest at `513119bf6`). Sources: `packages/contracts/src/server.ts`
 (`ServerConfigStreamEvent`, `CompactServerConfig`, `expandCompactServerConfig`, `expandProviderModelCapabilities`,
 `applyServerProviderCheckStamps`), `packages/contracts/src/settings.ts` (`hydrateSparseEncodedServerSettings`,
 `stripDefaultEncodedServerSettings`, `applyServerSettingsWirePatch`, `SERVER_SETTINGS_DEFAULTS_DIGEST`,
@@ -18,7 +18,7 @@ Every opt-in is sent unconditionally. Older servers drop unknown keys and send t
 
 | Where | Sent |
 | --- | --- |
-| `subscribeServerConfig` | adds `modelCapabilityProfiles`, `sparseSettings`, `checkStampDeltas`, `discoveryDeltas` (all `true`) and `settingsDefaultsDigest: "5f0c4c91809e1934"` |
+| `subscribeServerConfig` | adds `modelCapabilityProfiles`, `sparseSettings`, `checkStampDeltas`, `discoveryDeltas` (all `true`) and `settingsDefaultsDigest: "9c842a490d248ee8"` |
 | `pullRequests.subscribeRefreshes` | `{scoped: true}` |
 | `orchestration.subscribeShell` resuming held rows (`afterSequence` set) | `httpSnapshotFallback: true` |
 | `orchestration.subscribeShell` after an HTTP snapshot | `afterSequence = snapshotSequence`, `knownProjectIdentities` from that snapshot, no fallback |
@@ -111,6 +111,6 @@ read and asks the socket for a full snapshot at once. A silent resync joins the 
 ## Bytes
 
 Measured by `ConfigOptInPayloadTest` (see [perf-measurement.md](../docs/reference/perf-measurement.md)) on 4 providers ×
-12 models and the fixture's non-default settings. The config snapshot drops from 47,973 B to 8,833 B. A stamp-only
-provider check drops from 43,899 B to 335 B, a discovery update from 48,021 B to 178 B, and a one-key settings change from
-3,827 B to 86 B.
+12 models and the fixture's non-default settings. The config snapshot drops from 48,054 B to 8,833 B. A stamp-only
+provider check drops from 43,899 B to 335 B, a discovery update from 48,102 B to 178 B, and a one-key settings change from
+3,908 B to 86 B.
