@@ -29,6 +29,12 @@ answered in the thread that asked. A pending secret is also the shell's `pending
 Both need `orchestration:operate` and can also fail with `EnvironmentAuthorizationError {message}`. The request errors carry only
 a `reason`, so the client holds T3's sentence for each one.
 
+## Questions that close unanswered
+
+A `runtimeRequests` record whose `status` is not `pending` and that has no `answers` closed without an answer (T3 `5520837a1e`,
+`unansweredRequestIds`). The answers typed for it move behind the thread's message draft, once. A request that is only missing
+from the projection says nothing.
+
 ## Pasted keys
 
 Sources: `packages/client-runtime/src/secretRequest.ts` (`detectPastedSecret` and below) and

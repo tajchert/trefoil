@@ -163,7 +163,7 @@ class StateViewsTest {
     }
 
     private companion object {
-        val ALL_FIELDS = setOf("environment", "connection", "projects", "threads", "selectedThreadId", "messages", "activities", "requests",
+        val ALL_FIELDS = setOf("environment", "connection", "projects", "threads", "selectedThreadId", "messages", "activities", "requests", "unansweredRequestIds",
             "models", "activeRunId", "error", "busy", "canWrite", "canWriteThreads", "canRead", "threadActionsConfigured", "settlementUndo",
             "providers", "runs", "promptSuggestion", "attempts", "screens", "selectedRuntimeMode", "selectedModel", "selectedModelOptions",
             "selectedProviderLocked", "defaultRuntimeMode", "defaultThreadEnvMode", "defaultModelSelection", "projectDefaults",

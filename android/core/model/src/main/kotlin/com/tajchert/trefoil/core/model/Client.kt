@@ -313,6 +313,8 @@ data class ClientState(
     val messages: List<ConversationMessage> = emptyList(),
     val activities: List<ToolActivity> = emptyList(),
     val requests: List<RuntimeRequest> = emptyList(),
+    /** Requests of the selected thread that closed with no answer (T3 `unansweredRequestIds`), never ones merely missing from [requests]. */
+    val unansweredRequestIds: Set<String> = emptySet(),
     val models: List<ModelOption> = emptyList(),
     val activeRunId: String? = null,
     val error: String? = null,

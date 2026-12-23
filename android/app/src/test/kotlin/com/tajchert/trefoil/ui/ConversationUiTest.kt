@@ -7,6 +7,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -256,6 +257,58 @@ class ConversationUiTest {
         compose.onNodeWithText("dev").performClick()
         compose.runOnIdle { assertEquals("Unsent reply\n\nall of them", draft.stored); state.value = state.value.copy(requests = emptyList()) }
         compose.onNode(hasSetTextAction()).assertTextContains("Unsent reply\n\nall of them")
+    }
+
+    @Test fun aQuestionThatClosesUnansweredReturnsItsTypedAnswersOnce() {
+        val draft = ReplyDraft("Unsent reply")
+        val open = asking(Question("name", "Name?"), Question("note", "Note?"))
+        val state = mutableStateOf(open)
+        compose.setContent { MaterialTheme { Conversation(state.value, {}, {}, { _, _, _ -> }, composerDrafts = draft.ui()) } }
+        compose.onNode(hasSetTextAction()).performTextInput(" Trefoil ")
+        compose.onNodeWithContentDescription("Next").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("ship it")
+        // Missing from the list is not closed: the thread may be loading.
+        compose.runOnIdle { state.value = open.copy(requests = emptyList()) }
+        compose.runOnIdle { assertEquals("Unsent reply", draft.stored); state.value = open }
+        compose.runOnIdle { state.value = open.copy(requests = emptyList(), unansweredRequestIds = setOf("ask", "older")) }
+        compose.onNode(hasSetTextAction()).assertTextContains("Unsent reply\n\nTrefoil\n\nship it")
+        compose.runOnIdle { assertEquals("Unsent reply\n\nTrefoil\n\nship it", draft.stored) }
+        // A reload repeats the closed request.
+        compose.runOnIdle { state.value = open.copy(requests = emptyList()) }
+        compose.runOnIdle { state.value = open.copy(requests = emptyList(), unansweredRequestIds = setOf("ask")) }
+        compose.runOnIdle { assertEquals("Unsent reply\n\nTrefoil\n\nship it", draft.stored) }
+    }
+
+    @Test fun anAnswerSentToAQuestionThatClosedUnansweredComesBack() = assertEquals("Trefoil", draftAfterSentAnswer(unanswered = setOf("ask")))
+    @Test fun anAnsweredQuestionLeavesTheDraftAlone() = assertEquals("", draftAfterSentAnswer(unanswered = emptySet()))
+    private fun draftAfterSentAnswer(unanswered: Set<String>): String {
+        val draft = ReplyDraft("")
+        val answers = mutableListOf<Map<String, String>>()
+        val state = mutableStateOf(asking(Question("name", "Name?")))
+        compose.setContent { MaterialTheme { Conversation(state.value, {}, {}, { _, _, _ -> }, composerDrafts = draft.ui(), answer = { _, _, typed -> answers += typed }) } }
+        compose.onNode(hasSetTextAction()).performTextInput("Trefoil")
+        compose.onNodeWithContentDescription("Answer").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(mapOf("name" to "Trefoil")), answers)
+            state.value = state.value.copy(requests = emptyList(), unansweredRequestIds = unanswered)
+        }
+        return compose.runOnIdle { draft.stored }
+    }
+
+    @Test fun anotherThreadsTypedAnswerStaysPutWhenThisOnesQuestionCloses() {
+        val drafts = mutableStateMapOf<ComposerDraftKey, String>()
+        val ui = ComposerDraftUi(get = { key -> drafts[key]?.let { ComposerDraft(key, it, updatedAtMillis = 1) } }, updateText = { key, text -> drafts[key] = text }, loaded = true)
+        val first = asking(Question("name", "Name?"))
+        val second = first.copy(selectedThreadId = "other", requests = emptyList())
+        val state = mutableStateOf(first)
+        compose.setContent { MaterialTheme {
+            val holder = rememberSaveableStateHolder()
+            holder.SaveableStateProvider(state.value.selectedThreadId!!) { Conversation(state.value, {}, {}, { _, _, _ -> }, composerDrafts = ui) }
+        } }
+        compose.onNode(hasSetTextAction()).performTextInput("Trefoil")
+        compose.runOnIdle { state.value = second.copy(unansweredRequestIds = setOf("else")) }
+        compose.runOnIdle { assertTrue(drafts.values.all { it.isEmpty() }); state.value = first.copy(requests = emptyList(), unansweredRequestIds = setOf("ask")) }
+        compose.runOnIdle { assertEquals("Trefoil", drafts[ComposerDraftKey.Reply("env", "fixture")]); assertTrue(drafts[ComposerDraftKey.Reply("env", "other")].isNullOrEmpty()) }
     }
 
     @Test fun aQuickReplyKeepsTheTypedAnswerAsTheDraft() {

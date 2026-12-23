@@ -189,7 +189,7 @@ internal fun Conversation(
     val issueLinkOpener by rememberUpdatedState(onOpenIssueLink)
     val timelineUriHandler = remember(platformUriHandler) { IssueAwareUriHandler(platformUriHandler) { url -> issueLinkOpener?.invoke(url) == true } }
     // A draft hides whatever thread was previously selected; its first message creates the real thread.
-    val base = if (draft == null) rawState else rawState.copy(messages = emptyList(), activities = emptyList(), requests = emptyList(), activeRunId = null, runs = emptyList(), attempts = emptyList())
+    val base = if (draft == null) rawState else rawState.copy(messages = emptyList(), activities = emptyList(), requests = emptyList(), unansweredRequestIds = emptySet(), activeRunId = null, runs = emptyList(), attempts = emptyList())
     // A draft launches a new thread, which needs only the shell; an open thread rides out its refresh gaps. Read-only never writes.
     val steadyWrite = rememberSteadyCanWrite(base)
     // A thread moving, or moved, to another machine takes no messages here (T3 `threadHandoffClosesComposer`).
@@ -346,14 +346,16 @@ internal fun Conversation(
     LaunchedEffect(editorKey, composerDrafts.loaded, displacedAnswers) {
         if (displacedAnswers.isNotEmpty() && composerDrafts.loaded) snapshotFlow { text }.collect { keepDisplacedAnswers() }
     }
+    fun returnAnswers(answers: List<String>) {
+        if (answers.isEmpty()) return
+        if (!composerDrafts.loaded && waitingAnswers != null && editorKey != null) waitingAnswers.add(editorKey, answers)
+        else { displacedAnswers = ArrayList(displacedAnswers + answers); keepDisplacedAnswers() }
+    }
     fun updateAnswerDraft(requestId: String, change: (PendingAnswerDraft) -> PendingAnswerDraft) {
         val before = answerDraft(requestId)
         val after = change(before)
         answerDrafts = answerDrafts + (requestId to after)
-        val displaced = displacedCustomAnswers(before, after)
-        if (displaced.isEmpty()) return
-        if (!composerDrafts.loaded && waitingAnswers != null && editorKey != null) waitingAnswers.add(editorKey, displaced)
-        else { displacedAnswers = ArrayList(displacedAnswers + displaced); keepDisplacedAnswers() }
+        returnAnswers(displacedCustomAnswers(before, after))
     }
     // Never sent twice: [answersPending] (the view model's in-flight and sent-but-still-listed requests) outlives this composition;
     // [claimedAnswers] covers the moment between a tap and that set arriving, and is checked and set synchronously at call time.
@@ -361,6 +363,14 @@ internal fun Conversation(
     var submittedAnswers by remember(state.environment?.id, composerKey) { mutableStateOf(emptySet<String>()) }
     // Once the view model holds a claimed answer it owns the hold (and frees it at once on a failure).
     LaunchedEffect(answersPending) { if (claimedAnswers.any { it in answersPending }) claimedAnswers = claimedAnswers - answersPending }
+    // T3 `unsentCustomAnswers`: a question that closed unanswered gives its typed answers back to the message draft. The answer
+    // draft goes first, so they move once. Runs before the cleanup below, which would drop an answer sent too late.
+    LaunchedEffect(state.unansweredRequestIds) {
+        val closed = answerDrafts.filterKeys { it in state.unansweredRequestIds }
+        if (closed.isEmpty()) return@LaunchedEffect
+        answerDrafts = answerDrafts - closed.keys
+        returnAnswers(closed.values.flatMap { displacedCustomAnswers(it, PendingAnswerDraft()) })
+    }
     val listedRequestIds = state.requests.mapTo(HashSet()) { it.id }
     LaunchedEffect(listedRequestIds) {
         // A request that left the thread after its answer was sent is done: its draft and claim go.

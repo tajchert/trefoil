@@ -21,6 +21,15 @@ class PresentationProjectionTest {
         assertEquals("parent", activity.sourceThreadId)
     }
 
+    @Test fun onlyRequestsClosedWithoutAnswersAreUnanswered() {
+        val shown = threadPresentation(fixture("""{"messages":[],"turnItems":[],"runs":[],"runtimeRequests":[
+            {"id":"open","kind":"user_input","status":"pending"},{"id":"answered","kind":"user_input","status":"resolved","answers":{"q":"yes"}},
+            {"id":"empty","kind":"user_input","status":"resolved","answers":{}},{"id":"dismissed","kind":"user_input","status":"resolved"},
+            {"id":"expired","kind":"user_input","status":"expired"},{"id":"cancelled","kind":"user_input","status":"cancelled","answers":null},{"id":"unknown"}]}"""))
+        assertEquals(setOf("dismissed", "expired", "cancelled"), shown.unansweredRequestIds)
+        assertEquals(listOf("open"), shown.requests.map { it.id })
+    }
+
     @Test fun toolImageCapAndRevisionSensitiveIdentity() {
         val blocks = (0..9).joinToString(",") { "{\"type\":\"image\",\"mimeType\":\"image/jpeg\",\"data\":\"hidden\"}" }
         val first = toolActivities(fixture("""{"turnItems":[{"id":"i","type":"dynamic_tool","revision":"r1","output":[$blocks]}]}""")).single()

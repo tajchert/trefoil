@@ -30,6 +30,8 @@ internal data class ThreadPresentation(
     /** Resume and fork as the projection allows them; shown only once the thread is live. */
     val runResume: RunResume? = null,
     val forkPoint: ThreadForkPoint? = null,
+    /** T3 `unansweredRequestIds`: requests no longer pending that carry no `answers`. */
+    val unansweredRequestIds: Set<String> = emptySet(),
 ) {
     /** The rows this thread holds in memory: what the cache budget counts. */
     val rows: Int get() = messages.size + activities.size
@@ -50,6 +52,9 @@ internal fun threadPresentation(value: JsonObject): ThreadPresentation {
         val supported = request.obj("responseCapability").string("type") == "live" && (basicApproval || item.string("type") == "user_input_request")
         RuntimeRequest(request.string("id"), item.string("prompt").ifBlank { kind }, if (supported) item.string("reason") else "Respond using another T3 client: unsupported or non-resumable request", questions, supported)
     }
+    val unanswered = value.objects("runtimeRequests").filter { request ->
+        request.string("status").let { it.isNotBlank() && it != "pending" } && (request["answers"] ?: JsonNull) == JsonNull
+    }.mapTo(HashSet()) { it.string("id") }
     // Highest ordinal; the stable sort keeps wire order for runs without one.
     val active = value.objects("runs").filter { it.string("status") in ACTIVE_RUN_STATUSES }
         .sortedBy { (it["ordinal"] as? JsonPrimitive)?.intOrNull ?: Int.MIN_VALUE }.lastOrNull()?.string("id")
@@ -65,7 +70,8 @@ internal fun threadPresentation(value: JsonObject): ThreadPresentation {
         modelSelection = thread["modelSelection"] as? JsonObject,
         modelOptions = modelOptionValues(thread.obj("modelSelection")["options"]),
         providerLocked = providerLocked(value),
-        runResume = runResume(value), forkPoint = threadForkPoint(value, items))
+        runResume = runResume(value), forkPoint = threadForkPoint(value, items),
+        unansweredRequestIds = unanswered)
 }
 
 /**
