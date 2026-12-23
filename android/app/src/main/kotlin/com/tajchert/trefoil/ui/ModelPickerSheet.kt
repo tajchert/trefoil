@@ -557,7 +557,7 @@ private fun ModelRow(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
-                        color = if (enabled) c.text else c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = if (enabled) c.text else c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
                     if (selected) Icon(TfIcons.Check, null, Modifier.padding(start = 6.dp).size(16.dp), tint = if (enabled) c.accent else c.muted)
                     if (badge != null) NewBadge(badge, selected, enabled)

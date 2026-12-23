@@ -55,6 +55,9 @@ private object ModelPickerFixtures {
     val claudeOnly = listOf(opus, opusOld, sonnet, fable, haiku)
     val favourites = ModelPreferences(listOf(ModelKey.of(opus), ModelKey.of(sol), ModelKey.of(neon), ModelKey.of(luna)), synced = true)
     val synced = ModelPreferences(synced = true)
+
+    val longName = ModelOption("antigravity", "gemini-4-neon-preview", "Gemini 4 Neon Experimental 12-2026", descriptors = listOf(effort))
+    val longFavourites = ModelPreferences(listOf(ModelKey.of(longName), ModelKey.of(opus)), synced = true)
 }
 
 @Composable
@@ -76,6 +79,14 @@ private fun Picker(
 @Preview(showBackground = true, widthDp = 400, heightDp = 760)
 @Composable
 fun ModelPicker_Favourites_Light() = Picker(ModelPickerFixtures.opus, mapOf("effort" to "high"), prefs = ModelPickerFixtures.favourites)
+
+/** A narrow phone: a long favourite name wraps to two lines instead of losing its version. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 320, heightDp = 560)
+@Composable
+fun ModelPicker_FavouritesLongName_Light() = Picker(
+    ModelPickerFixtures.longName, mapOf("effort" to "high"), models = ModelPickerFixtures.all + ModelPickerFixtures.longName, prefs = ModelPickerFixtures.longFavourites,
+)
 
 @PreviewTest
 @Preview(showBackground = true, widthDp = 400, heightDp = 760, uiMode = Configuration.UI_MODE_NIGHT_YES)
