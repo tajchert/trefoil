@@ -234,6 +234,39 @@ class ComposerCommandsTest {
         assertTrue(scoreSlashSkillQuery(label, "cdrv")!! >= 110)
     }
 
+    @Test fun slashSearchIgnoresLatinAccents() {
+        val accented = ProviderCommandCatalog(
+            "claude", "/repo", listOf(ProviderSlashCommand("résumé")),
+            listOf(
+                ProviderSkill("redaction", "/a", description = "Rédige un résumé détaillé"),
+                ProviderSkill("zolc", "/b", displayName = "Żółć".let { java.text.Normalizer.normalize(it, java.text.Normalizer.Form.NFD) }),
+                ProviderSkill("short", "/c", shortDescription = "Vérifie le code"),
+            ),
+        )
+        fun keys(query: String) = keys(composerMenuItems(slash(query), accented, start.copy(offersModel = false, offersSideChat = false)))
+        assertEquals(listOf("pcmd:résumé", "skill:redaction"), keys("resume"))
+        assertEquals(listOf("skill:redaction"), keys("redige"))
+        assertEquals(listOf("skill:zolc"), keys("zolc"))
+        assertEquals(listOf("skill:zolc"), keys("ŻÓŁ"))
+        assertEquals(listOf("skill:short"), keys("verifie"))
+        // Marks on other scripts still count.
+        assertNull(scoreSlashSkillQuery(ProviderSkill("a", "/", description = "ゲ"), "ケ"))
+        assertNotNull(scoreSlashSkillQuery(ProviderSkill("a", "/", description = "ΟΔΟΣ"), "οδος"))
+    }
+
+    @Test fun anExactNameTypedWithAccentsStillRanksFirst() {
+        val twins = ProviderCommandCatalog(
+            "claude", "/repo", listOf(ProviderSlashCommand("resume"), ProviderSlashCommand("résumé")),
+            listOf(ProviderSkill("cafe", "/a"), ProviderSkill("café", "/b")),
+        )
+        fun keys(query: String) = keys(composerMenuItems(slash(query), twins, start.copy(offersModel = false, offersSideChat = false)))
+        assertEquals(listOf("pcmd:résumé", "pcmd:resume"), keys("Résumé"))
+        assertEquals(listOf("pcmd:resume", "pcmd:résumé"), keys("resume"))
+        assertEquals(listOf("skill:café", "skill:cafe"), keys("café"))
+        assertEquals(listOf("skill:cafe", "skill:café"), keys("cafe"))
+        assertEquals(listOf("skill:café", "skill:cafe"), keys("skill:café"))
+    }
+
     @Test fun scoringPrimitives() {
         assertEquals(0, scoreQueryMatch("go", "go", 0, 2))
         assertEquals(2 + 4, scoreQueryMatch("gopher", "go", 0, 2))

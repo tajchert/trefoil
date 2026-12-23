@@ -79,7 +79,7 @@ object AddProjectRules {
     private val PAGE_URL = Regex("^https?://(?:www\\.)?(github\\.com|gitlab\\.com)/([^?#]+?)/?(?:[?#].*)?$", RegexOption.IGNORE_CASE)
     private val WINDOWS_RESERVED_NAME = Regex("^(con|prn|aux|nul|com[1-9]|lpt[1-9])$")
     private val UNSAFE_SEGMENT = Regex("^\\.{1,2}$|[\\\\:*?\"<>|\\p{Cntrl}]|[ .]$")
-    private val LATIN_FOLDS = mapOf('Ŀ' to "L", 'ŀ' to "l", 'ŉ' to "n", 'Đ' to "D", 'đ' to "d", 'Ð' to "D", 'ð' to "d", 'ß' to "ss",
+    internal val LATIN_FOLDS = mapOf('Ŀ' to "L", 'ŀ' to "l", 'ŉ' to "n", 'Đ' to "D", 'đ' to "d", 'Ð' to "D", 'ð' to "d", 'ß' to "ss",
         'ẞ' to "SS", 'Ł' to "L", 'ł' to "l", 'Ø' to "O", 'ø' to "o", 'Æ' to "AE", 'æ' to "ae", 'Œ' to "OE", 'œ' to "oe", 'Þ' to "TH",
         'þ' to "th", 'Ħ' to "H", 'ħ' to "h", 'ı' to "i", 'ĸ' to "q", 'Ŋ' to "N", 'ŋ' to "n", 'Ŧ' to "T", 'ŧ' to "t")
 

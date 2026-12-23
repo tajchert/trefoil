@@ -7,6 +7,8 @@
  */
 package com.tajchert.trefoil.core.model
 
+import java.text.Normalizer
+
 /** A provider's slash command (`/name`); [inputHint] is the wire `input.hint`. */
 data class ProviderSlashCommand(val name: String, val description: String? = null, val inputHint: String? = null)
 
@@ -221,12 +223,34 @@ private const val SKILL_MENU_LIMIT = 20
 fun composerMenuItems(trigger: ComposerTrigger, catalog: ProviderCommandCatalog?, context: ComposerMenuContext): List<ComposerMenuItem> {
     val skills = catalog?.skills.orEmpty()
     return when (trigger.kind) {
-        ComposerTriggerKind.Slash -> slashMenuItems(trigger.query.lowercase(), catalog?.slashCommands.orEmpty(), skills, context)
+        ComposerTriggerKind.Slash -> slashMenuItems(trigger.query, catalog?.slashCommands.orEmpty(), skills, context)
         ComposerTriggerKind.Skill -> skillMenuItems(trigger.query, skills)
     }
 }
 
-private fun slashMenuItems(query: String, commands: List<ProviderSlashCommand>, skills: List<ProviderSkill>, context: ComposerMenuContext): List<ComposerMenuItem> {
+private val LATIN_LETTER = Regex("""\p{IsLatin}\p{M}*""")
+private val COMBINING_DIACRITIC = Regex("""[\u0300-\u036f]""")
+
+/**
+ * T3 `foldSearchText` (packages/shared/src/path.ts): lowercases and folds accented Latin letters ("Zażółć" -> "zazolc"),
+ * leaving marks on other scripts intact. A final ς reads as σ.
+ */
+private fun foldSearchText(text: String): String {
+    if (text.all { it.code < 128 }) return text.lowercase()
+    return Normalizer.normalize(text.lowercase(), Normalizer.Form.NFC)
+        .replace(LATIN_LETTER) { match ->
+            val plain = match.value.map { AddProjectRules.LATIN_FOLDS[it] ?: it.toString() }.joinToString("")
+            Normalizer.normalize(plain, Normalizer.Form.NFKD).replace(COMBINING_DIACRITIC, "")
+        }
+        .replace('ς', 'σ')
+}
+
+/** Whether [name] is [query] as typed, accents included: "/résumé" typed in full ranks above "/resume". */
+private fun isExactName(name: String, query: String): Boolean =
+    Normalizer.normalize(name.lowercase(), Normalizer.Form.NFC) == Normalizer.normalize(query.lowercase(), Normalizer.Form.NFC)
+
+private fun slashMenuItems(typed: String, commands: List<ProviderSlashCommand>, skills: List<ProviderSkill>, context: ComposerMenuContext): List<ComposerMenuItem> {
+    val query = foldSearchText(typed)
     val items = mutableListOf<ComposerMenuItem>()
     if (context.offersModel && "model".contains(query)) items += ComposerMenuItem.Model
     val visibleSkills = userInvocableSkills(skills)
@@ -236,8 +260,8 @@ private fun slashMenuItems(query: String, commands: List<ProviderSlashCommand>, 
         if (context.offersFork && "fork".contains(query)) items += ComposerMenuItem.Fork
         // Claude Code lists each user-invocable skill as a native command too; the skill row stands for it.
         val skillNames = visibleSkills.mapTo(HashSet()) { it.name.trim().lowercase() }
-        for (command in commands) {
-            if (!command.name.lowercase().contains(query)) continue
+        for (command in commands.sortedBy { !isExactName(it.name, typed) }) {
+            if (!foldSearchText(command.name).contains(query)) continue
             if (command.name.trim().lowercase() == "fork") continue
             if (command.name == "compact" && !context.hasConversation) continue
             if (command.name == "feedback" && context.driver == "codex" && !context.hasThread) continue
@@ -245,7 +269,7 @@ private fun slashMenuItems(query: String, commands: List<ProviderSlashCommand>, 
             items += ComposerMenuItem.Command(command)
         }
     }
-    visibleSkills.mapNotNull { skill -> scoreSlashSkillQuery(skill, query)?.let { skill to it } }
+    visibleSkills.mapNotNull { skill -> scoreSlashSkillQuery(skill, typed)?.let { skill to it } }
         .sortedBy { it.second }
         .mapTo(items) { ComposerMenuItem.Skill(it.first) }
     return items
@@ -280,22 +304,19 @@ private val NAME_BOUNDARIES = listOf("-", "_", "/")
 /** Lower is better; null when [skill] does not match. `skill` alone, or a `skill:` prefix, narrows to skills only. */
 internal fun scoreSlashSkillQuery(skill: ProviderSkill, query: String): Int? {
     if (!skill.enabled) return null
-    val normalized = query.lowercase()
-    val skillQuery = when {
-        normalized == "skill" -> ""
-        normalized.startsWith("skill:") -> normalized.removePrefix("skill:")
-        else -> normalized
-    }
+    val typed = query.lowercase().let { if (it == "skill") "" else it.removePrefix("skill:") }
+    val skillQuery = foldSearchText(typed)
     if (skillQuery.isEmpty()) return 0
+    // Upstream keeps accents apart for skills and folds them for commands only; folding both is what finds "Rédige" by "redige".
     return listOfNotNull(
-        scoreQueryMatch(skill.name.lowercase(), skillQuery, 0, 2, 4, 6, fuzzyBase = 100, boundaryMarkers = NAME_BOUNDARIES),
-        scoreQueryMatch(skill.displayName?.lowercase().orEmpty(), skillQuery, 1, 3, 5, 7, fuzzyBase = 110),
-        scoreQueryMatch(skill.shortDescription?.lowercase().orEmpty(), skillQuery, 20, 22, 24, 26),
-        scoreQueryMatch(skill.description?.lowercase().orEmpty(), skillQuery, 30, 32, 34, 36),
+        scoreQueryMatch(foldSearchText(skill.name), skillQuery, if (isExactName(skill.name, typed)) 0 else 1, 2, 4, 6, fuzzyBase = 100, boundaryMarkers = NAME_BOUNDARIES),
+        scoreQueryMatch(foldSearchText(skill.displayName.orEmpty()), skillQuery, 1, 3, 5, 7, fuzzyBase = 110),
+        scoreQueryMatch(foldSearchText(skill.shortDescription.orEmpty()), skillQuery, 20, 22, 24, 26),
+        scoreQueryMatch(foldSearchText(skill.description.orEmpty()), skillQuery, 30, 32, 34, 36),
     ).minOrNull()
 }
 
-/** T3 `scoreQueryMatch`; [value] and [query] are already trimmed and lowercased. */
+/** T3 `scoreQueryMatch`; [value] and [query] are already trimmed and lowercased (or folded). */
 internal fun scoreQueryMatch(
     value: String,
     query: String,
