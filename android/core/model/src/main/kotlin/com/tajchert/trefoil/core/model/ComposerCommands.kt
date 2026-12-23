@@ -228,7 +228,7 @@ fun composerMenuItems(trigger: ComposerTrigger, catalog: ProviderCommandCatalog?
     }
 }
 
-private val LATIN_LETTER = Regex("""\p{IsLatin}\p{M}*""")
+private val LATIN_LETTER = Regex("""\p{sc=Latin}\p{M}*""")
 private val COMBINING_DIACRITIC = Regex("""[\u0300-\u036f]""")
 
 /**
