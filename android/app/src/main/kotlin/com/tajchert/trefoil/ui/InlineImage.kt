@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -20,6 +21,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.center
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -27,6 +31,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.tajchert.trefoil.core.model.RemoteFileReference
@@ -107,21 +112,35 @@ internal fun LoadedImageContent(reference: RemoteFileReference, image: ImageBitm
     if (fullScreen) FullScreenImage(reference.fileName, image) { fullScreen = false }
 }
 
+/** Zoom of the full-screen picture: [scale] about the view's centre, then moved by [offset] pixels. */
+internal data class ImageZoom(val scale: Float = 1f, val offset: Offset = Offset.Zero) {
+    /** Double-tap: back to fitted when zoomed, otherwise closer with the tapped point staying under the finger. */
+    fun doubleTap(tap: Offset, view: Size, image: Size): ImageZoom =
+        if (scale > 1f) ImageZoom() else ImageZoom(2.5f, (tap - view.center) * (1f - 2.5f)).within(view, image)
+
+    fun transform(pan: Offset, zoom: Float, view: Size, image: Size): ImageZoom =
+        ImageZoom((scale * zoom).coerceIn(1f, 6f), offset + pan).within(view, image)
+
+    /** Pans only as far as the letterboxed picture itself overflows the view. */
+    private fun within(view: Size, image: Size): ImageZoom {
+        val fit = minOf(view.width / image.width, view.height / image.height)
+        val x = maxOf(0f, (image.width * fit * scale - view.width) / 2)
+        val y = maxOf(0f, (image.height * fit * scale - view.height) / 2)
+        return copy(offset = Offset(offset.x.coerceIn(0f - x, x), offset.y.coerceIn(0f - y, y)))
+    }
+}
+
 @Composable
 private fun FullScreenImage(name: String, image: ImageBitmap, onClose: () -> Unit) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        var scale by remember { mutableFloatStateOf(1f) }
-        var offsetX by remember { mutableFloatStateOf(0f) }
-        var offsetY by remember { mutableFloatStateOf(0f) }
+        var zoomed by remember { mutableStateOf(ImageZoom()) }
+        val picture = Size(image.width.toFloat(), image.height.toFloat())
         Box(Modifier.fillMaxSize().background(Color.Black)) {
+            // The gestures sit outside the layer, so their positions stay put while the picture zooms and pans.
             Image(image, name, Modifier.fillMaxSize()
-                .pointerInput(Unit) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        scale = (scale * zoom).coerceIn(1f, 6f)
-                        if (scale == 1f) { offsetX = 0f; offsetY = 0f } else { offsetX += pan.x; offsetY += pan.y }
-                    }
-                }
-                .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offsetX, translationY = offsetY),
+                .pointerInput(image) { detectTapGestures(onDoubleTap = { tap -> zoomed = zoomed.doubleTap(tap, size.toSize(), picture) }) }
+                .pointerInput(image) { detectTransformGestures { _, pan, zoom, _ -> zoomed = zoomed.transform(pan, zoom, size.toSize(), picture) } }
+                .graphicsLayer { scaleX = zoomed.scale; scaleY = zoomed.scale; translationX = zoomed.offset.x; translationY = zoomed.offset.y },
                 contentScale = ContentScale.Fit)
             Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp)) { TfIconButton(Icons.Default.Close, "Close image", onClose, tint = Color.White) }
         }

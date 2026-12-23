@@ -7,6 +7,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -80,6 +82,25 @@ class InlineImageUiTest {
         compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("screenshot.png").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription("screenshot.png").performClick()
         compose.onNodeWithContentDescription("Close image").assertExists()
+    }
+
+    @Test fun doubleTapZoomsTheFullScreenImageAndBackWithoutClosingIt() {
+        val client = ImageClient(fixturePng(200, 100))
+        compose.setContent { TrefoilTheme { CompositionLocalProvider(LocalFileDownloadUi provides ui(client)) { InlineOrCard(shot) } } }
+        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("screenshot.png").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("screenshot.png").performClick()
+        val full = compose.onNode(hasContentDescription("screenshot.png") and hasAnyAncestor(isDialog()))
+        // A point in the black letterbox that the zoomed picture covers.
+        fun letterbox() = compose.onNode(isDialog()).captureToImage().toPixelMap().let { it[it.width / 2, it.height / 2 - it.width * 2 / 5] }
+        assertEquals(Color.Black, letterbox())
+        full.performTouchInput { doubleClick(center) }
+        compose.waitForIdle()
+        assertNotEquals(Color.Black, letterbox())
+        full.performTouchInput { doubleClick(center) }
+        compose.waitForIdle()
+        assertEquals(Color.Black, letterbox())
+        compose.onNodeWithContentDescription("Close image").performClick()
+        compose.onNodeWithContentDescription("Close image").assertDoesNotExist()
     }
 
     @Test fun failureFallsBackToDownloadCard() {
