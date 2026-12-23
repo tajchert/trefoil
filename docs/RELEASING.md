@@ -1,5 +1,13 @@
 # Android releases
 
+Release `0.40.0` (`versionCode = 65`) follows T3 Code nightly `513119bf6`. A typed answer returns to the thread's draft when
+its question closes unanswered. Every final answer of a turn stays out of "Worked for", tool output the server deleted says
+so instead of offering a load, and the `:::` lines around Codex questions are hidden. Changed-file kinds and the diff file
+order match upstream (code, tests, then generated files, no test pairing), and slash search ignores Latin accents.
+Double-tap zooms a full-screen image, and long model names wrap. The sparse settings digest is `9c842a490d248ee8`; other
+servers send full settings. Checked with unit tests, lint, screenshot tests and a droidsim launch, not against a live T3
+server.
+
 Release `0.39.0` (`versionCode = 64`) adds features from T3 Code nightly `9b7e660fe`. An agent's secret and feedback
 requests are answered from cards in the thread. A known API key pasted into a thread's composer can be saved privately on
 the server machine instead of being sent as text. A stopped or failed run can be resumed, and a thread forked with `/fork`
