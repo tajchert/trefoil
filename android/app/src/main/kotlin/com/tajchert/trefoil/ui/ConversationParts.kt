@@ -304,7 +304,9 @@ private fun WorkEntryDetail(activity: ToolActivity, canLoadActivity: Boolean, on
             }
             if (copyText.isNotBlank()) TfIconButton(Icons.Default.ContentCopy, "Copy activity", { clipboard.setText(AnnotatedString(copyText)) }, Modifier.size(32.dp), iconSize = 14.dp, tint = c.muted)
         }
-        if (activity.outputExpired) Text("Output is no longer available.", style = MaterialTheme.typography.bodySmall, color = c.muted)
+        // A shortened body can outlive the full one, so say which of the two is gone.
+        val shortened = listOf(activity.output, activity.diffStr, activity.newStr, activity.searchResults).any { !it.isNullOrBlank() }
+        if (activity.outputExpired) Text(if (shortened) "Full output is no longer available." else "Output is no longer available.", style = MaterialTheme.typography.bodySmall, color = c.muted)
         else if (activity.outputOmitted || activity.detailsOmitted || activity.detailTruncated) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(when {
                 activity.detailsOmitted -> "File details are not included in this snapshot."

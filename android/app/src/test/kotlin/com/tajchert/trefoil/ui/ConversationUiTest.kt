@@ -555,6 +555,14 @@ class ConversationUiTest {
         compose.onNodeWithText("Load output").assertDoesNotExist()
     }
 
+    @Test fun expiredOutputNextToAShortenedBodySaysOnlyTheFullOneIsGone() {
+        compose.setContent { MaterialTheme { Conversation(ClientState(selectedThreadId = "fixture", canRead = true, connection = ConnectionStatus.Connected, activities = listOf(
+            ToolActivity("tool", "Search", kind = "dynamic_tool", status = "completed", input = "fixture query", output = "short body", outputExpired = true))), {}, {}, { _, _, _ -> }) } }
+        compose.onNode(clickLabeled("Expand details")).performClick()
+        compose.onNodeWithText("short body").assertExists()
+        compose.onNodeWithText("Full output is no longer available.").assertExists()
+    }
+
     @Test fun structuredCommandDetailsDoNotRepeatTheLegacyAggregate() {
         compose.setContent { MaterialTheme { Conversation(ClientState(selectedThreadId = "fixture", activities = listOf(
             ToolActivity("command", "Run checks", detail = "./fixture-check\n\nfixture-output", kind = "command_execution", status = "completed", input = "./fixture-check", output = "fixture-output", exitCode = 0))), {}, {}, { _, _, _ -> }) } }
