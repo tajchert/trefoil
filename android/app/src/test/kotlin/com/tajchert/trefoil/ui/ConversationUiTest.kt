@@ -503,6 +503,17 @@ class ConversationUiTest {
         compose.onNodeWithText("The result is ready").assertExists()
     }
 
+    @Test fun aCodexQuestionShowsWithoutItsMarkersAndCopiesAsWritten() {
+        val text = "I recommend weekly.\n:::question_for_user{recommend=1}\n\nHow often?\n\n:::"
+        var clipboard: androidx.compose.ui.platform.ClipboardManager? = null
+        compose.setContent { clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+            MaterialTheme { Conversation(ClientState(selectedThreadId = "fixture", messages = listOf(ConversationMessage("a", "assistant", text, ordinal = 0))), {}, {}, { _, _, _ -> }) } }
+        compose.onNodeWithText("How often?", substring = true).assertExists()
+        compose.onAllNodesWithText(":::", substring = true).assertCountEquals(0)
+        compose.onNodeWithContentDescription("Copy response").performClick()
+        compose.runOnIdle { assertEquals(text, clipboard?.getText()?.text) }
+    }
+
     @Test fun failedCommandShowsItsInputOutputAndExitCodeOnceOpened() {
         compose.setContent { MaterialTheme { Conversation(ClientState(selectedThreadId = "fixture", activities = listOf(
             ToolActivity("command", "Run checks", kind = "command_execution", status = "completed", input = "./fixture-check", output = "Fixture failed", exitCode = 2))), {}, {}, { _, _, _ -> }) } }

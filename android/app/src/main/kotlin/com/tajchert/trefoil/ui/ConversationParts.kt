@@ -52,6 +52,8 @@ import com.tajchert.trefoil.ui.adaptive.focusRing
 internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMetadata: Boolean, readAloud: ReadAloudUi? = rememberReadAloud()) {
     val c = Tf.colors
     val user = message.role == "user"
+    // What is drawn and read aloud; Copy and Share keep the message as written.
+    val shownText = remember(message.text, user) { if (user) message.text else blankCodexQuestionFences(message.text) }
     val clipboard = LocalClipboardManager.current
     val layout = LocalConversationLayout.current
     // Wide column: the bubble shrink-wraps up to its cap at the column's end; files sit under it (user) or at prose width.
@@ -69,7 +71,7 @@ internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMeta
                 }
             }
         } else {
-            MarkdownContent(message.text, Modifier.fillMaxWidth())
+            MarkdownContent(shownText, Modifier.fillMaxWidth())
         }
         MessageFileCards(message, cardWidth)
         if (message.streaming) Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -86,7 +88,7 @@ internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMeta
                         if (message.text.isNotBlank()) { val context = androidx.compose.ui.platform.LocalContext.current
                             TfIconButton(Icons.Default.Share, "Share response", { shareText(context, message.text) }, iconSize = 15.dp, tint = c.muted) }
                         // On-device speech only (see readaloud/); the message text goes to the local engine and nowhere else.
-                        if (message.text.isNotBlank()) ReadAloudButton(message.id, message.text, readAloud, c.muted)
+                        if (message.text.isNotBlank()) ReadAloudButton(message.id, shownText, readAloud, c.muted)
                         val onCite = LocalAssistantCiting.current.onCite
                         if (onCite != null && message.text.isNotBlank()) TfIconButton(TfIcons.Quote, stringResource(R.string.citation_cite_action), { onCite(message) }, iconSize = 15.dp, tint = c.muted)
                         LocalForkReply.current?.takeIf { it.messageId == message.id }?.let { fork ->
