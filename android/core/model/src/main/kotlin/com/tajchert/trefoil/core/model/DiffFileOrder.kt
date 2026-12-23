@@ -1,50 +1,18 @@
-// Adapted from T3 Code (MIT), packages/client-runtime/src/diffFileOrder.ts @ 59b69dff53
+// Adapted from T3 Code (MIT), packages/client-runtime/src/diffFileOrder.ts @ 513119bf6d
 package com.tajchert.trefoil.core.model
 
-/*
- * Review order from paths alone: source files, then tests (after the source they cover), then generated files, regrouped
- * so each directory stays contiguous.
- *
- * Dropped from upstream: the import graph. Upstream reads the added and removed lines of each source file to put
- * dependencies before dependents; that needs file contents and a per-language specifier resolver, and Trefoil orders
- * before it parses anything. Without imports the source tier falls back to path order, which is what upstream does for
- * files that import nothing in the diff. Everything else (tiers, test pairing, tree regrouping, kept duplicates) is
- * ported as is.
- */
+private val LAST_TIER_PATH = Regex("""(?:^|/)(?:__snapshots__|dist|build|vendor)/|\.snap$""")
 
-private enum class DiffFileTier { Source, Test, Generated }
-
-private val GENERATED_FILE_NAMES = setOf(
-    "pnpm-lock.yaml", "yarn.lock", "package-lock.json", "npm-shrinkwrap.json", "bun.lock", "bun.lockb", "deno.lock",
-    "Cargo.lock", "go.sum", "gradle.lockfile", "composer.lock", "Gemfile.lock", "packages.lock.json", "Pipfile.lock",
-    "poetry.lock", "uv.lock", "flake.lock", "Podfile.lock", "pubspec.lock", "mix.lock",
-)
-private val GENERATED_DIRECTORIES = setOf("__snapshots__", "__generated__", "dist", "build", "vendor")
-private val TEST_DIRECTORIES = setOf("__tests__", "tests", "test")
-private val GENERATED_INFIX = Regex("""\.generated\.""")
-private val TEST_INFIX = Regex("""\.(?:test|spec)\.""")
-private val TEST_SUFFIX = Regex("""\.(?:test|spec)\..*$""")
-
-private fun diffFileTier(path: String): DiffFileTier {
-    val segments = path.split('/')
-    val name = segments.last()
-    val directories = segments.subList(0, segments.size - 1)
-    if (name in GENERATED_FILE_NAMES || name.endsWith(".snap") || name.endsWith(".min.js") || name.endsWith(".min.css") ||
-        GENERATED_INFIX.containsMatchIn(name) || directories.any { it in GENERATED_DIRECTORIES }
-    ) {
-        return DiffFileTier.Generated
+/** Source files (0), then tests (1), then generated files (2). */
+private fun reviewTier(path: String): Int {
+    // Build output and snapshots go last even when the breakdown counts them as code or test fixtures.
+    if (LAST_TIER_PATH.containsMatchIn(path)) return 2
+    return when (classifyChangedFile(path)) {
+        ChangedFileKind.Generated -> 2
+        ChangedFileKind.Tests, ChangedFileKind.Mocks -> 1
+        ChangedFileKind.Code, ChangedFileKind.Docs -> 0
     }
-    if (TEST_INFIX.containsMatchIn(name) || directories.any { it in TEST_DIRECTORIES }) return DiffFileTier.Test
-    return DiffFileTier.Source
 }
-
-private fun stripExtension(path: String): String {
-    val dot = path.lastIndexOf('.')
-    val slash = path.lastIndexOf('/')
-    return if (dot > slash) path.substring(0, dot) else path
-}
-
-private fun baseName(path: String): String = stripExtension(path.substringAfterLast('/'))
 
 // ICU orders punctuation before digits before letters, and compares letters case-insensitively first.
 private const val ICU_PUNCTUATION = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$"
@@ -71,40 +39,15 @@ private val pathCollator = Comparator<String> { left, right ->
     0
 }
 
-// `a.logic.test.ts` covers `a.logic.ts` while `a.browser.test.ts` covers `a.ts`, so the longest dotted prefix that names a
-// source file wins, and a source beside the test wins over a same-named one in another folder.
-private fun testedSourcePosition(path: String, sourcePositions: Map<String, Int>, pathPositions: Map<String, Int>): Int {
-    val directory = path.substring(0, path.lastIndexOf('/') + 1)
-    val name = path.substringAfterLast('/').replace(TEST_SUFFIX, "")
-    return longestPrefixPosition(name) { pathPositions[directory + it] }
-        ?: longestPrefixPosition(name) { sourcePositions[it] }
-        ?: Int.MAX_VALUE
-}
-
-private inline fun longestPrefixPosition(name: String, positionOf: (String) -> Int?): Int? {
-    var prefix = name
-    while (true) {
-        positionOf(prefix)?.let { return it }
-        val dot = prefix.lastIndexOf('.')
-        if (dot <= 0) return null
-        prefix = prefix.substring(0, dot)
+/** Keeps each directory's files together, in the order each entry first appears. */
+private fun groupByDirectory(paths: List<String>, depth: Int = 0): List<String> {
+    val groups = LinkedHashMap<String, MutableList<String>>()
+    for (path in paths) {
+        val segments = path.split('/')
+        val key = if (segments.size > depth + 1) "${segments[depth]}/" else segments[depth]
+        groups.getOrPut(key) { mutableListOf() }.add(path)
     }
-}
-
-private fun orderByTier(paths: Collection<String>): List<String> {
-    val tiers = paths.associateWith { diffFileTier(it) }
-    val orderedSource = paths.filter { tiers[it] == DiffFileTier.Source }.sortedWith(pathCollator)
-    val sourcePositions = HashMap<String, Int>()
-    val pathPositions = HashMap<String, Int>()
-    orderedSource.forEachIndexed { index, path ->
-        sourcePositions.putIfAbsent(baseName(path), index)
-        pathPositions[stripExtension(path)] = index
-    }
-    val orderedTests = paths.filter { tiers[it] == DiffFileTier.Test }.sortedWith(
-        compareBy<String> { testedSourcePosition(it, sourcePositions, pathPositions) }.thenComparator { a, b -> pathCollator.compare(a, b) },
-    )
-    val orderedGenerated = paths.filter { tiers[it] == DiffFileTier.Generated }.sortedWith(pathCollator)
-    return orderedSource + orderedTests + orderedGenerated
+    return groups.flatMap { (key, group) -> if (key.endsWith('/')) groupByDirectory(group, depth + 1) else group }
 }
 
 /** Where each file, and each directory (with a trailing slash), first appears in [paths]. */
@@ -122,37 +65,12 @@ fun diffFileTreePositions(paths: List<String>): Map<String, Int> {
     return positions
 }
 
-private fun orderLikeTree(paths: List<String>): List<String> {
-    val positions = diffFileTreePositions(paths)
-    val keyed = paths.map { path ->
-        val key = ArrayList<Int>()
-        var directory = ""
-        val segments = path.split('/')
-        for (segment in segments.subList(0, segments.size - 1)) {
-            directory += "$segment/"
-            key.add(positions.getValue(directory))
-        }
-        key.add(positions.getValue(path))
-        path to key
-    }
-    return keyed.sortedWith { (_, left), (_, right) ->
-        val length = minOf(left.size, right.size)
-        for (index in 0 until length) {
-            val difference = left[index] - right[index]
-            if (difference != 0) return@sortedWith difference
-        }
-        left.size - right.size
-    }.map { it.first }
-}
-
 /**
- * Review order shared by every client: tests after their source, generated files last, then regrouped so each directory
- * stays contiguous and a file tree built from [diffFileTreePositions] lists files in the same order. A path listed twice
- * (a type change is a delete and an add under one path) keeps both entries, adjacent.
+ * Review order shared by every client: source, then tests, then generated files, each by path, with every directory kept
+ * together so the list matches a file tree built from [diffFileTreePositions]. It reads paths only, never imports. A path
+ * listed twice (a type change is a delete and an add under one path) keeps both entries, adjacent.
  */
 fun orderDiffFilesForReview(paths: List<String>): List<String> {
-    val counts = LinkedHashMap<String, Int>()
-    for (path in paths) counts[path] = (counts[path] ?: 0) + 1
-    val ordered = orderLikeTree(orderByTier(counts.keys))
-    return ordered.flatMap { path -> List(counts.getValue(path)) { path } }
+    val tiers = paths.associateWith(::reviewTier)
+    return groupByDirectory(paths.sortedWith(compareBy<String> { tiers.getValue(it) }.then(pathCollator)))
 }
