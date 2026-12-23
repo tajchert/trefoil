@@ -124,7 +124,8 @@ internal fun foldConversationTimeline(
                 work.none { it.kind == "error" && it.parentItemId == null })
     }.keys
     fun hidden(entry: ConversationEntry): Boolean = entry.runId in foldable && when (entry) {
-        is ConversationEntry.Message -> entry.message.role == "assistant" && entry.message.remoteFiles().isEmpty() && entry.key != finalByRun[entry.runId]?.key
+        // T3 `finalAnswerIds`: a turn can answer more than once (a steer, a wake), and every final answer stays.
+        is ConversationEntry.Message -> entry.message.role == "assistant" && entry.message.phase != "final_answer" && entry.message.remoteFiles().isEmpty() && entry.key != finalByRun[entry.runId]?.key
         is ConversationEntry.Activities -> entry.activities.none { it.standalone }
         is ConversationEntry.HtmlRender, is ConversationEntry.Work -> false
     }

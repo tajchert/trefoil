@@ -115,6 +115,8 @@ data class ConversationMessage(
     val linkedSender: Boolean = false,
     /** T3 `linkedSender.environmentId`: the linked environment that sent it. */
     val linkedSenderEnvironmentId: String? = null,
+    /** Assistant messages only: T3 `phase` (`commentary`, `partial_answer`, `final_answer`), when the provider reports one. */
+    val phase: String? = null,
 )
 data class ToolActivity(
     val id: String, val title: String, val detail: String = "",

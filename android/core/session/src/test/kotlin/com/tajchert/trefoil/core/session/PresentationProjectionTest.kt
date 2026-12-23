@@ -30,6 +30,14 @@ class PresentationProjectionTest {
         assertEquals(listOf("open"), shown.requests.map { it.id })
     }
 
+    @Test fun assistantPhaseComesFromItsTurnItemWithOrWithoutTheMessageRecord() {
+        val rows = """[{"position":0,"item":{"id":"i1","type":"assistant_message","messageId":"m1","text":"One","phase":"final_answer"}},
+            {"position":1,"item":{"id":"i2","type":"assistant_message","messageId":"m2","text":"Two","phase":"commentary"}},
+            {"position":2,"item":{"id":"i3","type":"assistant_message","messageId":"m3","text":"Three"}}]"""
+        val messages = conversationMessages(fixture("""{"messages":[{"id":"m1","role":"assistant","text":"One"}],"visibleTurnItems":$rows}"""))
+        assertEquals(listOf("final_answer", "commentary", null), messages.map { it.phase })
+    }
+
     @Test fun toolImageCapAndRevisionSensitiveIdentity() {
         val blocks = (0..9).joinToString(",") { "{\"type\":\"image\",\"mimeType\":\"image/jpeg\",\"data\":\"hidden\"}" }
         val first = toolActivities(fixture("""{"turnItems":[{"id":"i","type":"dynamic_tool","revision":"r1","output":[$blocks]}]}""")).single()

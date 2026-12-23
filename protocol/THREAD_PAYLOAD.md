@@ -59,6 +59,11 @@ subagent with a blank marked prompt or result) is not applied: the event falls b
 snapshot): `projection.messages` omits completed assistant messages whose items are outside the window. The client already
 falls back to item text when a message record is missing; user messages (used by runs and the queue) are not pruned.
 
+## Turn item fields shown in the timeline
+
+- `assistant_message.phase` (optional: `commentary`, `partial_answer`, `final_answer`; T3 `7b21218adc`): every `final_answer`
+  of a settled turn stays outside "Worked for". A turn without phases keeps its last message only.
+
 ## Bounded ETag
 
 A `/bounded` 200 carries `etag: W/"tbs-<first 32 hex of sha256(response JSON)>"` and `cache-control: private, no-cache`. A
