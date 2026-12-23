@@ -281,6 +281,20 @@ fun WorkGroup_TruncatedNotification_Light() = WorkFrame { WorkGroup(listOf(trunc
 @Composable
 fun WorkGroup_TruncatedNotification_Dark() = WorkFrame(dark = true) { WorkGroup(listOf(truncatedNotification), canLoadActivity = true, initiallyExpanded = true) }
 
+/** A tool call whose output the server deleted (`outputExpired`): the call stays, with nothing to load. */
+private val expiredOutput = ToolActivity("a-expired", "search_docs", kind = "dynamic_tool", status = "completed", runId = "r",
+    input = "screenshot testing", outputOmitted = true, outputExpired = true)
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = W, heightDp = 120)
+@Composable
+fun WorkGroup_ExpiredOutput_Light() = WorkFrame { WorkGroup(listOf(expiredOutput), canLoadActivity = true, initiallyExpanded = true) }
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = W, heightDp = 120, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun WorkGroup_ExpiredOutput_Dark() = WorkFrame(dark = true) { WorkGroup(listOf(expiredOutput), canLoadActivity = true, initiallyExpanded = true) }
+
 @PreviewTest
 @Preview(showBackground = true, widthDp = W, heightDp = 220)
 @Composable

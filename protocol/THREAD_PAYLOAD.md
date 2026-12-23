@@ -63,6 +63,9 @@ falls back to item text when a message record is missing; user messages (used by
 
 - `assistant_message.phase` (optional: `commentary`, `partial_answer`, `final_answer`; T3 `7b21218adc`): every `final_answer`
   of a settled turn stays outside "Worked for". A turn without phases keeps its last message only.
+- `dynamic_tool.outputExpired: true` (T3 `82b9c81219`): the server deleted the output. The row says "Output is no longer
+  available." and offers no load. `orchestration.getTurnItem` answering `{item: null}`, for any item type, means the same; any
+  other missing or mismatched reply is still a failed read.
 
 ## Bounded ETag
 

@@ -151,6 +151,8 @@ data class ToolActivity(
     val detailTruncated: Boolean = false,
     /** `system_notice` items only: T3 `mcpSignIn`, an MCP server of the agent waiting for an OAuth sign-in. */
     val mcpSignIn: McpSignInTarget? = null,
+    /** T3 `outputExpired`, or a detail read that found no item: the omitted body is gone from the server and cannot be loaded. */
+    val outputExpired: Boolean = false,
 )
 /**
  * The MCP server a `system_notice` asks to sign in to (T3 `mcpSignIn.server`), with the notice's thread and provider

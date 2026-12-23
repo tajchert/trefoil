@@ -577,6 +577,31 @@ class RetainedSessionTest {
         }
     }
 
+    @Test fun aNullItemMeansTheOutputIsGoneAndAMissingOneIsAFailure() = runBlocking {
+        Fixture().use { f ->
+            f.shell(f.connect()); f.client.selectThread("working")
+            val stream = withTimeout(30_000) { f.threads.receive() }
+            f.chunk(stream, omittedSnapshot)
+            val failed = async { runCatching { f.client.loadActivity("command") } }
+            val (socket, request) = withTimeout(30_000) { f.itemReads.receive() }
+            socket.send("""{"_tag":"Exit","requestId":"${request.string("id")}","exit":{"_tag":"Success","value":{}}}""")
+            assertTrue(failed.await().isFailure)
+            assertFalse(f.client.state.value.activities.single().outputExpired)
+            val load = async { f.client.loadActivity("command") }
+            val second = withTimeout(30_000) { f.itemReads.receive() }
+            second.first.send("""{"_tag":"Exit","requestId":"${second.second.string("id")}","exit":{"_tag":"Success","value":{"item":null}}}""")
+            load.await()
+            assertTrue(f.client.state.value.activities.single().outputExpired)
+            assertEquals("test", f.client.state.value.activities.single().input)
+            // The same revision again stays settled; nothing is read twice.
+            f.chunk(stream, omittedSnapshot)
+            assertTrue(f.client.state.value.activities.single().outputExpired)
+            assertTrue(runCatching { f.client.loadActivity("command") }.isFailure)
+            assertTrue(f.itemReads.tryReceive().isFailure)
+            assertTrue(f.otherCalls.tryReceive().isFailure)
+        }
+    }
+
     @Test fun inheritedActivityReadsUseItsExplicitOwnerAndPreserveTheVisiblePosition() = runBlocking {
         Fixture().use { f ->
             f.shell(f.connect()); f.client.selectThread("working")

@@ -274,7 +274,7 @@ internal fun entryDescription(label: String, failed: Boolean, stale: Boolean, st
 internal fun ToolActivity.hasExpandableDetail(): Boolean =
     listOf(input, output, diffStr, oldStr, newStr, searchResults, failure).any { !it.isNullOrBlank() } ||
         (detail.isNotBlank() && !((kind == "checkpoint" || title.equals("checkpoint", true)) && detail.trim().equals("completed", true))) ||
-        outputOmitted || detailsOmitted || detailTruncated || (exitCode != null && exitCode != 0)
+        outputOmitted || detailsOmitted || detailTruncated || outputExpired || (exitCode != null && exitCode != 0)
 
 @Composable
 private fun WorkEntryDetail(activity: ToolActivity, canLoadActivity: Boolean, onLoadActivity: (String) -> Unit) {
@@ -304,7 +304,8 @@ private fun WorkEntryDetail(activity: ToolActivity, canLoadActivity: Boolean, on
             }
             if (copyText.isNotBlank()) TfIconButton(Icons.Default.ContentCopy, "Copy activity", { clipboard.setText(AnnotatedString(copyText)) }, Modifier.size(32.dp), iconSize = 14.dp, tint = c.muted)
         }
-        if (activity.outputOmitted || activity.detailsOmitted || activity.detailTruncated) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (activity.outputExpired) Text("Output is no longer available.", style = MaterialTheme.typography.bodySmall, color = c.muted)
+        else if (activity.outputOmitted || activity.detailsOmitted || activity.detailTruncated) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(when {
                 activity.detailsOmitted -> "File details are not included in this snapshot."
                 activity.detailTruncated -> "This notification is shortened in this snapshot."

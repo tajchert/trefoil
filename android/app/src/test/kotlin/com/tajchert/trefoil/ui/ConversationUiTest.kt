@@ -546,6 +546,15 @@ class ConversationUiTest {
         compose.runOnIdle { assertEquals(listOf("command"), loads) }
     }
 
+    @Test fun expiredOutputSaysSoWithoutALoadButton() {
+        compose.setContent { MaterialTheme { Conversation(ClientState(selectedThreadId = "fixture", canRead = true, connection = ConnectionStatus.Connected, activities = listOf(
+            ToolActivity("tool", "Search", kind = "dynamic_tool", status = "completed", input = "fixture query", outputOmitted = true, outputExpired = true))), {}, {}, { _, _, _ -> }) } }
+        compose.onNode(clickLabeled("Expand details")).performClick()
+        compose.onNodeWithText("fixture query").assertExists()
+        compose.onNodeWithText("Output is no longer available.").assertExists()
+        compose.onNodeWithText("Load output").assertDoesNotExist()
+    }
+
     @Test fun structuredCommandDetailsDoNotRepeatTheLegacyAggregate() {
         compose.setContent { MaterialTheme { Conversation(ClientState(selectedThreadId = "fixture", activities = listOf(
             ToolActivity("command", "Run checks", detail = "./fixture-check\n\nfixture-output", kind = "command_execution", status = "completed", input = "./fixture-check", output = "fixture-output", exitCode = 0))), {}, {}, { _, _, _ -> }) } }

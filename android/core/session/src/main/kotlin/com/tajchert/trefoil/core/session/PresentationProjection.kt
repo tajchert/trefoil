@@ -356,7 +356,9 @@ internal fun truncatedCommandNotificationPrefix(item: JsonObject): String? {
 private val truncatedCommandSummary = Regex("""^Command "(.+)…" (?:finished|failed|was stopped|updated)(?: \(exit -?\d+\))?$""")
 
 /** A detail read is needed: omitted command/tool output, stripped file bodies, or a truncated notification. */
-internal fun activityDetailsOmitted(item: JsonObject): Boolean =
+internal fun activityDetailsOmitted(item: JsonObject): Boolean = !item.jsonLiteralTrue("outputExpired") && detailsWithheld(item)
+
+private fun detailsWithheld(item: JsonObject): Boolean =
     (item["outputOmitted"] as? JsonPrimitive)?.booleanOrNull == true || fileDetailsOmitted(item) || notificationDetailTruncated(item)
 
 /** Replace only the fetched body; position, execution identity and current lifecycle remain authoritative. */
@@ -369,7 +371,7 @@ internal fun hydrateActivityProjection(projection: JsonObject, itemId: String, f
         // The full read is untruncated; drop the snapshot's flag unless the reply repeats it.
         // The item as the stream sent it, so a persisted window drops the fetched body ([withoutFetchedDetails]).
         val base = item["_trefoilBase"] as? JsonObject ?: item
-        return JsonObject(item.filterKeys { it != "detailTruncated" } + fullItem.filterKeys { it !in metadata } + mapOf(
+        return JsonObject(item.filterKeys { it != "detailTruncated" && it != "outputExpired" } + fullItem.filterKeys { it !in metadata } + mapOf(
             "outputOmitted" to JsonPrimitive(false), "_trefoilDetailsLoaded" to JsonPrimitive(true),
             "_trefoilCompactInput" to compactInput, "_trefoilBase" to base,
         ))
@@ -390,6 +392,10 @@ internal fun hydrateActivityProjection(projection: JsonObject, itemId: String, f
         }
     })
 }
+
+/** [itemId] once `orchestration.getTurnItem` answered with no item: its body is no longer available (T3 `unavailable`). */
+internal fun expireActivityProjection(projection: JsonObject, itemId: String): JsonObject =
+    hydrateActivityProjection(projection, itemId, JsonObject(mapOf("outputExpired" to JsonPrimitive(true))))
 
 /**
  * [projection] with every body read by `orchestration.getTurnItem` ([hydrateActivityProjection]) put back to the item the
@@ -431,7 +437,8 @@ internal fun retainHydratedActivities(incoming: JsonObject, previous: JsonObject
         val current = incomingItems[old.string("id")]
         val compactInput = old["_trefoilCompactInput"] as? JsonObject ?: old
         if (current != null && identity.all { (if (it == "input") compactInput else old)[it] == current[it] } &&
-            activityDetailsOmitted(current)) {
+            // A body read before the server deleted it stays readable.
+            (activityDetailsOmitted(current) || current.jsonLiteralTrue("outputExpired"))) {
             next = hydrateActivityProjection(next, current.string("id"), old)
         }
     }
@@ -594,7 +601,8 @@ internal fun toolActivities(projection: JsonObject, items: List<JsonObject> = pr
             input = if (htmlRender != null) null else item.detailText("input") ?: item.detailText("pattern") ?: item.detailText("patterns"),
             output = output, exitCode = (item["exitCode"] as? JsonPrimitive)?.intOrNull,
             outputIndicatesFailure = (item["outputIndicatesFailure"] as? JsonPrimitive)?.booleanOrNull,
-            outputOmitted = (item["outputOmitted"] as? JsonPrimitive)?.booleanOrNull == true,
+            outputOmitted = (item["outputOmitted"] as? JsonPrimitive)?.booleanOrNull == true || item.jsonLiteralTrue("outputExpired"),
+            outputExpired = item.jsonLiteralTrue("outputExpired"),
             detailsOmitted = fileDetailsOmitted(item),
             fileName = item.optionalText("fileName"), diffStr = item.detailText("diffStr") ?: item.objects("changes").mapNotNull { it.detailText("diffStr") }.takeIf { it.isNotEmpty() }?.joinToString("\n\n"),
             oldStr = item.detailText("oldStr"), newStr = item.detailText("newStr"),

@@ -3052,11 +3052,17 @@ class T3Client(
         fun current() = captured.generation == generation && captured.selection == threadGeneration &&
             captured.revision == projectionRevision && state.value.selectedThreadId == captured.threadId &&
             state.value.connection == ConnectionStatus.Connected && threadReady
-        val full = rpc("orchestration.getTurnItem", buildJsonObject {
+        val reply = rpc("orchestration.getTurnItem", buildJsonObject {
             put("threadId", sourceThreadId); put("itemId", sourceItemId)
-        }, captured.generation, guard = ::current).jsonObject["item"] as? JsonObject ?: error("Activity details are unavailable")
+        }, captured.generation, guard = ::current).jsonObject["item"]
         synchronized(lifecycleLock) {
             check(current()) { "Activity changed; load its details again" }
+            // T3 answers `item: null` for a body it no longer keeps: a settled fact, not a failure.
+            if (reply == JsonNull) {
+                applyProjection(expireActivityProjection(projection, itemId), captured.threadId, authoritative = false)
+                return
+            }
+            val full = reply as? JsonObject ?: error("Activity details are unavailable")
             check(full.string("id") == sourceItemId && full.string("type") == captured.item.string("type") &&
                 (full["outputOmitted"] as? JsonPrimitive)?.booleanOrNull != true &&
                 (full["detailTruncated"] as? JsonPrimitive)?.booleanOrNull != true) { "Activity details are unavailable" }

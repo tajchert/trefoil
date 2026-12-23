@@ -38,6 +38,15 @@ class PresentationProjectionTest {
         assertEquals(listOf("final_answer", "commentary", null), messages.map { it.phase })
     }
 
+    @Test fun expiredOutputIsNotOfferedForLoadingButABodyReadEarlierStays() {
+        val omitted = """{"id":"i","type":"dynamic_tool","status":"completed","input":"q","outputOmitted":true}"""
+        val expired = fixture("""{"turnItems":[${omitted.replace("\"outputOmitted\"", "\"outputExpired\":true,\"outputOmitted\"")}]}""")
+        assertFalse(activityDetailsOmitted(expired.objects("turnItems").single()))
+        toolActivities(expired).single().let { assertTrue(it.outputExpired); assertTrue(it.outputOmitted) }
+        val loaded = hydrateActivityProjection(fixture("{\"turnItems\":[$omitted]}"), "i", fixture("""{"id":"i","type":"dynamic_tool","output":"Full"}"""))
+        toolActivities(retainHydratedActivities(expired, loaded)).single().let { assertEquals("Full", it.output); assertFalse(it.outputExpired) }
+    }
+
     @Test fun toolImageCapAndRevisionSensitiveIdentity() {
         val blocks = (0..9).joinToString(",") { "{\"type\":\"image\",\"mimeType\":\"image/jpeg\",\"data\":\"hidden\"}" }
         val first = toolActivities(fixture("""{"turnItems":[{"id":"i","type":"dynamic_tool","revision":"r1","output":[$blocks]}]}""")).single()
