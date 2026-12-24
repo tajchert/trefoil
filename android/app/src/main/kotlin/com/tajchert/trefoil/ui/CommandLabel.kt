@@ -167,6 +167,7 @@ private class ShellLexer(private val source: String) {
             char == '\n' -> { if (!operator(";", 1)) return false; at = skipHeredocs(heredocs, at) }
             char.isWhitespace() -> { endWord(); at++ }
             char == '#' && !started -> at = source.indexOf('\n', at).let { if (it < 0) source.length else it }
+            inTest && !quoted && char in ";&|)" && text.contentEquals("]]") -> endWord() // `]];` closes the test; the operator is read next.
             inTest -> { append(char); at++ }
             char == ';' -> return peek(1) != ';' && peek(1) != '&' && operator(";", 1)
             char == '&' -> return when (peek(1)) {
@@ -227,6 +228,7 @@ private class ShellLexer(private val source: String) {
     private fun openParen(): Boolean {
         if (started) {
             if (!text.endsWith("=")) return false // `name()` defines a function; `*(…)` is an extended glob.
+            if (text.contentEquals("=")) substitution = true // zsh `=(…)` runs a command.
             at = skipNested(at + 1, ")")
             append(dynamicMark)
             return at >= 0
@@ -328,6 +330,7 @@ private class ShellLexer(private val source: String) {
                 char == '\'' && inside != 'q' -> { index = source.indexOf('\'', index + 1) + 1; if (index == 0) return -1 }
                 char == '}' && (inside == '}' || inside == 'q') || char == ')' && (inside == ')' || inside == 'a') -> { stack.setLength(stack.length - 1); index++; if (stack.isEmpty()) return index }
                 char == '(' && inside != '}' && inside != 'q' -> { stack.append(inside); index++ }
+                (char == '<' || char == '>') && next == '(' -> { substitution = true; index++ }
                 inside != ')' -> index++
                 char == '#' && source[index - 1].let { it.isWhitespace() || it == ';' || it == '(' } -> index = source.indexOf('\n', index).also { if (it < 0) return -1 }
                 char == '<' && next == '<' && source.getOrNull(index + 2) == '<' -> index += 3

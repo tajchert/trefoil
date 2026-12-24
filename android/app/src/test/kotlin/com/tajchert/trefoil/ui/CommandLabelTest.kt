@@ -209,6 +209,21 @@ class CommandLabelTest {
         assertRan("adb -s emulator-1 shell ls", "Ran adb shell")
     }
 
+    @Test fun testBracketsEndAtAnOperator() {
+        assertRan("[[ -d build ]]; rm -rf build; [[ -f log ]]\ncat log", "Ran rm and cat")
+        assertRan("[[ -d build ]]&& rm -rf build", "Ran rm")
+        assertRan("if [[ -f a ]]; then make; fi", "Ran make")
+        assertRead("[[ -f a ]]; cat a", "Read a")
+    }
+
+    @Test fun nestedCommandsInWordsAreNeverHidden() {
+        listOf(
+            "grep foo =(rm -rf x)", "ls =(rm x)", "a=($(rm x)); cat f", "a=(`rm x`); cat f", "a=(<(rm x)); cat f",
+            "cat \${a:-$(rm x)} f", "echo \"\${a:-`rm x`}\"; cat f", "echo $(( $(rm x) )); cat f", "(( a = $(rm x) )); cat f", "echo `rm x`; cat f",
+        ).forEach { assertEquals(it, CommandAction.Run, commandLabel(it)?.action ?: CommandAction.Run) ; assertFalse(it, commandLabel(it)?.text == "Listed files") }
+        assertRead("a=(one two); cat f", "Read f")
+    }
+
     @Test fun labelsStayOneBoundedLine() {
         assertSearch("grep 'a\n  b' f", "Searched “a b” in f")
         val long = commandLabel("rg '${"word ".repeat(100)}'")!!.text
