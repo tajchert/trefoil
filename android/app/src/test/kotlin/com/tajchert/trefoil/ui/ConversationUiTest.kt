@@ -63,7 +63,7 @@ class ConversationUiTest {
     @Test fun commandRowShowsItsLabelAndOpensTheFullCommand() {
         val read = ToolActivity("one", "Run", kind = "command_execution", status = "completed", input = "cd /x && cat notes.md", exitCode = 1)
         compose.setContent { MaterialTheme { WorkGroup(listOf(read)) } }
-        compose.onNode(hasContentDescription("Read notes.md, tool call failed")).assertExists()
+        compose.onNode(hasContentDescription("Ran cat, tool call failed")).assertExists()
         compose.onNode(clickLabeled("Expand details")).performClick()
         compose.onNodeWithText("$ cd /x && cat notes.md").assertIsDisplayed()
     }

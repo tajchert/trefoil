@@ -5,14 +5,14 @@ internal enum class CommandAction { Read, Search, Run }
 internal data class CommandLabel(val text: String, val action: CommandAction)
 
 /**
- * Short label for a shell command: "Read B.kt", "Searched “foo” in a.csv" or "Ran gradlew :app:test". Null when the command
- * cannot be parsed, so the caller shows the command itself.
+ * Short label for a finished shell command: "Read B.kt", "Searched “foo” in a.csv", "Read 3 files and listed files", "Wrote a.py
+ * and ran uv" or "Ran gradlew :app:test". Null when the command cannot be parsed, so the caller shows the command itself.
  *
  * Read and Search are claimed only when every step is known to do just that. Anything that writes, substitutes, loops or uses
- * an option this file does not know is "Ran <program>". Option values are never shown. Runs during composition: one forward
- * pass, no recursion.
+ * an option this file does not know is "Ran <program>". A [failed] command only claims which programs ran, except a search with
+ * [exitCode] 1, which found nothing. Option values are never shown. Runs during composition: one forward pass, no recursion.
  */
-internal fun commandLabel(command: String): CommandLabel? {
+internal fun commandLabel(command: String, failed: Boolean = false, exitCode: Int? = null): CommandLabel? {
     if (command.length > maxParsedCommand) return null
     val lexer = ShellLexer(withoutShellWrapper(command))
     if (!lexer.run()) return null
@@ -20,35 +20,69 @@ internal fun commandLabel(command: String): CommandLabel? {
     val steps = script.steps
     val main = steps.filter { it.kind != StepKind.Noise }
     val plain = !lexer.effects && !lexer.substitution && !script.control && steps.none { it.effects } && main.none { it.conditional }
-    if (plain && main.isNotEmpty()) {
-        if (main.all { it.kind == StepKind.Read }) return CommandLabel(boundedLabel(readLabel(main)), CommandAction.Read)
-        if (main.all { it.kind == StepKind.Search || it.kind == StepKind.Filter }) {
-            val searches = main.filter { it.kind == StepKind.Search }
-            if (searches.isNotEmpty()) return CommandLabel(boundedLabel(searchLabel(searches)), CommandAction.Search)
-        }
+    if (plain) readOnlyLabel(main)?.let { label ->
+        val noMatch = exitCode == 1 && label.action == CommandAction.Search && main.all { it.kind != StepKind.List && it.name != "find" }
+        if (!failed || noMatch) return label.copy(text = boundedLabel(label.text))
     }
     // A step behind `||`, a test or an `if` may not have run: it is named only when nothing else can be.
     val named = main.filter { !it.conditional }.ifEmpty { main }.ifEmpty { if (lexer.substitution) emptyList() else steps }
-    val names = named.mapTo(LinkedHashSet()) { it.name }.toList()
-    val text = when (names.size) {
-        0 -> return null
-        1 -> names[0]
-        2 -> "${names[0]} and ${names[1]}"
-        else -> "${names[0]}, ${names[1]} and ${names.size - 2} more"
+    val writes = if (failed || script.control) emptyList() else named.filter { it.write != null && !it.conditional }
+    val names = (named - writes.toSet()).mapTo(LinkedHashSet()) { it.name }.toList()
+    val text = when {
+        writes.isNotEmpty() -> writeLabel(writes) + when (names.size) {
+            0 -> ""
+            1 -> " and ran ${names[0]}"
+            2 -> " and ran ${names[0]} and ${names[1]}"
+            else -> " and ran ${names[0]} and ${names.size - 1} more"
+        }
+        names.isEmpty() -> return null
+        names.size == 1 -> "Ran ${names[0]}"
+        names.size == 2 -> "Ran ${names[0]} and ${names[1]}"
+        else -> "Ran ${names[0]}, ${names[1]} and ${names.size - 2} more"
     }
-    return CommandLabel(boundedLabel("Ran $text"), CommandAction.Run)
+    return CommandLabel(boundedLabel(text), CommandAction.Run)
+}
+
+/** What proven read-only [steps] did together, or null when one of them is not proven. */
+private fun readOnlyLabel(steps: List<Step>): CommandLabel? {
+    val reads = steps.filter { it.kind == StepKind.Read }
+    val searches = steps.filter { it.kind == StepKind.Search }
+    val lists = steps.any { it.kind == StepKind.List }
+    val filters = steps.count { it.kind == StepKind.Filter }
+    if (reads.size + searches.size + filters + steps.count { it.kind == StepKind.List } != steps.size) return null
+    return when {
+        reads.isEmpty() && searches.isEmpty() -> if (lists) CommandLabel("Listed files", CommandAction.Run) else null
+        searches.isEmpty() && !lists -> CommandLabel(readLabel(reads), CommandAction.Read)
+        reads.isEmpty() && !lists -> CommandLabel(searchLabel(searches), CommandAction.Search)
+        else -> {
+            val parts = listOfNotNull(if (reads.isEmpty()) null else readLabel(reads, maxNames = 1), if (searches.isEmpty()) null else "searched code", if (lists) "listed files" else null)
+            val text = if (parts.size == 3) "${parts[0]}, ${parts[1]} and ${parts[2]}" else parts.joinToString(" and ")
+            CommandLabel(text.replaceFirstChar { it.uppercaseChar() }, if (reads.isEmpty()) CommandAction.Search else CommandAction.Read)
+        }
+    }
 }
 
 private const val maxParsedCommand = 32_768
 private const val maxShownPattern = 60
 
-private fun readLabel(steps: List<Step>): String {
+private fun readLabel(steps: List<Step>, maxNames: Int = 2): String {
     val files = steps.flatMap { it.files }.distinctBy { it.text }
     val names = files.map { it.baseName }
     return when {
         files.any { it.glob } -> "Read files"
-        names.size > 2 || names.distinct().size != names.size -> "Read ${names.size} files"
+        names.size > maxNames || names.distinct().size != names.size -> "Read ${names.size} files"
         else -> "Read ${names.joinToString(" and ")}"
+    }
+}
+
+private fun writeLabel(steps: List<Step>): String {
+    val targets = steps.map { it.write!! }.distinctBy { it.text }
+    val verb = if (steps.all { it.write!!.redirect == Redirect.Append }) "Appended to" else "Wrote"
+    return when {
+        targets.size == 1 -> "$verb ${targets[0].takeIf { it.hasPlainName }?.baseName ?: "a file"}"
+        // Two unknown names may be one file or two.
+        targets.any { it.dynamic } -> "$verb files"
+        else -> "$verb ${targets.size} files"
     }
 }
 
@@ -68,11 +102,13 @@ private fun searchLabel(steps: List<Step>): String {
 /** Stands for text only the shell knows (`$var`, `$(…)`), so a name containing it is never shown. */
 private const val dynamicMark = '\u0000'
 
-/** One shell word with its quotes removed. [input] marks the file of a `< file` redirection. */
-private class Word(val text: String, val quoted: Boolean = false, val glob: Boolean = false, val input: Boolean = false) {
+/** One shell word with its quotes removed. [redirect] marks a redirection of standard input or output, not an argument. */
+private class Word(val text: String, val quoted: Boolean = false, val glob: Boolean = false, val redirect: Redirect? = null) {
+    val input: Boolean get() = redirect == Redirect.Read
     val dynamic: Boolean get() = dynamicMark in text
     val baseName: String get() = text.trimEnd('/').substringAfterLast('/')
     /** A real file or folder whose name can be shown. */
+    fun isKeyword(words: Set<String>): Boolean = !quoted && redirect == null && text in words
     val hasPlainName: Boolean get() = baseName.let { it.isNotBlank() && it != "." && it != ".." && it != "-" && dynamicMark !in it && !secretShape.containsMatchIn(it) } &&
         !text.startsWith("/dev/") && !text.startsWith("/proc/")
 }
@@ -80,7 +116,8 @@ private class Word(val text: String, val quoted: Boolean = false, val glob: Bool
 /** A word, or an operator: `;` (also a newline), `&`, `&&`, `||`, `|`, `(`, `)`. */
 private class ShellToken(val word: Word?, val op: String = "")
 
-private enum class Redirect { Read, Write, Ignore }
+/** [Other] is output that ends up somewhere else than a plain `> file` says, [Ignore] never reaches the parser. */
+private enum class Redirect { Read, Write, Append, Heredoc, Other, Ignore }
 
 /** Unlike `shellSegments`, keeps what decides whether a command is a plain read: redirections, substitutions, heredocs and globs. */
 private class ShellLexer(private val source: String) {
@@ -97,6 +134,8 @@ private class ShellLexer(private val source: String) {
     private var quoted = false
     private var glob = false
     private var redirect: Redirect? = null
+    /** The redirection being read writes, unless its target turns out to be harmless. */
+    private var pendingEffects = false
     private var inTest = false
     private val heredocs = mutableListOf<Heredoc>()
 
@@ -132,7 +171,7 @@ private class ShellLexer(private val source: String) {
             char == ';' -> return peek(1) != ';' && peek(1) != '&' && operator(";", 1)
             char == '&' -> return when (peek(1)) {
                 '&' -> operator("&&", 2)
-                '>' -> { endWord(); startRedirect(Redirect.Write, if (peek(2) == '>') 3 else 2) }
+                '>' -> { endWord(); effects = true; if (peek(2) == '>') startRedirect(Redirect.Append, 3) else startRedirect(Redirect.Write, 2) }
                 else -> operator("&", 1)
             }
             char == '|' -> return if (peek(1) == '|') operator("||", 2) else operator("|", if (peek(1) == '&') 2 else 1)
@@ -169,7 +208,7 @@ private class ShellLexer(private val source: String) {
             source[at] == '`' -> { at = skipBackticks(at + 1); if (at < 0) return false }
             next == '(' && peek(2) == '(' -> { at = skipNested(at + 3, "aa"); if (at < 0) return false }
             next == '(' -> { substitution = true; at = skipNested(at + 2, ")"); if (at < 0) return false }
-            next == '{' -> { at = skipNested(at + 2, "}"); if (at < 0) return false }
+            next == '{' -> { at = skipNested(at + 2, braceCloser(at + 2, inQuotes).toString()); if (at < 0) return false }
             next == '\'' && !inQuotes -> {
                 at += 2
                 while (at < source.length && source[at] != '\'') { if (source[at] == '\\') append(source[at++]); if (at < source.length) append(source[at++]) }
@@ -207,19 +246,23 @@ private class ShellLexer(private val source: String) {
             append(dynamicMark)
             return at >= 0
         }
-        if (started && !quoted && text.all { it.isDigit() }) { text.clear(); started = false } // The descriptor in `2>`.
+        var output = char == '>'
+        if (started && !quoted && text.all { it.isDigit() }) { output = output && text.toString() == "1"; text.clear(); started = false } // The descriptor in `2>`.
         endWord()
         return when {
             char == '<' && next == '<' && peek(2) == '<' -> { effects = true; startRedirect(Redirect.Ignore, 3) }
-            char == '<' && next == '<' -> { effects = true; at = readHeredoc(at + 2, heredocs); redirect == null && at >= 0 }
+            char == '<' && next == '<' -> { effects = true; at = readHeredoc(at + 2, heredocs); tokens += ShellToken(Word("", redirect = Redirect.Heredoc)); redirect == null && at >= 0 }
             next == '&' -> {
                 val target = peek(2)
-                if (target == '-' || target?.isDigit() == true) startRedirect(Redirect.Ignore, 2)
-                else startRedirect(if (char == '>') Redirect.Write else Redirect.Ignore, 2)
+                if (target == '-' || target?.isDigit() == true || char == '<') startRedirect(if (output) Redirect.Other else Redirect.Ignore, 2)
+                else { effects = true; startRedirect(Redirect.Write, 2) }
             }
-            char == '<' && next == '>' -> startRedirect(Redirect.Write, 2)
+            char == '<' && next == '>' -> { effects = true; startRedirect(Redirect.Other, 2) }
             char == '<' -> startRedirect(Redirect.Read, 1)
-            else -> startRedirect(Redirect.Write, if (next == '>' || next == '|') 2 else 1)
+            else -> {
+                pendingEffects = true
+                startRedirect(if (!output) Redirect.Ignore else if (next == '>') Redirect.Append else Redirect.Write, if (next == '>' || next == '|') 2 else 1)
+            }
         }
     }
 
@@ -236,20 +279,21 @@ private class ShellLexer(private val source: String) {
         at += length
         if (inTest) return true
         // `name () {` defines a function.
-        if (op == "(" && tokens.lastOrNull()?.word?.let { it.quoted || it.text !in controlWords } == true) return false
+        if (op == "(" && tokens.lastOrNull()?.word?.let { !it.isKeyword(controlWords) } == true) return false
         tokens += ShellToken(null, op)
         return true
     }
 
     private fun endWord() {
         if (!started) return
-        val word = Word(text.toString(), quoted, glob, input = redirect == Redirect.Read)
+        val word = Word(text.toString(), quoted, glob, redirect = redirect)
         text.clear(); started = false; quoted = false; glob = false
         val kind = redirect
         redirect = null
+        if (pendingEffects && word.text !in harmlessTargets) effects = true
+        pendingEffects = false
         if (kind == Redirect.Ignore) return
-        if (kind == Redirect.Write) { if (word.text !in harmlessTargets) effects = true; return }
-        if (!word.quoted && word.text == "[[" && tokens.lastOrNull().let { it?.word == null || it.word.text in controlWords }) inTest = true
+        if (kind == null && !word.quoted && word.text == "[[" && tokens.lastOrNull().let { it?.word == null || it.word.isKeyword(controlWords) }) inTest = true
         else if (inTest && !word.quoted && word.text == "]]") inTest = false
         tokens += ShellToken(word)
     }
@@ -263,12 +307,11 @@ private class ShellLexer(private val source: String) {
 
     /**
      * Index after the construct opened just before [from], or -1. [open] holds the closers still expected, innermost last:
-     * `)` commands, `a` an arithmetic parenthesis, `}` a parameter expansion, `"` a double-quoted string.
+     * `)` commands, `a` an arithmetic parenthesis, `}` a parameter expansion, `q` one where `'` is literal, `"` a double-quoted string.
      */
     private fun skipNested(from: Int, open: String): Int {
         val stack = StringBuilder(open)
         val pending = mutableListOf<Heredoc>()
-        var quotes = 0
         var index = from
         while (index < source.length) {
             val char = source[index]
@@ -279,12 +322,12 @@ private class ShellLexer(private val source: String) {
                 char == '`' -> { index = skipBackticks(index + 1); if (index < 0) return -1 }
                 char == '$' && next == '(' && source.getOrNull(index + 2) == '(' -> { stack.append("aa"); index += 3 }
                 char == '$' && next == '(' -> { substitution = true; stack.append(')'); index += 2 }
-                char == '$' && next == '{' -> { stack.append('}'); index += 2 }
-                char == '"' -> { if (inside == '"') { stack.setLength(stack.length - 1); quotes-- } else { stack.append('"'); quotes++ }; index++ }
+                char == '$' && next == '{' -> { stack.append(braceCloser(index + 2, inside == '"' || inside == 'q')); index += 2 }
+                char == '"' -> { if (inside == '"') stack.setLength(stack.length - 1) else stack.append('"'); index++ }
                 inside == '"' -> index++
-                char == '\'' && (inside != '}' || quotes == 0) -> { index = source.indexOf('\'', index + 1) + 1; if (index == 0) return -1 }
-                char == '}' && inside == '}' || char == ')' && (inside == ')' || inside == 'a') -> { stack.setLength(stack.length - 1); index++; if (stack.isEmpty()) return index }
-                char == '(' && inside != '}' -> { stack.append(inside); index++ }
+                char == '\'' && inside != 'q' -> { index = source.indexOf('\'', index + 1) + 1; if (index == 0) return -1 }
+                char == '}' && (inside == '}' || inside == 'q') || char == ')' && (inside == ')' || inside == 'a') -> { stack.setLength(stack.length - 1); index++; if (stack.isEmpty()) return index }
+                char == '(' && inside != '}' && inside != 'q' -> { stack.append(inside); index++ }
                 inside != ')' -> index++
                 char == '#' && source[index - 1].let { it.isWhitespace() || it == ';' || it == '(' } -> index = source.indexOf('\n', index).also { if (it < 0) return -1 }
                 char == '<' && next == '<' && source.getOrNull(index + 2) == '<' -> index += 3
@@ -294,6 +337,14 @@ private class ShellLexer(private val source: String) {
             }
         }
         return -1
+    }
+
+    /** Closer of the `${` whose name starts at [from]: inside double quotes a `'` is literal, except in patterns such as `${a%'x'}`. */
+    private fun braceCloser(from: Int, inQuotes: Boolean): Char {
+        var index = from
+        if (inQuotes && index < source.length && (source[index] == '#' || source[index] == '!')) index++
+        while (index < source.length && (source[index].isLetterOrDigit() || source[index] == '_')) index++
+        return if (inQuotes && source.getOrNull(index).let { it == null || it !in "#%/^," }) 'q' else '}'
     }
 
     /** Reads the delimiter after `<<` into [into]; the bodies start on the next line. */
@@ -336,12 +387,12 @@ private val harmlessTargets = setOf("/dev/null", "/dev/stdout", "/dev/stderr", "
 
 // region Script structure
 
-private enum class StepKind { Read, Search, Filter, Run, Noise }
+private enum class StepKind { Read, Search, Filter, List, Run, Noise }
 
-/** One simple command. [Filter][StepKind.Filter] is a search of piped text. [effects] rules out a Read or Search label. */
+/** One simple command. [Filter][StepKind.Filter] is a search of piped text. [effects] rules out a Read or Search label. [write]: the file a heredoc is written to. */
 private class Step(
     val kind: StepKind, val name: String, val files: List<Word> = emptyList(), val pattern: String? = null,
-    val effects: Boolean = false, val isTest: Boolean = false, var conditional: Boolean = false,
+    val effects: Boolean = false, val isTest: Boolean = false, val write: Word? = null, var conditional: Boolean = false,
 )
 
 private class Script(val steps: List<Step>, val control: Boolean)
@@ -380,11 +431,11 @@ private fun parseScript(tokens: List<ShellToken>): Script? {
             continue
         }
         if (closed) { // Only redirections may follow `)`, `done`, `fi` and `}`.
-            if (!word.input) return null
+            if (word.redirect == null) return null
             index++
             continue
         }
-        val keyword = if (word.quoted) "" else word.text
+        val keyword = if (word.quoted || word.redirect != null) "" else word.text
         when {
             keyword in unsupportedWords -> return null
             keyword in openers -> {
@@ -404,8 +455,9 @@ private fun parseScript(tokens: List<ShellToken>): Script? {
             }
             else -> {
                 val words = mutableListOf<Word>()
-                while (index < tokens.size) { words += tokens[index].word ?: break; index++ }
-                val parsed = parseStep(words, piped) ?: return null
+                val outputs = mutableListOf<Word>()
+                while (index < tokens.size) { val next = tokens[index].word ?: break; if (next.redirect == null || next.input) words += next else outputs += next; index++ }
+                val parsed = parseStep(words, outputs, piped) ?: return null
                 val step = parsed.step
                 lastIsTest = step?.isTest == true
                 if (step != null) { step.conditional = block.maybe || block.chainMaybe; steps += step }
@@ -427,13 +479,13 @@ private val programShape = Regex("""[A-Za-z0-9_][A-Za-z0-9_.+-]{0,63}""")
 
 private val silentPrograms = setOf("cd", "pushd", "popd", "export", "set", "unset", "wait", ":", "local", "readonly", "declare", "typeset", "shopt",
     "setopt", "unsetopt", "alias", "umask", "ulimit", "hash", "break", "continue", "return", "exit", "shift", "read", arithmetic)
-private val noisePrograms = setOf("echo", "printf", "true", "false", "sleep", "mkdir", "test", "[", "[[", "source", ".", "eval", "trap")
+private val noisePrograms = setOf("echo", "printf", "true", "false", "sleep", "mkdir", "test", "[", "[[", "source", ".", "eval", "trap", "date", "pwd")
 /** Noise that still changes something or runs a script nobody sees. */
 private val noiseWithEffects = setOf("mkdir", "source", ".", "eval", "trap")
 private val testPrograms = setOf("false", "test", "[", "[[")
 
 /** Null when the program is not a name that can be shown. */
-private fun parseStep(words: List<Word>, piped: Boolean): ParsedStep? {
+private fun parseStep(words: List<Word>, outputs: List<Word>, piped: Boolean): ParsedStep? {
     var index = 0
     var effects = false
     while (true) {
@@ -441,11 +493,13 @@ private fun parseStep(words: List<Word>, piped: Boolean): ParsedStep? {
         val word = words.getOrNull(index++) ?: return ParsedStep(null)
         val name = if (word.text == arithmetic) arithmetic else word.baseName.removeSuffix(".exe").removeSuffix(".EXE")
         if (name in silentPrograms) return ParsedStep(null)
+        // `date` with anything but a format can set the clock.
+        if (name == "date" && words.drop(index).any { it.text != "-u" && !it.text.startsWith("+") }) return ParsedStep(Step(StepKind.Run, name, effects = true))
         if (name in noisePrograms) return ParsedStep(Step(StepKind.Noise, when (name) { "[", "[[" -> "test"; "." -> "source"; else -> name },
             effects = effects || name in noiseWithEffects, isTest = name in testPrograms))
         if (!programShape.matches(name)) return null
         val prefix = prefixes[name]
-        if (prefix == null) return ParsedStep(classify(name, words.subList(index, words.size), piped, effects))
+        if (prefix == null) return ParsedStep(classify(name, words.subList(index, words.size), outputs, piped, effects))
         if (name == "command" && words.getOrNull(index)?.text.let { it == "-v" || it == "-V" }) return ParsedStep(Step(StepKind.Noise, name, isTest = true))
         val next = prefix.programIndex(words, index)
         if (next == null) return ParsedStep(if (name == "exec" && words.size == index) null else Step(StepKind.Run, name, effects = true))
@@ -454,8 +508,11 @@ private fun parseStep(words: List<Word>, piped: Boolean): ParsedStep? {
     }
 }
 
-private fun classify(name: String, args: List<Word>, piped: Boolean, effects: Boolean): Step {
+private fun classify(name: String, args: List<Word>, outputs: List<Word>, piped: Boolean, effects: Boolean): Step {
     val run by lazy(LazyThreadSafetyMode.NONE) { Step(StepKind.Run, subcommand(name, args)?.let { "$name $it" } ?: name, effects = effects) }
+    if (name == "cat" && !effects && args.all { !it.input && it.text == "-" }) heredocTarget(outputs)?.let { return Step(StepKind.Run, name, effects = true, write = it) }
+    // `ls` has no option that writes.
+    if (name == "ls") return Step(StepKind.List, name, effects = effects)
     readers[name]?.let { options ->
         val parsed = options.parse(args) ?: return run
         val operands = parsed.operands.toMutableList()
@@ -493,6 +550,13 @@ private fun classify(name: String, args: List<Word>, piped: Boolean, effects: Bo
     return Step(kind, name, files, pattern?.takeIf { !inverted }?.let(::shownPattern), effects, isTest = "q" in parsed.flags || "quiet" in parsed.flags)
 }
 
+/** The one file that receives the heredoc of a command with these redirections, else null. */
+private fun heredocTarget(outputs: List<Word>): Word? {
+    val target = outputs.singleOrNull { it.redirect != Redirect.Heredoc } ?: return null
+    val written = target.redirect == Redirect.Write || target.redirect == Redirect.Append
+    return target.takeIf { written && outputs.size > 1 && !it.text.startsWith("/dev/") && !it.text.startsWith("/proc/") }
+}
+
 private fun findStep(args: List<Word>, effects: Boolean): Step? {
     val names = mutableListOf<Word>()
     var index = 0
@@ -508,7 +572,7 @@ private fun findStep(args: List<Word>, effects: Boolean): Step? {
             predicates -> return null
         }
     }
-    if (names.isEmpty()) return null
+    if (names.isEmpty()) return Step(StepKind.List, "find", effects = effects)
     return Step(StepKind.Search, "find", pattern = names.singleOrNull()?.let(::shownPattern), effects = effects)
 }
 

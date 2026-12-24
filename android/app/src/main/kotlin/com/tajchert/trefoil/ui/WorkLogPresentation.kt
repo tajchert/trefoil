@@ -109,7 +109,7 @@ internal fun workEntryLabel(activity: ToolActivity): String {
         // It did not run, or not to the end, so it must not read "Ran …".
         Lifecycle.Declined -> commandStatusLabel("Declined", command)
         Lifecycle.Stopped -> commandStatusLabel("Stopped", command)
-        else -> commandLabel(command)?.text ?: commandDisplayText(command)
+        else -> activity.derivedCommandLabel?.text ?: commandDisplayText(command)
     }
     val action = activity.workAction
     if (action == WorkAction.CodeSearch || action == WorkAction.WebSearch) searchLabel(activity)?.let { return it }
@@ -157,6 +157,12 @@ internal fun liveWorkLabel(activity: ToolActivity): String {
 
 /** What the agent said the command does (Claude's Bash `description`). */
 private val ToolActivity.commandDescription: String? get() = description?.let(::boundedLabel)?.takeIf { it.isNotEmpty() }
+
+/** Label derived from the command, or null while it has no outcome: a command still marked running may never have finished. */
+private val ToolActivity.derivedCommandLabel: CommandLabel? get() = when (lifecycle) {
+    Lifecycle.InProgress, Lifecycle.Declined, Lifecycle.Stopped -> null
+    else -> input?.let { commandLabel(it, failed = displayFailure, exitCode = exitCode) }
+}
 
 private fun commandStatusLabel(verb: String, command: String): String = "$verb ${commandProgramName(command) ?: "command"}"
 
@@ -318,7 +324,7 @@ private val grepWord = Regex("""\bgrep\b""", RegexOption.IGNORE_CASE)
 private val ToolActivity.workAction: WorkAction get() {
     t3Tool?.let { return it.action }
     return when (kind) {
-        "command_execution" -> when (input?.takeIf { lifecycle != Lifecycle.Declined && lifecycle != Lifecycle.Stopped }?.let(::commandLabel)?.action) {
+        "command_execution" -> when (derivedCommandLabel?.action) {
             CommandAction.Read -> WorkAction.Read
             CommandAction.Search -> WorkAction.CodeSearch
             else -> WorkAction.Command

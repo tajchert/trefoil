@@ -125,7 +125,30 @@ class WorkLogPresentationTest {
         assertEquals("Read B.kt", workEntryLabel(command(input = "cd /x && sed -n 1,9p a/B.kt").copy(description = " ")))
         assertEquals("Ran gradlew test", singleWorkLabel(command()))
         assertEquals("cat 'open", workEntryLabel(command(input = "cat 'open")))
-        assertEquals("Read a.txt", workEntryLabel(command(input = "cat a.txt", exitCode = 1)))
+    }
+
+    @Test fun failedCommandsClaimOnlyTheProgram() {
+        val read = command(input = "cat missing.txt", exitCode = 1)
+        assertEquals("Ran cat", workEntryLabel(read))
+        assertEquals(WorkIcon.Command, workEntryIcon(read))
+        assertEquals("Ran 1 command", summarizeWorkGroup(listOf(read)).label)
+        assertEquals("Ran cat", workEntryLabel(command(input = "cat missing.txt", status = "failed", exitCode = null)))
+        val noMatch = command(input = "grep foo a.txt", exitCode = 1)
+        assertEquals("Searched “foo” in a.txt", workEntryLabel(noMatch))
+        assertEquals(WorkIcon.CodeSearch, workEntryIcon(noMatch))
+        val broken = command(input = "grep foo missing.txt", exitCode = 2)
+        assertEquals("Ran grep", workEntryLabel(broken))
+        assertEquals("Ran 1 command", summarizeWorkGroup(listOf(broken)).label)
+        assertEquals("Ran gradlew test", workEntryLabel(command(exitCode = 1)))
+        assertEquals("Check the notes", workEntryLabel(read.copy(description = "Check the notes")))
+    }
+
+    @Test fun commandsWithoutAnOutcomeShowTheCommand() {
+        val stale = command(input = "cat a.txt", status = "running", exitCode = null)
+        assertEquals("cat a.txt", workEntryLabel(stale))
+        assertEquals("cat a.txt", singleWorkLabel(stale))
+        assertEquals("Ran 1 command", summarizeWorkGroup(listOf(stale)).label)
+        assertEquals("Check the notes", workEntryLabel(stale.copy(description = "Check the notes")))
     }
 
     @Test fun commandsThatDidNotRunAreNotLabelledAsDone() {

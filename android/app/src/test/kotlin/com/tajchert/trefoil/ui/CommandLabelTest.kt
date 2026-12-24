@@ -49,11 +49,10 @@ class CommandLabelTest {
         assertRan("git grep foo", "Ran git grep")
         assertRan("sips -Z 700 a.png; python3 -c \"x\"", "Ran sips and python3")
         assertRan("a; b; c; d", "Ran a, b and 2 more")
-        assertRan("zsh -lc 'ls -la'", "Ran ls")
+        assertRan("zsh -lc 'ls -la'", "Listed files")
         assertRan("echo hi", "Ran echo")
         assertRan("mkdir -p out && make", "Ran make")
-        assertRan("cat a.txt | grep foo", "Ran cat and grep")
-        assertRan("ls | grep foo", "Ran ls and grep")
+        assertRan("echo x | grep x", "Ran grep")
     }
 
     @Test fun commandsThatMayWriteAreNeverReadsOrSearches() {
@@ -63,7 +62,7 @@ class CommandLabelTest {
             "find . -delete", "find . -name '*.o' -delete", "find . -name x -exec rm {} +", "find . -name x -fprint out", "find . -name x | xargs rm",
             "cat list | xargs cat", "grep -l x src/* | xargs sed -i s/x/y/", "rg --pre ./tool foo", "rg --files", "rg foo > out.txt", "grep foo a.txt | sort -o a.txt",
             "cat a | sort -uo b", "cat a | uniq - b", "cat <(make)", "cat a > >(sh)", "cat \$(make list)", "grep `make` a", "cat a; rm b", "cat a & rm b", "cat a && mkdir b",
-            "if cat a; then rm a; fi", "cat a || cat b", "source env.sh; cat a", "eval x; cat a", "nohup cat a", "cat /dev/urandom", "cat 1<>f",
+            "if cat a; then rm a; fi", "cat a || cat b", "source env.sh; cat a", "eval x; cat a", "nohup cat a", "cat /dev/urandom", "cat 1<>f", "cat f; echo \"\${a:-'}\" > out; echo \"it's}\"",
         ).forEach { command ->
             assertEquals(command, CommandAction.Run, commandLabel(command)?.action)
         }
@@ -73,6 +72,86 @@ class CommandLabelTest {
         assertRan("sed -i s/a/b/ f", "Ran sed")
         assertRan("find . -delete", "Ran find")
         assertRan("find . -name x | xargs -0 -n 1 rm -f", "Ran find and rm")
+    }
+
+    @Test fun provenReadOnlyStepsCombine() {
+        assertRead("cat a b; head -3 c; rg foo src", "Read 3 files and searched code")
+        assertRead("cat x/a.txt x/b.txt && ls", "Read 2 files and listed files")
+        assertRead("cd /x; pwd; date +%s; cat launch.csv; echo ---; ls -la out | head -5", "Read launch.csv and listed files")
+        assertRead("ls; rg foo; cat a.txt", "Read a.txt, searched code and listed files")
+        assertRead("cat a.txt | grep foo", "Read a.txt")
+        assertSearch("rg foo src; ls src", "Searched code and listed files")
+        assertSearch("find . -name '*.kt'; find . -type d", "Searched code and listed files")
+        assertRan("ls", "Listed files")
+        assertRan("find . -maxdepth 2 -type f | sort", "Listed files")
+        assertRan("ls | grep foo", "Listed files")
+    }
+
+    @Test fun oneUnprovenStepKeepsAMixedCommandARun() {
+        assertRan("cat a; ls; rm b", "Ran cat, ls and 1 more")
+        assertRan("cat a; ls > out", "Ran cat and ls")
+        assertRan("cat a; ls; echo x >> out", "Ran cat and ls")
+        assertRan("cat a; ls 2> err", "Ran cat and ls")
+        assertRead("cat a; ls 2>/dev/null", "Read a and listed files")
+        assertRan("cat a; ls \$(rm b)", "Ran cat and ls")
+        assertRan("cat a; find . -type f -delete", "Ran cat and find")
+        assertRan("rg foo; ls | tee out", "Ran rg, ls and 1 more")
+        assertRan("cat a; ls | xargs rm", "Ran cat, ls and 1 more")
+        assertRan("ls || cat a", "Ran ls")
+        assertRan("cat a; mkdir b; ls", "Ran cat and ls")
+        assertRan("cat a; date 010100002030", "Ran cat and date")
+        assertRan("cat a; date -s tomorrow", "Ran cat and date")
+        assertRan("for d in a b; do ls \$d; done", "Ran ls")
+    }
+
+    @Test fun heredocWritesNameTheirFile() {
+        assertRan("cat > out/merged.py <<'E'\nrm x\nE", "Wrote merged.py")
+        assertRan("cat <<E >merged.py\nx\nE\n", "Wrote merged.py")
+        assertRan("cat >> merged.py <<'E'\nx\nE", "Appended to merged.py")
+        assertRan("cat > merged.py <<'E' && uv run merged.py\nx\nE", "Wrote merged.py and ran uv")
+        assertRan("cat > merged.py <<'E'\nx\nE\nuv run a; make", "Wrote merged.py and ran uv and make")
+        assertRan("mkdir -p o; cat > o/merged.py <<'E'\nx\nE\nuv run a; make; rm b", "Wrote merged.py and ran uv and 2 more")
+        assertRan("cat > \"\$OUT\" <<E\nx\nE", "Wrote a file")
+        assertRan("cat > \"\$OUT/a.py\" <<E\nx\nE", "Wrote a.py")
+        assertRan("cat > 'token=hunter2' <<E\nx\nE", "Wrote a file")
+        assertRan("cat > a <<E\nx\nE\ncat > b <<E\nx\nE\ncat >> c <<E\nx\nE", "Wrote 3 files")
+        assertRan("cat > a <<E\nx\nE\ncat >> a <<E\nx\nE", "Wrote a")
+        assertRan("cat > \$A <<E\nx\nE\ncat > \$B/b <<E\nx\nE", "Wrote files")
+        assertRan("cat > a <<E 2>/dev/null\nx\nE\ncat b", "Wrote a and ran cat")
+    }
+
+    @Test fun otherHeredocRedirectionsAreNotWrites() {
+        listOf("cat 2> a <<E", "cat > /dev/null <<E", "cat > a > b <<E", "cat > a >&2 <<E", "cat <> a <<E", "cat b > a <<E", "cat > a < b <<E", "xargs cat > a <<E", "cat < a <<E")
+            .forEach { assertRan("$it\nx\nE", "Ran cat") }
+        assertRan("cat a > b", "Ran cat")
+        assertRan("python3 - > a <<E\nx\nE", "Ran python3")
+        assertRan("[ -f a ] || cat > a <<E\nx\nE", "Ran cat")
+        assertRan("if [ -f b ]; then cat > a <<E\nx\nE\nfi", "Ran cat")
+        assertRan("for i in a b; do cat > c <<E\nx\nE\ndone", "Ran cat")
+    }
+
+    @Test fun failedCommandsNameOnlyPrograms() {
+        fun failed(command: String, exitCode: Int?, text: String, action: CommandAction = CommandAction.Run) =
+            assertEquals(command, CommandLabel(text, action), commandLabel(command, failed = true, exitCode = exitCode))
+        failed("cat a.txt", 1, "Ran cat")
+        failed("cat a.txt | tail -5", null, "Ran cat")
+        failed("grep foo a.txt", 1, "Searched “foo” in a.txt", CommandAction.Search)
+        failed("grep foo a.txt", 2, "Ran grep")
+        failed("grep foo a.txt", null, "Ran grep")
+        failed("cat a.txt; rg foo", 1, "Ran cat and rg")
+        failed("rg foo; ls missing", 1, "Ran rg and ls")
+        failed("find missing -name x", 1, "Ran find")
+        failed("ls missing", 1, "Ran ls")
+        failed("cat > a.py <<E\nx\nE", 1, "Ran cat")
+        failed("cat > a.py <<E\nx\nE\nuv run a.py", 1, "Ran cat and uv")
+        failed("make", 2, "Ran make")
+    }
+
+    @Test fun quotesInsideExpansionsFollowTheShell() {
+        assertRan("cat f; echo \"\${a:-'}\" > out; echo \"it's}\"", "Ran cat")
+        assertRan("make \"\${a%'\"'}\" && uv run", "Ran make and uv")
+        assertRan("make \"\$(echo \${a:-'}'})\"; uv run", "Ran make and uv")
+        assertRead("cat f; echo \"\${a:-it's}\"", "Read f")
     }
 
     @Test fun loopsAndConditionsNameThePrograms() {
@@ -92,7 +171,7 @@ class CommandLabelTest {
     }
 
     @Test fun heredocsAndSubstitutionsHideTheirContent() {
-        assertRan("cat > f <<'EOF'\nrm -rf x; don't \$(\nEOF\nls", "Ran cat and ls")
+        assertRan("cat > f <<'EOF'\nrm -rf x; don't \$(\nEOF\nls", "Wrote f and ran ls")
         assertRan("cat <<-END | python3\n\tdone\n\tEND", "Ran cat and python3")
         assertRan("cat <<A <<B\none\nA\ntwo '\nB\nmake", "Ran cat and make")
         assertRan("git commit -m \"\$(cat <<'EOF'\nfix: don't (break\n\nEOF\n)\" && git status", "Ran git commit and git status")
