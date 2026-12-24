@@ -109,7 +109,7 @@ internal fun InspectorThreadPane(
             if (inspector?.error == InspectorError.RefreshFailed) InspectorRefreshBanner(onRetry)
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 Conversation(inspectorConversationState(state, inspector, threadId), send = {}, interrupt = {}, respond = { _, _, _ -> }, readOnlyNotice = inspectorNotice(kind),
-                    readOnlyProviderSubagent = kind == SideThreadKind.ProviderSubagent)
+                    readOnlySubagent = kind != SideThreadKind.SideChat)
             }
         }
         InspectorPaneMode.Loading -> InspectorStatus("inspector-loading", modifier) {
@@ -147,7 +147,7 @@ private fun InspectorRefreshBanner(onRetry: () -> Unit) {
     }
 }
 
-/** The model a provider-native subagent in the inspector runs on, shown as [ReadOnlySubagentBar] shows it. */
+/** The model a subagent in the inspector runs on, shown as [ReadOnlySubagentBar] shows it. */
 internal data class InspectorBarAgent(val modelLine: String, val driver: String?, val status: String)
 
 /** The read-only bar of the inspector, in the composer's place. Stateless, like [ReadOnlySubagentBar]. */

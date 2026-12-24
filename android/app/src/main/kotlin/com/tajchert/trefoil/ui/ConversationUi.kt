@@ -161,8 +161,8 @@ internal fun Conversation(
      * can write: no composer, no Stop or steer, no quick replies and no approval buttons (a pending request shows as a notice).
      */
     readOnlyNotice: String? = null,
-    /** The read-only thread is a provider-native subagent: its bar names the model it runs on. */
-    readOnlyProviderSubagent: Boolean = false,
+    /** The read-only thread is a subagent: its bar names the model it runs on. */
+    readOnlySubagent: Boolean = false,
     /** `/side <question>`: whether a start is in flight, its result, and the calls; see [sideChatQuestion]. */
     sideChat: SideChatUi = SideChatUi(),
     /** `/fork` and "Fork from this response": whether one is in flight, the thread it created, and the calls. */
@@ -789,7 +789,7 @@ internal fun Conversation(
                 Column(Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
                     mcpSignIn.sheet?.let { McpSignInSheet(it, mcpSignIn) }
                     if (readOnlyNotice != null) {
-                        val agent = if (readOnlyProviderSubagent && thread != null) threadShortModelLine(thread, state.models)
+                        val agent = if (readOnlySubagent && thread != null) threadShortModelLine(thread, state.models)
                             ?.let { InspectorBarAgent(it, threadProviderDriver(thread, state.providers), threadStatusLabel(thread, clock)) } else null
                         ReadOnlyInspectorBar(readOnlyNotice, agent); return@Column
                     }
