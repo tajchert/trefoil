@@ -1,5 +1,13 @@
 # Android releases
 
+Release `0.41.0` (`versionCode = 66`) makes subagents easier to follow. A subagent's row in the parent thread shows its
+model, effort and current activity, with the icon of the provider its model runs on, and the read-only bar inside a subagent
+and in the tablet side panel shows the same model and effort. In every thread a command shows the agent's own description, or
+a label derived on the phone from the command ("Read a.txt", "Wrote b.py and ran uv"), instead of the raw text; the expanded
+row keeps the full command, and a command the parser does not understand stays raw. Consecutive steps of a provider's own
+subagents fold into one group. The shell cache format is now 13, so the cached thread list is rebuilt once. Checked with unit
+tests, lint, screenshot tests and an apksim launch, not against a live T3 server; check a running subagent on a device.
+
 Release `0.40.0` (`versionCode = 65`) follows T3 Code nightly `513119bf6`. A typed answer returns to the thread's draft when
 its question closes unanswered. Every final answer of a turn stays out of "Worked for", tool output the server deleted says
 so instead of offering a load, and the `:::` lines around Codex questions are hidden. Changed-file kinds and the diff file
