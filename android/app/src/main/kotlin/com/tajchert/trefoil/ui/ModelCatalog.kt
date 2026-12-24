@@ -62,6 +62,30 @@ internal fun shortModelLabel(model: ModelOption): String {
     return (kept.drop(leadingVersion.size) + leadingVersion).joinToString(" ")
 }
 
+private val claudeSlug = Regex("claude-([a-z]+)-(\\d+)(?:-(\\d{1,2}))?(?:-\\d{8})?")
+private val gptSlug = Regex("gpt-(\\d+(?:\\.\\d+)*)((?:-[a-z]+)*)")
+private val geminiSlug = Regex("gemini-(\\d+(?:\\.\\d+)*)((?:-[a-z]+)+)")
+
+private fun titleWords(dashed: String): String = dashed.split('-').filter { it.isNotEmpty() }.joinToString("") { " " + it.replaceFirstChar(Char::uppercase) }
+
+/** A readable name for a slug the catalog does not list; an unrecognised slug stays as it is. */
+private fun modelNameFromSlug(slug: String): String {
+    claudeSlug.matchEntire(slug)?.destructured?.let { (family, major, minor) ->
+        return titleWords(family).trim() + " " + if (minor.isEmpty()) major else "$major.$minor"
+    }
+    gptSlug.matchEntire(slug)?.destructured?.let { (version, words) -> return "GPT-$version${titleWords(words)}" }
+    geminiSlug.matchEntire(slug)?.destructured?.let { (version, words) -> return "Gemini $version${titleWords(words)}" }
+    return slug
+}
+
+/** The catalog entry for [slug] on the first of [instanceIds] that lists it. */
+internal fun catalogEntry(slug: String, instanceIds: List<String>, models: List<ModelOption>): ModelOption? =
+    instanceIds.firstNotNullOfOrNull { id -> models.firstOrNull { it.instanceId == id && it.model == slug } }
+
+/** [shortModelLabel] of the catalog entry for [slug], else a name read from the slug itself. */
+internal fun shortModelName(slug: String, instanceIds: List<String>, models: List<ModelOption>): String =
+    catalogEntry(slug, instanceIds, models)?.let(::shortModelLabel) ?: modelNameFromSlug(slug)
+
 /** Component-wise numeric comparison; missing components count as 0. */
 private fun compareVersions(a: List<Long>, b: List<Long>): Int {
     for (i in 0 until maxOf(a.size, b.size)) {

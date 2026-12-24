@@ -5,6 +5,7 @@
  */
 package com.tajchert.trefoil.ui
 
+import com.tajchert.trefoil.core.model.ModelOption
 import com.tajchert.trefoil.core.model.Subagent
 import com.tajchert.trefoil.core.model.ToolActivity
 
@@ -115,20 +116,43 @@ internal fun subagentTimelineStatusLabel(status: String): String = when (status)
     "completed" -> "Completed"; "failed" -> "Failed"; else -> "Stopped"
 }
 
-/** One inline agent row (T3 `SubagentTimelineLink`): the second line is the agent's activity, or its status when it has none. */
-internal data class SubagentTimelineRowUi(
-    val id: String, val title: String, val detail: String?, val statusLabel: String, val elapsed: String?,
-    val tone: SubagentTone, val driver: String, val openThreadId: String?, val runsOn: String?,
-) {
-    /** The trailing status label; when there is no detail the status already fills the second line. */
-    val showStatus: Boolean get() = detail != null
-    val failed: Boolean get() = tone == SubagentTone.Failed
-    val accessibilityLabel: String get() = listOfNotNull(title, statusLabel, elapsed, detail).joinToString(", ")
+/** Progress such as "Running cd /repo && ./gradlew lint": the text after "Running" is a shell command, not prose. */
+private val RAW_COMMAND = Regex("^(?:cd |export |[A-Za-z_][A-Za-z0-9_]*=|(?:ba|z)?sh -l?c |\\.{0,2}/)|&&| \\| ")
+
+private fun shortenRunningCommand(detail: String): String {
+    val command = detail.removePrefix("Running ")
+    if (command == detail || !RAW_COMMAND.containsMatchIn(command)) return detail
+    return "Running ${commandProgramName(command) ?: "command"}"
 }
 
-internal fun subagentTimelineRow(subagent: Subagent, now: Long): SubagentTimelineRowUi = SubagentTimelineRowUi(
-    id = subagent.id, title = subagentRowTitle(subagent), detail = subagentWorkflowSummary(subagent) ?: subagentDetail(subagent),
+/**
+ * One inline agent row (T3 `SubagentTimelineLink`): the second line is [modelLine] and [activity]; without a model it is the
+ * agent's activity, or its status when it has none.
+ */
+internal data class SubagentTimelineRowUi(
+    val id: String, val title: String, val detail: String?, val statusLabel: String, val elapsed: String?,
+    val tone: SubagentTone, val driver: String, val openThreadId: String?, val runsOn: String?, val modelLine: String?,
+) {
+    /**
+     * The second line after the model. With a model the avatar dot and the timer already say running and completed, so a
+     * completed agent shows the model alone and only a queued or waiting one with no detail says so.
+     */
+    val activity: String? get() = when {
+        modelLine == null -> detail ?: statusLabel
+        tone == SubagentTone.Completed -> null
+        else -> detail ?: statusLabel.takeIf { tone == SubagentTone.Working && it != "Running" }
+    }
+    /** The trailing status label. Without a model it is redundant when there is no detail: the second line holds it then. */
+    val showStatus: Boolean get() = if (modelLine == null) detail != null else tone == SubagentTone.Failed || tone == SubagentTone.Stopped
+    val failed: Boolean get() = tone == SubagentTone.Failed
+    val accessibilityLabel: String get() = listOfNotNull(title, statusLabel, elapsed, modelLine, detail).joinToString(", ")
+}
+
+internal fun subagentTimelineRow(subagent: Subagent, now: Long, models: List<ModelOption> = emptyList()): SubagentTimelineRowUi = SubagentTimelineRowUi(
+    id = subagent.id, title = subagentRowTitle(subagent),
+    detail = subagentWorkflowSummary(subagent) ?: subagentDetail(subagent)?.let(::shortenRunningCommand),
     statusLabel = subagentTimelineStatusLabel(subagent.status), elapsed = subagentElapsedMs(subagent, now)?.let(::formatAgentElapsed),
     tone = subagentTone(subagent.status), driver = subagent.driver, openThreadId = subagentOpenThreadId(subagent),
     runsOn = subagent.remoteChild?.let { it.label.ifBlank { it.environmentId } },
+    modelLine = subagentShortModelLine(subagent, models),
 )

@@ -76,7 +76,8 @@ class ThreadAgentsSheetTest {
         val child = ThreadSummary("c", "p", "Child", parentThreadId = "parent", relationshipToParent = "subagent", creationSource = "provider", model = "sonnet")
         var parent = false
         compose.setContent { MaterialTheme { ReadOnlySubagentBar(child, 0L) { parent = true } } }
-        compose.onNodeWithText("Runs on its own").assertIsDisplayed()
+        compose.onNodeWithText("sonnet").assertIsDisplayed()
+        compose.onNodeWithText("Runs on its own", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Open parent").performClick()
         assertTrue(parent)
     }

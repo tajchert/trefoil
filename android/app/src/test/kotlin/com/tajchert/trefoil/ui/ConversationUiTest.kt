@@ -176,7 +176,7 @@ class ConversationUiTest {
         var openedThread: String? = null
         compose.setContent { MaterialTheme { Conversation(state, {}, {}, { _, _, _ -> }, onOpenThread = { openedThread = it }) } }
         compose.onNodeWithTag("working-header").assertExists()
-        compose.onNodeWithText("Running ./gradlew lint").assertExists()
+        compose.onNodeWithText("Running gradlew").assertExists()
         compose.onNodeWithText("Waiting on a subagent").assertExists()
         compose.onNode(hasText("1 subagent")).assertDoesNotExist()
         compose.onNode(clickLabeled("Open Investigate crash")).performClick()

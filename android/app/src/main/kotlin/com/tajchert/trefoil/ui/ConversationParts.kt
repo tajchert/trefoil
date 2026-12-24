@@ -154,6 +154,7 @@ private fun WorkRow(
 internal fun CompletedWork(
     work: ConversationEntry.Work, canLoadActivity: Boolean, onLoadActivity: (String) -> Unit, initiallyExpanded: Boolean = false,
     subagents: List<Subagent> = emptyList(), onOpenThread: ((String) -> Unit)? = null, onOpenAgents: (() -> Unit)? = null,
+    models: List<ModelOption> = emptyList(),
 ) {
     var expanded by rememberSaveable(work.key) { mutableStateOf(initiallyExpanded) }
     val c = Tf.colors
@@ -170,7 +171,7 @@ internal fun CompletedWork(
                 key(entry.key) {
                     when (entry) {
                         is ConversationEntry.Message -> MessageRow(entry.message, false, false)
-                        is ConversationEntry.Activities -> if (entry.isSubagentGroup) SubagentActivityRows(entry.activities, subagents, onOpenThread, onOpenAgents)
+                        is ConversationEntry.Activities -> if (entry.isSubagentGroup) SubagentActivityRows(entry.activities, subagents, onOpenThread, onOpenAgents, models)
                             else WorkGroup(entry.activities, live = false, canLoadActivity = canLoadActivity, onLoadActivity = onLoadActivity)
                         is ConversationEntry.HtmlRender, is ConversationEntry.Work -> Unit
                     }

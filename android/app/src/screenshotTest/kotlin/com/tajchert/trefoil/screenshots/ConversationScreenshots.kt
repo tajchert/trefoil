@@ -48,6 +48,7 @@ import com.tajchert.trefoil.ui.subagentPill
 import com.tajchert.trefoil.core.model.ClientState
 import com.tajchert.trefoil.core.model.ConversationMessage
 import com.tajchert.trefoil.core.model.RuntimeRequest
+import com.tajchert.trefoil.core.model.Subagent
 import com.tajchert.trefoil.core.model.Question
 import com.tajchert.trefoil.core.model.ToolActivity
 import com.tajchert.trefoil.core.model.HistoryLoadState
@@ -360,12 +361,21 @@ private fun completedWork() = ConversationEntry.Work(
 
 // ---------- Subagents ----------
 
-/** Working header, one inline row per agent state (running, completed, failed, running without detail), Thinking. */
+/** Working header, one inline row per agent state (model and effort, model only, failed, long title), Thinking. */
 @Composable
 private fun LiveTurnRows(dark: Boolean) = WorkFrame(dark) {
     WorkingTurnHeader(startedAt = fx.now - 71_000)
     val now = java.time.Instant.parse("2026-01-01T10:00:43Z").toEpochMilli()
-    fx.subagents.map { subagentTimelineRow(it.copy(startedAt = it.startedAt ?: "2026-01-01T10:00:00Z", progress = it.progress ?: "Reading ui/ThreadList.kt".takeIf { _ -> it.id == "s1" }), now) }
+    fun Subagent.on(slug: String, effort: String? = null) =
+        copy(model = slug, selectionModel = slug, selectionOptions = effort?.let { mapOf("effort" to it) }.orEmpty())
+    val (audit, readme, widgets, tokens) = fx.subagents
+    listOf(
+        audit.on("claude-sonnet-5-6", "medium").copy(driver = "claudeAgent", progress = "Reading ui/ThreadList.kt"),
+        readme.on("gpt-6.2-sol", "high"),
+        widgets.on("claude-haiku-5-5"),
+        tokens.on("gemini-4-neon").copy(driver = "antigravity", title = "Review the dark theme tokens against the design spec for every screen",
+            progress = "Comparing the colour roles of the conversation, inspector and thread list"),
+    ).map { subagentTimelineRow(it.copy(startedAt = it.startedAt ?: "2026-01-01T10:00:00Z"), now) }
         .forEach { SubagentTimelineRowContent(it, onClick = {}) }
     ThinkingRow("Thinking")
 }
@@ -381,11 +391,45 @@ fun LiveTurnRows_Light() = LiveTurnRows(dark = false)
 fun LiveTurnRows_Dark() = LiveTurnRows(dark = true)
 
 @PreviewTest
+@Preview(showBackground = true, widthDp = 360, heightDp = 460, fontScale = 1.5f)
+@Composable
+fun LiveTurnRows_LargeFont() = LiveTurnRows(dark = false)
+
+@Composable
+private fun ReadOnlyBar(dark: Boolean = false) = Frame(dark) {
+    ReadOnlySubagentBar(fx.readOnlySubagentThread(), now = fx.now, providers = fx.subagentProviders, onOpenParent = {})
+}
+
+@PreviewTest
 @Preview(showBackground = true, widthDp = 400, heightDp = 120)
 @Composable
-fun ReadOnlySubagentBar_Light() {
-    Frame { ReadOnlySubagentBar(fx.subagentThread, now = 0L, onOpenParent = {}) }
+fun ReadOnlySubagentBar_Light() = ReadOnlyBar()
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 120, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun ReadOnlySubagentBar_Dark() = ReadOnlyBar(dark = true)
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 360, heightDp = 160, fontScale = 1.5f)
+@Composable
+fun ReadOnlySubagentBar_LargeFont() = ReadOnlyBar()
+
+@Composable
+private fun ReadOnlyConversation(dark: Boolean) = Frame(dark) {
+    Conversation(fx.readOnlySubagentState(), send = {}, interrupt = {}, respond = { _, _, _ -> }, onBack = {}, onOpenAgents = null,
+        onOpenThread = {}, onOpenParent = {}, subtitle = "Subagent of Add screenshot previews")
 }
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 800)
+@Composable
+fun Conversation_ReadOnlySubagent_Light() = ReadOnlyConversation(dark = false)
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 800, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun Conversation_ReadOnlySubagent_Dark() = ReadOnlyConversation(dark = true)
 
 @PreviewTest
 @Preview(showBackground = true, widthDp = 400, heightDp = 80)

@@ -35,8 +35,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tajchert.trefoil.core.model.ModelOption
 import com.tajchert.trefoil.core.model.Subagent
 import com.tajchert.trefoil.core.model.ToolActivity
 import com.tajchert.trefoil.ui.adaptive.handPointer
@@ -113,18 +118,18 @@ internal fun BackgroundWorkRow(work: BackgroundWorkUi, onOpenThread: ((String) -
 
 /** A run of `subagent` items: one inline agent row per agent. */
 @Composable
-internal fun SubagentActivityRows(activities: List<ToolActivity>, subagents: List<Subagent>, onOpenThread: ((String) -> Unit)?, onOpenAgents: (() -> Unit)?) {
+internal fun SubagentActivityRows(activities: List<ToolActivity>, subagents: List<Subagent>, onOpenThread: ((String) -> Unit)?, onOpenAgents: (() -> Unit)?, models: List<ModelOption> = emptyList()) {
     val agents = remember(activities, subagents) { subagentsForGroup(activities, subagents) }
     Column(Modifier.fillMaxWidth()) {
-        agents.forEach { agent -> key(agent.id) { SubagentTimelineRow(agent, onOpenThread, onOpenAgents) } }
+        agents.forEach { agent -> key(agent.id) { SubagentTimelineRow(agent, onOpenThread, onOpenAgents, models) } }
     }
 }
 
 /** Opens the agent's child thread when it has one, else the Agents sheet; not tappable when neither is available. */
 @Composable
-internal fun SubagentTimelineRow(subagent: Subagent, onOpenThread: ((String) -> Unit)?, onOpenAgents: (() -> Unit)?) {
+internal fun SubagentTimelineRow(subagent: Subagent, onOpenThread: ((String) -> Unit)?, onOpenAgents: (() -> Unit)?, models: List<ModelOption> = emptyList()) {
     val now = rememberThreadWorkClock(subagent.isActive)
-    val row = remember(subagent, now) { subagentTimelineRow(subagent, now) }
+    val row = remember(subagent, now, models) { subagentTimelineRow(subagent, now, models) }
     val threadId = row.openThreadId
     val open = if (threadId != null && onOpenThread != null) ({ onOpenThread(threadId) }) else onOpenAgents
     SubagentTimelineRowContent(row, open)
@@ -148,8 +153,16 @@ internal fun SubagentTimelineRowContent(row: SubagentTimelineRowUi, onClick: (()
                 Text(row.title, Modifier.weight(1f, fill = false), style = TrefoilType.meta.copy(fontSize = 14.sp), color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (row.runsOn != null) Text("on ${row.runsOn}", style = trailing, color = c.muted, maxLines = 1)
             }
-            Text(row.detail ?: row.statusLabel, style = TrefoilType.meta.copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Normal),
-                color = if (row.failed) failedColor else c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val strong = c.text.copy(alpha = .8f)
+            val secondLine = remember(row.modelLine, row.activity, strong) {
+                buildAnnotatedString {
+                    row.modelLine?.let { withStyle(SpanStyle(color = strong)) { append(it) } }
+                    row.activity?.let { if (row.modelLine != null) append(" \u00B7 "); append(it) }
+                }
+            }
+            // With a model the trailing word says "Failed" in red; without one the second line carries it.
+            Text(secondLine, style = TrefoilType.meta.copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Normal),
+                color = if (row.failed && row.modelLine == null) failedColor else c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (row.showStatus) Text(row.statusLabel, style = trailing, color = if (row.failed) failedColor else c.muted, maxLines = 1)
         if (row.elapsed != null) Text(row.elapsed, style = trailing, color = c.muted, maxLines = 1)
@@ -157,15 +170,17 @@ internal fun SubagentTimelineRowContent(row: SubagentTimelineRowUi, onClick: (()
     }
 }
 
-/** Provider mark in a small circle with a status dot at its corner. */
+/** Provider mark in a small circle, with a status dot at its corner when [tone] is given. */
 @Composable
-private fun SubagentAvatar(driver: String, tone: SubagentTone) {
+internal fun SubagentAvatar(driver: String, tone: SubagentTone?, circle: Dp = 24.dp, mark: Dp = 14.dp) {
     val c = Tf.colors
-    val dot = when (tone) { SubagentTone.Working -> c.blue; SubagentTone.Completed -> c.green; SubagentTone.Failed -> c.red; SubagentTone.Stopped -> c.muted.copy(alpha = .6f) }
-    Box(Modifier.size(26.dp)) {
-        Box(Modifier.size(24.dp).background(c.s2, CircleShape).border(1.dp, c.line, CircleShape), contentAlignment = Alignment.Center) {
-            ProviderMark(driver, null, Modifier.size(14.dp))
+    Box(Modifier.size(if (tone == null) circle else circle + 2.dp)) {
+        Box(Modifier.size(circle).background(c.s2, CircleShape).border(1.dp, c.line, CircleShape), contentAlignment = Alignment.Center) {
+            ProviderMark(driver, null, Modifier.size(mark))
         }
-        Box(Modifier.align(Alignment.BottomEnd).size(10.dp).background(c.bg, CircleShape).padding(1.5.dp).background(dot, CircleShape))
+        if (tone != null) {
+            val dot = when (tone) { SubagentTone.Working -> c.blue; SubagentTone.Completed -> c.green; SubagentTone.Failed -> c.red; SubagentTone.Stopped -> c.muted.copy(alpha = .6f) }
+            Box(Modifier.align(Alignment.BottomEnd).size(10.dp).background(c.bg, CircleShape).padding(1.5.dp).background(dot, CircleShape))
+        }
     }
 }

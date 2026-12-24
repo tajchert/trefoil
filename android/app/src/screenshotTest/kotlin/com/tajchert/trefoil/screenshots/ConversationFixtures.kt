@@ -9,6 +9,7 @@ import android.graphics.Shader
 import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.tajchert.trefoil.core.model.ProviderInstance
 import com.tajchert.trefoil.core.model.ClientState
 import com.tajchert.trefoil.core.model.ConnectionStatus
 import com.tajchert.trefoil.core.model.ConversationMessage
@@ -152,9 +153,11 @@ object ConversationFixtures {
         result = "Dark theme tokens match the spec; no changes needed.", startedAt = "2026-01-01T10:00:05Z", completedAt = "2026-01-01T10:00:52Z")
     private val lintAgent = Subagent(id = "s-lint", threadId = "t-chat", runId = "run-2", origin = "provider_native", driver = "claudeAgent",
         childThreadId = "child-lint", title = "Investigate lint crash", prompt = "Investigate lint crash", status = "running",
+        model = "claude-sonnet-5-6", selectionModel = "claude-sonnet-5-6", selectionOptions = mapOf("effort" to "medium"),
         progress = "Running cd /home/dev/trefoil && ./gradlew :app:lintDebug --stacktrace", startedAt = "2026-01-01T10:00:28Z")
     private val docsAgent = Subagent(id = "s-docs", threadId = "t-chat", runId = "run-2", origin = "app_owned", driver = "codex",
-        childThreadId = "child-docs", title = "Update screenshot README", prompt = "Update screenshot README", status = "running", startedAt = "2026-01-01T10:00:50Z")
+        childThreadId = "child-docs", title = "Update screenshot README", prompt = "Update screenshot README", status = "running", startedAt = "2026-01-01T10:00:50Z",
+        model = "gpt-6.2-sol")
 
     /** Active turn: "Working for" header, a settled subagent and a finished command, then the trailing Thinking row. */
     fun workingState(): ClientState = chatState().copy(
@@ -248,6 +251,14 @@ object ConversationFixtures {
 
     val subagentThread: ThreadSummary = fx.thread("t-child", "Audit SSH host key handling", status = "idle", updatedMinutesAgo = 2)
         .copy(model = "gpt-5", parentThreadId = "t-chat", relationshipToParent = "subagent")
+
+    /** A provider-native child thread: no composer, its model and effort in the bar. */
+    fun readOnlySubagentThread(): ThreadSummary = subagentThread.copy(status = "waiting", creationSource = "provider",
+        model = "claude-sonnet-5-6", modelInstanceId = "claudeAgent", modelOptions = mapOf("effort" to "medium"))
+    val subagentProviders = listOf(ProviderInstance("claudeAgent", "claudeAgent"))
+    fun readOnlySubagentState(): ClientState = chatState().copy(
+        threads = listOf(thread, readOnlySubagentThread()), selectedThreadId = subagentThread.id, providers = subagentProviders,
+    )
 
     // ---- Files ----
     val apk = RemoteFileReference(path = "/home/dev/trefoil/app-debug.apk", fileName = "app-debug.apk", mimeType = "application/vnd.android.package-archive", sizeBytes = 18_400_000)

@@ -161,6 +161,8 @@ internal fun Conversation(
      * can write: no composer, no Stop or steer, no quick replies and no approval buttons (a pending request shows as a notice).
      */
     readOnlyNotice: String? = null,
+    /** The read-only thread is a provider-native subagent: its bar names the model it runs on. */
+    readOnlyProviderSubagent: Boolean = false,
     /** `/side <question>`: whether a start is in flight, its result, and the calls; see [sideChatQuestion]. */
     sideChat: SideChatUi = SideChatUi(),
     /** `/fork` and "Fork from this response": whether one is in flight, the thread it created, and the calls. */
@@ -726,7 +728,9 @@ internal fun Conversation(
                 ConversationHeader(
                     title = if (draft != null) "New thread" else thread?.title?.ifBlank { "Untitled conversation" } ?: "Conversation",
                     projectTitle = project?.title, branch = thread?.branch?.takeIf { it.isNotBlank() },
-                    workLabel = workLabel.takeIf { state.activeRunId != null }, onBack = onBack, actions = actions, subtitle = subtitle, otherNeedsYou = otherNeedsYou, navigationIcon = navigationIcon, compact = compactHeight)
+                    workLabel = workLabel.takeIf { state.activeRunId != null }, onBack = onBack, actions = actions, subtitle = subtitle,
+                    // Side chats and forks keep a plain subtitle: only a subagent's runs on a model of its own.
+                    subtitleDriver = thread?.takeIf { it.relationshipToParent == "subagent" && !it.sideChat }?.let { threadProviderDriver(it, state.providers) }, otherNeedsYou = otherNeedsYou, navigationIcon = navigationIcon, compact = compactHeight)
                 HorizontalDivider(color = c.line)
                 CompositionLocalProvider(LocalUriHandler provides timelineUriHandler) { Box(Modifier.weight(1f)) {
                     // Wide: the list spans the pane (scrolling and the scrollbar work anywhere) and centres the reading column with its side padding.
@@ -747,11 +751,11 @@ internal fun Conversation(
                                 is ConversationEntry.Activities -> if (entry.activities.size == 1 && entry.activities[0].handoffRequest != null) ProseBlock { HandoffRequestCard(entry.activities[0].handoffRequest!!, if (readOnly) HandoffUi(machineNames = handoff.machineNames) else handoff) }
                                 else if (entry.activities.size == 1 && entry.activities[0].isRequestCard) ProseBlock { RequestCard(entry.activities[0]) }
                                 else ProseBlock {
-                                    if (entry.isSubagentGroup) SubagentActivityRows(entry.activities, state.subagents, onOpenThread, onOpenAgents)
+                                    if (entry.isSubagentGroup) SubagentActivityRows(entry.activities, state.subagents, onOpenThread, onOpenAgents, state.models)
                                     else WorkGroup(entry.activities, live = workGroupIsLive(entry, entries.lastOrNull(), state.activeRunId, thread?.activityRunStatus), canLoadActivity = canLoadActivity, onLoadActivity = onLoadActivity)
                                 }
                                 is ConversationEntry.HtmlRender -> HtmlRenderRow(entry.activity)
-                                is ConversationEntry.Work -> ProseBlock { CompletedWork(entry, canLoadActivity, onLoadActivity, subagents = state.subagents, onOpenThread = onOpenThread, onOpenAgents = onOpenAgents) }
+                                is ConversationEntry.Work -> ProseBlock { CompletedWork(entry, canLoadActivity, onLoadActivity, subagents = state.subagents, onOpenThread = onOpenThread, onOpenAgents = onOpenAgents, models = state.models) }
                             }
                         }
                         if (window.hasEarlier) item(key = LOAD_EARLIER_KEY) { ProseBlock { LoadEarlierTurnsRow(onLoadEarlier) } }
@@ -765,7 +769,7 @@ internal fun Conversation(
                             item(key = headerKey) { ProseBlock { WorkingTurnHeader(turnStartedAt) } }
                             items(shown.subList(headerAt, shown.size), key = { it.key }, contentType = ::timelineContentType) { entryRow(it) }
                         }
-                        items(liveTurn.orphanSubagents, key = { "subagent:${it.id}" }) { ProseBlock { SubagentTimelineRow(it, onOpenThread, onOpenAgents) } }
+                        items(liveTurn.orphanSubagents, key = { "subagent:${it.id}" }) { ProseBlock { SubagentTimelineRow(it, onOpenThread, onOpenAgents, state.models) } }
                         liveTurn.thinkingLabel?.let { label -> item(key = "thinking") { ProseBlock { ThinkingRow(label) } } }
                         backgroundWork?.let { work -> item(key = "background-work") { ProseBlock { BackgroundWorkRow(work, onOpenThread, onOpenAgents, live = state.canRead && state.connection == ConnectionStatus.Connected) } } }
                         items(state.requests, key = { "request:${it.id}" }) { ProseBlock {
@@ -784,7 +788,11 @@ internal fun Conversation(
                 // The composer owns its bottom insets: it rides above the keyboard, or above the navigation bar when closed.
                 Column(Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
                     mcpSignIn.sheet?.let { McpSignInSheet(it, mcpSignIn) }
-                    if (readOnlyNotice != null) { ReadOnlyInspectorBar(readOnlyNotice); return@Column }
+                    if (readOnlyNotice != null) {
+                        val agent = if (readOnlyProviderSubagent && thread != null) threadShortModelLine(thread, state.models)
+                            ?.let { InspectorBarAgent(it, threadProviderDriver(thread, state.providers), threadStatusLabel(thread, clock)) } else null
+                        ReadOnlyInspectorBar(readOnlyNotice, agent); return@Column
+                    }
                     handoff.sheetThreadId?.takeIf { !readOnly && draft == null && it == state.selectedThreadId }?.let { ContinueElsewhereSheet(it, handoff) }
                     if (selectedHandoff != null && state.selectedThreadId != null) { ThreadHandoffBar(selectedHandoff, state.selectedThreadId!!, handoff); if (selectedHandoff.closesComposer) return@Column }
                     else if (draft == null) handoff.adoption?.takeIf { it.threadId == state.selectedThreadId }?.let { AdoptThreadBar(it, handoff) }
@@ -795,7 +803,7 @@ internal fun Conversation(
                     QuickReplies(state.requests, { canAnswer(it.id) }, ::chooseQuickReply)
                     val providerSubagent = thread != null && thread.isProviderNativeSubagentThread()
                     if (!providerSubagent && onOpenThread != null && sideChats.isNotEmpty()) ReadingDock(phoneHorizontal = 12.dp, top = 4.dp) { SideChatsRow(sideChats, onOpenThread, onDelete = deleteSideChat) }
-                    if (providerSubagent) ReadOnlySubagentBar(thread!!, clock, onOpenParent)
+                    if (providerSubagent) ReadOnlySubagentBar(thread!!, clock, state.models, state.providers, onOpenParent)
                     else if (answerRequest != null) {
                         val answerDraftNow = answerDraft(answerRequest.id)
                         val question = answerDraftNow.activeQuestion(answerRequest)!!
@@ -826,7 +834,7 @@ internal fun HtmlRenderRow(activity: ToolActivity) {
 }
 
 @Composable
-private fun ConversationHeader(title: String, projectTitle: String?, branch: String?, workLabel: String?, onBack: (() -> Unit)?, actions: @Composable RowScope.() -> Unit, subtitle: String? = null, otherNeedsYou: Int = 0, navigationIcon: (@Composable () -> Unit)? = null, compact: Boolean = false) {
+private fun ConversationHeader(title: String, projectTitle: String?, branch: String?, workLabel: String?, onBack: (() -> Unit)?, actions: @Composable RowScope.() -> Unit, subtitle: String? = null, otherNeedsYou: Int = 0, navigationIcon: (@Composable () -> Unit)? = null, compact: Boolean = false, subtitleDriver: String? = null) {
     val c = Tf.colors
     val leading = onBack != null || navigationIcon != null
     // Wide pane: a 64dp header like the thread list's, and a 48dp Back target (its start inset shrinks so the glyph and the title stay put).
@@ -859,7 +867,10 @@ private fun ConversationHeader(title: String, projectTitle: String?, branch: Str
                     }
                 } else {
                     Text(title, style = TrefoilType.rowTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (subtitle != null) Text(subtitle, style = TrefoilType.meta, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (subtitle != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (subtitleDriver != null) ProviderMark(subtitleDriver, null, Modifier.size(13.dp))
+                        Text(subtitle, style = TrefoilType.meta, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                     if (projectTitle != null || workLabel != null) Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (projectTitle != null) {
                             ProjectTile(projectTitle, size = 20.dp)
@@ -1304,22 +1315,27 @@ internal fun QueuedMessagesStrip(state: ClientState, canWrite: Boolean, onCancel
 
 /** Provider-native children cannot receive messages: model, status and a way back to the parent replace the composer. */
 @Composable
-internal fun ReadOnlySubagentBar(thread: ThreadSummary, now: Long, onOpenParent: (() -> Unit)?) {
+internal fun ReadOnlySubagentBar(
+    thread: ThreadSummary, now: Long, models: List<ModelOption> = emptyList(), providers: List<ProviderInstance> = emptyList(), onOpenParent: (() -> Unit)?,
+) {
     // Stateless, so the phone path may keep exactly the old modifiers (the bar then sits directly under its parent's constraints).
-    if (LocalConversationLayout.current.wide) ReadingDock(top = 4.dp, bottom = 16.dp) { ReadOnlySubagentBarCard(thread, now, onOpenParent, Modifier) }
-    else ReadOnlySubagentBarCard(thread, now, onOpenParent, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 16.dp, top = 4.dp))
+    val modelLine = remember(thread, models) { threadShortModelLine(thread, models) }
+    val driver = remember(thread, providers) { threadProviderDriver(thread, providers) }
+    val status = threadStatusLabel(thread, now)
+    if (LocalConversationLayout.current.wide) ReadingDock(top = 4.dp, bottom = 16.dp) { ReadOnlySubagentBarCard(modelLine, driver, status, onOpenParent, Modifier) }
+    else ReadOnlySubagentBarCard(modelLine, driver, status, onOpenParent, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 16.dp, top = 4.dp))
 }
 
 @Composable
-private fun ReadOnlySubagentBarCard(thread: ThreadSummary, now: Long, onOpenParent: (() -> Unit)?, modifier: Modifier) {
+private fun ReadOnlySubagentBarCard(modelLine: String?, driver: String?, status: String, onOpenParent: (() -> Unit)?, modifier: Modifier) {
     val c = Tf.colors
     Surface(modifier.fillMaxWidth().testTag("readonly-subagent-bar"),
         shape = RoundedCornerShape(24.dp), color = c.s1, contentColor = c.text, border = BorderStroke(1.dp, c.line)) {
         Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (modelLine != null) SubagentAvatar(driver.orEmpty(), tone = null, circle = 34.dp, mark = 18.dp)
             Column(Modifier.weight(1f)) {
-                Text("Runs on its own", style = MaterialTheme.typography.bodyMedium, color = c.text)
-                val info = listOfNotNull(thread.model?.takeIf { it.isNotBlank() }, threadStatusLabel(thread, now)).joinToString(" · ")
-                Text(info, style = TrefoilType.meta, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(modelLine ?: "Runs on its own", style = MaterialTheme.typography.bodyMedium, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (modelLine != null) "$status \u00B7 Runs on its own" else status, style = TrefoilType.meta, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (onOpenParent != null) OutlinedButton(onClick = onOpenParent) { Text("Open parent") }
         }

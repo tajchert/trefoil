@@ -236,6 +236,63 @@ class SubagentPresentationTest {
         assertNull(subagentModelLine(agent("b"), providers, models))
     }
 
+    @Test fun shortModelNamePrefersTheCatalogForItsInstance() {
+        val models = listOf(ModelOption("claudeAgent", "claude-sonnet-5-6", "Claude Sonnet 5.6"), ModelOption("other", "claude-sonnet-5-6", "Proxy Sonnet"))
+        assertEquals("Sonnet 5.6", shortModelName("claude-sonnet-5-6", listOf("claudeAgent"), models))
+        assertEquals("Proxy Sonnet", shortModelName("claude-sonnet-5-6", listOf("other"), models))
+        // The first instance id that lists the model wins; another instance's label is never borrowed.
+        assertEquals("Proxy Sonnet", shortModelName("claude-sonnet-5-6", listOf("missing", "other"), models))
+        assertEquals("Sonnet 5.6", shortModelName("claude-sonnet-5-6", listOf("missing"), models))
+    }
+
+    @Test fun shortModelNameDerivesANameForSlugsMissingFromTheCatalog() {
+        fun name(slug: String) = shortModelName(slug, emptyList(), emptyList())
+        assertEquals("Sonnet 5.6", name("claude-sonnet-5-6"))
+        assertEquals("Haiku 4.5", name("claude-haiku-4-5-20251001"))
+        assertEquals("Fable 5", name("claude-fable-5"))
+        assertEquals("GPT-6.2 Sol", name("gpt-6.2-sol"))
+        assertEquals("GPT-5.2 Codex Mini", name("gpt-5.2-codex-mini"))
+        assertEquals("GPT-5", name("gpt-5"))
+        assertEquals("Gemini 4 Neon", name("gemini-4-neon"))
+        for (unknown in listOf("claude-x", "gpt-oss", "gemini", "sonnet", "vendor/model:free", "claude-sonnet-5-6[1m]")) assertEquals(unknown, name(unknown))
+    }
+
+    private val effortModels = listOf(ModelOption("claudeAgent", "claude-sonnet-5-6", "Claude Sonnet 5.6", descriptors = listOf(
+        ModelOptionDescriptor.Select("effort", "Effort", choices = listOf(ModelOptionChoice("xhigh", "Extra high")), isReasoning = true))))
+
+    @Test fun subagentShortModelLineNamesModelAndEffort() {
+        val a = agent("a").copy(model = "claude-sonnet-5-6", selectionInstanceId = "claudeAgent", selectionModel = "claude-sonnet-5-6",
+            selectionOptions = mapOf("effort" to "xhigh"))
+        assertEquals("Sonnet 5.6 · Extra high", subagentShortModelLine(a, effortModels))
+        assertEquals("Sonnet 5.6 · Xhigh", subagentShortModelLine(a, emptyList()))
+        assertEquals("Sonnet 5.6 · Medium", subagentShortModelLine(a.copy(selectionOptions = mapOf("reasoningEffort" to "medium")), effortModels))
+        assertEquals("Sonnet 5.6", subagentShortModelLine(a.copy(selectionOptions = emptyMap()), effortModels))
+        // The selection's effort belongs to another model than the reported one.
+        assertEquals("Sonnet 5.6", subagentShortModelLine(a.copy(selectionModel = "claude-opus-5-6"), effortModels))
+        assertEquals("Sonnet 5.6", subagentShortModelLine(a.copy(selectionModel = null), effortModels))
+        assertEquals("Sonnet 5.6 · Extra high", subagentShortModelLine(a.copy(model = null), effortModels))
+        assertNull(subagentShortModelLine(agent("b"), effortModels))
+        assertNull(subagentShortModelLine(agent("b").copy(model = " "), effortModels))
+    }
+
+    @Test fun threadShortModelLineReadsTheThreadsSelection() {
+        val t = ThreadSummary("c", "p", "Child", model = "claude-sonnet-5-6", modelInstanceId = "claudeAgent", modelOptions = mapOf("effort" to "xhigh"))
+        assertEquals("Sonnet 5.6 · Extra high", threadShortModelLine(t, effortModels))
+        assertEquals("Sonnet 5.6 · Extra high", threadShortModelLine(t.copy(modelInstanceId = null, providerInstanceId = "claudeAgent"), effortModels))
+        assertEquals("Sonnet 5.6", threadShortModelLine(t.copy(modelOptions = emptyMap()), effortModels))
+        assertNull(threadShortModelLine(t.copy(model = null), effortModels))
+        assertNull(threadShortModelLine(t.copy(model = ""), effortModels))
+    }
+
+    @Test fun threadDriverResolvesTheSelectedInstanceFirst() {
+        val providers = listOf(ProviderInstance("work", "claudeAgent"), ProviderInstance("codex", "codex"))
+        val t = ThreadSummary("c", "p", "Child", modelInstanceId = "work", providerInstanceId = "codex")
+        assertEquals("claudeAgent", threadProviderDriver(t, providers))
+        assertEquals("codex", threadProviderDriver(t.copy(modelInstanceId = "gone"), providers))
+        assertEquals("codex", threadProviderDriver(t.copy(modelInstanceId = "codex", providerInstanceId = null), emptyList()))
+        assertNull(threadProviderDriver(t.copy(modelInstanceId = "gone", providerInstanceId = null), providers))
+    }
+
     @Test fun workflowSummary() {
         assertNull(subagentWorkflowSummary(agent("a")))
         val w = SubagentWorkflow("w", listOf(SubagentWorkflowAgent(0, "a", "completed"), SubagentWorkflowAgent(1, "b", "running"), SubagentWorkflowAgent(2, "c", "failed")))
