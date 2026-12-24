@@ -1331,13 +1331,18 @@ private fun ReadOnlySubagentBarCard(modelLine: String?, driver: String?, status:
     val c = Tf.colors
     Surface(modifier.fillMaxWidth().testTag("readonly-subagent-bar"),
         shape = RoundedCornerShape(24.dp), color = c.s1, contentColor = c.text, border = BorderStroke(1.dp, c.line)) {
-        Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (modelLine != null) SubagentAvatar(driver.orEmpty(), tone = null, circle = 34.dp, mark = 18.dp)
-            Column(Modifier.weight(1f)) {
-                Text(modelLine ?: "Runs on its own", style = MaterialTheme.typography.bodyMedium, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (modelLine != null) "$status \u00B7 Runs on its own" else status, style = TrefoilType.meta, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        // At a large font the button would squeeze the text to a few letters, so it takes its own full-width row.
+        val stacked = LocalDensity.current.fontScale >= 1.3f
+        Column(Modifier.padding(start = 16.dp, end = if (stacked) 16.dp else 8.dp, top = 10.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (modelLine != null) SubagentAvatar(driver.orEmpty(), tone = null, circle = 34.dp, mark = 18.dp)
+                Column(Modifier.weight(1f)) {
+                    Text(modelLine ?: "Runs on its own", style = MaterialTheme.typography.bodyMedium, color = c.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(if (modelLine != null) "$status \u00B7 Runs on its own" else status, style = TrefoilType.meta, color = c.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                if (!stacked && onOpenParent != null) OutlinedButton(onClick = onOpenParent) { Text("Open parent") }
             }
-            if (onOpenParent != null) OutlinedButton(onClick = onOpenParent) { Text("Open parent") }
+            if (stacked && onOpenParent != null) OutlinedButton(onClick = onOpenParent, modifier = Modifier.fillMaxWidth()) { Text("Open parent") }
         }
     }
 }

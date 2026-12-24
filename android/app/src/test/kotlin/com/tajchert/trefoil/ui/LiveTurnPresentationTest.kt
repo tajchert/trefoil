@@ -120,8 +120,14 @@ class LiveTurnPresentationTest {
         assertEquals("Running python3", running.activity)
         assertFalse(running.showStatus)
         assertNull(row("running").activity)
-        assertEquals("Waiting", row("waiting").activity)
-        assertEquals("Queued", row("pending").activity)
+        // Any other status says so at the trailing edge, or it would look like a running agent.
+        for (status in listOf("pending", "waiting", "idle")) {
+            val other = row(status, progress = "Reading")
+            assertEquals("Reading", other.activity)
+            assertTrue(status, other.showStatus)
+            assertNull(status, row(status).activity)
+            assertTrue(status, row(status).showStatus)
+        }
         val done = row("completed", result = "All good")
         assertNull(done.activity)
         assertFalse(done.showStatus)
@@ -152,6 +158,16 @@ class LiveTurnPresentationTest {
         assertEquals("Running command", detail("Running cd /home/dev/project"))
         assertEquals("Running the unit tests", detail("Running the unit tests"))
         assertEquals("Reading ui/ThreadList.kt", detail("Reading ui/ThreadList.kt"))
+    }
+
+    @Test fun onlyLiveProgressIsShortened() {
+        val text = "Running ./gradlew lint failed: 3 errors"
+        fun detail(status: String, progress: String? = null, result: String? = null) =
+            subagentTimelineRow(agent("s", status).copy(progress = progress, result = result), 0L).detail
+        assertEquals(text, detail("failed", result = text))
+        assertEquals(text, detail("completed", result = text))
+        assertEquals(text, detail("failed", progress = text))
+        assertEquals(text, detail("running", result = text))
     }
 
     @Test fun timersFollowT3Formats() {

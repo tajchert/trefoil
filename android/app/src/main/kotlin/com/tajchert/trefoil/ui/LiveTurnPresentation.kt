@@ -133,24 +133,30 @@ internal data class SubagentTimelineRowUi(
     val id: String, val title: String, val detail: String?, val statusLabel: String, val elapsed: String?,
     val tone: SubagentTone, val driver: String, val openThreadId: String?, val runsOn: String?, val modelLine: String?,
 ) {
-    /**
-     * The second line after the model. With a model the avatar dot and the timer already say running and completed, so a
-     * completed agent shows the model alone and only a queued or waiting one with no detail says so.
-     */
+    /** The second line after the model. A completed agent with a model shows the model alone. */
     val activity: String? get() = when {
         modelLine == null -> detail ?: statusLabel
         tone == SubagentTone.Completed -> null
-        else -> detail ?: statusLabel.takeIf { tone == SubagentTone.Working && it != "Running" }
+        else -> detail
     }
-    /** The trailing status label. Without a model it is redundant when there is no detail: the second line holds it then. */
-    val showStatus: Boolean get() = if (modelLine == null) detail != null else tone == SubagentTone.Failed || tone == SubagentTone.Stopped
+    /**
+     * The trailing status label. With a model, the avatar dot and the timer already say running and completed. Without one
+     * it is redundant when there is no detail: the second line holds it then.
+     */
+    val showStatus: Boolean get() = if (modelLine == null) detail != null else statusLabel != "Running" && tone != SubagentTone.Completed
     val failed: Boolean get() = tone == SubagentTone.Failed
     val accessibilityLabel: String get() = listOfNotNull(title, statusLabel, elapsed, modelLine, detail).joinToString(", ")
 }
 
+/** Only live progress is a command in flight; a result or failure text that starts with "Running" stays whole. */
+private fun subagentRowDetail(subagent: Subagent): String? {
+    val detail = subagentDetail(subagent) ?: return null
+    return if (!subagent.isTerminal && !subagent.progress.isNullOrBlank()) shortenRunningCommand(detail) else detail
+}
+
 internal fun subagentTimelineRow(subagent: Subagent, now: Long, models: List<ModelOption> = emptyList()): SubagentTimelineRowUi = SubagentTimelineRowUi(
     id = subagent.id, title = subagentRowTitle(subagent),
-    detail = subagentWorkflowSummary(subagent) ?: subagentDetail(subagent)?.let(::shortenRunningCommand),
+    detail = subagentWorkflowSummary(subagent) ?: subagentRowDetail(subagent),
     statusLabel = subagentTimelineStatusLabel(subagent.status), elapsed = subagentElapsedMs(subagent, now)?.let(::formatAgentElapsed),
     tone = subagentTone(subagent.status), driver = subagent.driver, openThreadId = subagentOpenThreadId(subagent),
     runsOn = subagent.remoteChild?.let { it.label.ifBlank { it.environmentId } },

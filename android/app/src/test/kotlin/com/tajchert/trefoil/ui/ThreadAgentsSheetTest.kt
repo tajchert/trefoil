@@ -1,5 +1,12 @@
 package com.tajchert.trefoil.ui
 
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -80,6 +87,19 @@ class ThreadAgentsSheetTest {
         compose.onNodeWithText("Runs on its own", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Open parent").performClick()
         assertTrue(parent)
+    }
+
+    @Test fun readOnlyBarPutsOpenParentBelowTheTextAtLargeFont() {
+        val child = ThreadSummary("c", "p", "Child", parentThreadId = "parent", relationshipToParent = "subagent", creationSource = "provider", model = "sonnet")
+        var fontScale by mutableStateOf(1f)
+        compose.setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, fontScale)) { MaterialTheme { ReadOnlySubagentBar(child, 0L) {} } }
+        }
+        fun bounds(text: String) = compose.onNodeWithText(text, substring = true).getUnclippedBoundsInRoot()
+        assertTrue(bounds("Open parent").left > bounds("Runs on its own").right)
+        fontScale = 1.3f
+        assertTrue(bounds("Open parent").top >= bounds("Runs on its own").bottom)
     }
 
     @Test fun conversationReplacesComposerForProviderNativeChild() {

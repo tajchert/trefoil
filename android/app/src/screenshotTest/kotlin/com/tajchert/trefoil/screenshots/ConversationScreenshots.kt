@@ -411,7 +411,7 @@ fun ReadOnlySubagentBar_Light() = ReadOnlyBar()
 fun ReadOnlySubagentBar_Dark() = ReadOnlyBar(dark = true)
 
 @PreviewTest
-@Preview(showBackground = true, widthDp = 360, heightDp = 160, fontScale = 1.5f)
+@Preview(showBackground = true, widthDp = 360, heightDp = 200, fontScale = 1.5f)
 @Composable
 fun ReadOnlySubagentBar_LargeFont() = ReadOnlyBar()
 

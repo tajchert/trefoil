@@ -242,7 +242,8 @@ class SubagentPresentationTest {
         assertEquals("Proxy Sonnet", shortModelName("claude-sonnet-5-6", listOf("other"), models))
         // The first instance id that lists the model wins; another instance's label is never borrowed.
         assertEquals("Proxy Sonnet", shortModelName("claude-sonnet-5-6", listOf("missing", "other"), models))
-        assertEquals("Sonnet 5.6", shortModelName("claude-sonnet-5-6", listOf("missing"), models))
+        val elsewhere = listOf(ModelOption("other", "claude-opus-5-6", "Proxy Opus"))
+        assertEquals("Opus 5.6", shortModelName("claude-opus-5-6", listOf("missing"), elsewhere))
     }
 
     @Test fun shortModelNameDerivesANameForSlugsMissingFromTheCatalog() {
