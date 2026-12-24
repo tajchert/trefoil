@@ -60,6 +60,22 @@ class ConversationUiTest {
         compose.onNodeWithText(liveWorkLabel(running)).assertDoesNotExist()
     }
 
+    @Test fun commandRowShowsItsLabelAndOpensTheFullCommand() {
+        val read = ToolActivity("one", "Run", kind = "command_execution", status = "completed", input = "cd /x && cat notes.md", exitCode = 1)
+        compose.setContent { MaterialTheme { WorkGroup(listOf(read)) } }
+        compose.onNode(hasContentDescription("Read notes.md, tool call failed")).assertExists()
+        compose.onNode(clickLabeled("Expand details")).performClick()
+        compose.onNodeWithText("$ cd /x && cat notes.md").assertIsDisplayed()
+    }
+
+    @Test fun runningCommandInAnOpenLiveGroupDoesNotReadAsDone() {
+        val done = ToolActivity("one", "Run", kind = "command_execution", status = "completed", input = "make", exitCode = 0)
+        val running = ToolActivity("two", "Run", kind = "command_execution", status = "running", input = "ls")
+        compose.setContent { MaterialTheme { WorkGroup(listOf(done, running), live = true, initiallyExpanded = true) } }
+        compose.onAllNodesWithText("Running ls").assertCountEquals(2)
+        compose.onNodeWithText("Ran ls").assertDoesNotExist()
+    }
+
     @Test fun failedGroupHeaderHasNoAutoExpansionAndDescribesTheFailure() {
         val first = ToolActivity("one", "Run", kind = "command_execution", status = "completed", input = "first", output = "first output", exitCode = 1)
         val second = ToolActivity("two", "Run", kind = "command_execution", status = "completed", input = "second", output = "second output", exitCode = 1)

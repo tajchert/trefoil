@@ -63,12 +63,13 @@ internal fun conversationTimeline(messages: List<ConversationMessage>, activitie
             result += ConversationEntry.HtmlRender(item.activity)
         } else if (item.activity != null) {
             // T3 groups consecutive work of one run attempt regardless of kind (reasoning, commands, edits, tools together).
+            // Provider-native subagent threads have no runs, so there the provider turn takes the run's place.
             // Messages, HTML renders, standalone kinds (incl. `error`) and subagent turn boundaries break a group.
             val previous = result.lastOrNull() as? ConversationEntry.Activities
             val activity = item.activity
             val previousActivity = previous?.activities?.lastOrNull()
             if (previous != null && previousActivity != null && !activity.standalone && !previousActivity.standalone &&
-                activity.runId != null && previousActivity.runId == activity.runId && previousActivity.runAttemptId == activity.runAttemptId &&
+                previousActivity.sharesRunWith(activity) &&
                 (previousActivity.kind == "subagent") == (activity.kind == "subagent") &&
                 (activity.kind != "subagent" || previousActivity.providerTurnId == activity.providerTurnId)) {
                 result[result.lastIndex] = previous.copy(activities = previous.activities + activity)
@@ -76,6 +77,20 @@ internal fun conversationTimeline(messages: List<ConversationMessage>, activitie
         }
     }
     return result
+}
+
+private fun ToolActivity.sharesRunWith(next: ToolActivity): Boolean =
+    if (runId != null || next.runId != null) runId == next.runId && runAttemptId == next.runAttemptId
+    else providerTurnId != null && providerTurnId == next.providerTurnId && sourceThreadId == next.sourceThreadId
+
+/**
+ * Whether [group] is current work, so its running entry shows a live label. Without a run that is the timeline's last entry
+ * while the thread itself still works: T3 sets `activityRunStatus` of a provider-native subagent thread only until it ends.
+ */
+internal fun workGroupIsLive(group: ConversationEntry.Activities, last: ConversationEntry?, activeRunId: String?, activityRunStatus: String?): Boolean {
+    val activity = group.activities.first()
+    return if (activity.runId != null) activity.runId == activeRunId
+    else activeRunId == null && activityRunStatus != null && activity.providerTurnId != null && last?.key == group.key
 }
 
 internal fun timelineInstant(value: String?): Instant? = value?.let { runCatching { Instant.parse(it) }.getOrNull() }

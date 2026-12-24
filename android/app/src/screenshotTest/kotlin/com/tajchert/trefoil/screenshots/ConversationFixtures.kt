@@ -81,7 +81,9 @@ object ConversationFixtures {
         diff = "--- a/ui/ThreadList.kt\n+++ b/ui/ThreadList.kt\n@@ -1,2 +1,3 @@\n-old line\n+new line\n+another line\n context")
     val searchActivity = act("a-search", "Searched files", "web_search", "completed", 4, input = "PreviewTest annotation")
     val runningActivity = act("a-run", "Running tests", "command_execution", "running", 5, input = "./gradlew :app:testDebugUnitTest")
-    val mixedActivities = listOf(commandActivity, editActivity, searchActivity)
+    /** One command with the agent's description, one with a label derived from the command. */
+    val mixedActivities = listOf(commandActivity.copy(id = "a-cmd-described", description = "Check the app for lint errors"),
+        act("a-cmd-derived", "Ran command", "command_execution", "completed", 2, input = "cd ui && sed -n 1,80p ThreadList.kt", exit = 0), editActivity, searchActivity)
     val readActivity = act("a-read-1", "Read file", "file_read", "completed", 6, input = "ui/ThreadList.kt")
     val readActivity2 = act("a-read-2", "Read file", "file_read", "completed", 7, input = "ui/DesignSystem.kt")
     /** One command plus two file reads: the header reads "Ran 1 command and read 2 files" once the labels land. */

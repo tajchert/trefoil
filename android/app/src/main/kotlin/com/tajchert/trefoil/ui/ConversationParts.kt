@@ -226,7 +226,7 @@ private fun WorkEntry(activity: ToolActivity, single: Boolean, live: Boolean, ca
     val stale = !live && activity.isRunning
     val hasDetail = !notice && activity.hasExpandableDetail()
     var expanded by rememberSaveable(activity.id) { mutableStateOf(initiallyExpanded) }
-    val label = remember(activity, running, single) { if (running && single) liveWorkLabel(activity) else if (single) singleWorkLabel(activity) else workEntryLabel(activity) }
+    val label = remember(activity, running, single) { if (running && (single || activity.kind == "command_execution")) liveWorkLabel(activity) else if (single) singleWorkLabel(activity) else workEntryLabel(activity) }
     val failed = remember(activity) { activity.displayFailure }
     val icon = remember(activity) { workEntryIcon(activity) }
     val stats = remember(activity.diffStr) { if (activity.kind == "file_change") diffStats(activity.diffStr) else null }

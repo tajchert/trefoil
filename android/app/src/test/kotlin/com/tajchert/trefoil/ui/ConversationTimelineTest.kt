@@ -59,6 +59,33 @@ class ConversationTimelineTest {
         assertEquals(listOf("activity:t1", "activity:t2", "activity:t3"), entries.map { it.key })
         assertEquals(listOf("t3", "t4"), (entries.last() as ConversationEntry.Activities).activities.map { it.id })
     }
+    @Test fun runlessWorkGroupsOnlyWithinOneProviderTurnOfOneThread() {
+        fun work(id: String, ordinal: Int, turn: String?, thread: String? = "child", kind: String = "command_execution", runId: String? = null) =
+            ToolActivity(id, "Command", kind = kind, runId = runId, providerTurnId = turn, sourceThreadId = thread, ordinal = ordinal)
+        fun groups(vararg activities: ToolActivity) = conversationTimeline(emptyList(), activities.toList()).map { entry -> (entry as ConversationEntry.Activities).activities.joinToString("") { it.id } }
+        assertEquals(listOf("abc"), groups(work("a", 0, "t"), work("b", 1, "t", kind = "reasoning"), work("c", 2, "t")))
+        assertEquals(listOf("a", "b"), groups(work("a", 0, "t1"), work("b", 1, "t2")))
+        assertEquals(listOf("a", "b"), groups(work("a", 0, "t", "one"), work("b", 1, "t", "two")))
+        assertEquals(listOf("a", "b"), groups(work("a", 0, null), work("b", 1, null)))
+        assertEquals(listOf("a", "b"), groups(work("a", 0, "t"), work("b", 1, "t", runId = "r")))
+        assertEquals(listOf("a", "b", "c"), groups(work("a", 0, "t"), work("b", 1, "t", kind = "subagent"), work("c", 2, "t")))
+        assertEquals(listOf("a", "b"), groups(work("a", 0, "t"), work("b", 1, "t", kind = "error")))
+        // Runs still decide wherever there is one, whatever the turn.
+        assertEquals(listOf("ab", "c"), groups(work("a", 0, "t1", runId = "r"), work("b", 1, "t2", runId = "r"), work("c", 2, "t2", runId = "s")))
+    }
+    @Test fun runlessGroupIsLiveOnlyAsTheLastEntryOfAWorkingThread() {
+        fun group(id: String, runId: String? = null, turn: String? = "t") =
+            ConversationEntry.Activities(listOf(ToolActivity(id, "Command", kind = "command_execution", status = "running", runId = runId, providerTurnId = turn)))
+        val group = group("a")
+        assertTrue(workGroupIsLive(group, group, null, "running"))
+        assertFalse(workGroupIsLive(group, group, null, null))
+        assertFalse(workGroupIsLive(group, group("b"), null, "running"))
+        assertFalse(workGroupIsLive(group, group, "r", "running"))
+        assertFalse(workGroupIsLive(group("a", turn = null), group("a", turn = null), null, "running"))
+        assertTrue(workGroupIsLive(group("a", "r"), group("b"), "r", null))
+        assertFalse(workGroupIsLive(group("a", "r"), group("a", "r"), null, "running"))
+        assertFalse(workGroupIsLive(group("a", "r"), group("a", "r"), "s", "running"))
+    }
     @Test fun reasoningJoinsCommandsButErrorsAndStandaloneKindsBreakGroups() {
         val entries = conversationTimeline(emptyList(), listOf(
             ToolActivity("think", "Reasoning", kind = "reasoning", detail = "Plan", runId = "r", ordinal = 0),

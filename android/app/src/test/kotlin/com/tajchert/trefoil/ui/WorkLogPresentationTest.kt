@@ -116,7 +116,43 @@ class WorkLogPresentationTest {
         assertEquals("cd /repo && git status", commandDisplayText("bash -lc 'cd /repo && git status'"))
         assertEquals("bash -lc 'echo hi' extra", commandDisplayText("bash -lc 'echo hi' extra"))
         assertEquals("echo ␛[0m", commandDisplayText("echo \u001b[0m"))
-        assertEquals("cd /repo && git status", workEntryLabel(command(input = "/bin/zsh -lc \"cd /repo && git status\"")))
+        assertEquals("Ran git status", workEntryLabel(command(input = "/bin/zsh -lc \"cd /repo && git status\"")))
+    }
+
+    @Test fun commandRowsPreferTheDescriptionThenTheDerivedLabelThenTheCommand() {
+        assertEquals("Run the unit tests", workEntryLabel(command().copy(description = " Run the\nunit tests ")))
+        assertEquals("Run the unit tests", singleWorkLabel(command().copy(description = "Run the unit tests")))
+        assertEquals("Read B.kt", workEntryLabel(command(input = "cd /x && sed -n 1,9p a/B.kt").copy(description = " ")))
+        assertEquals("Ran gradlew test", singleWorkLabel(command()))
+        assertEquals("cat 'open", workEntryLabel(command(input = "cat 'open")))
+        assertEquals("Read a.txt", workEntryLabel(command(input = "cat a.txt", exitCode = 1)))
+    }
+
+    @Test fun commandsThatDidNotRunAreNotLabelledAsDone() {
+        assertEquals("Declined cat", workEntryLabel(command(input = "cat a.txt", status = "declined", exitCode = null)))
+        assertEquals("Stopped gradlew", singleWorkLabel(command(status = "interrupted", exitCode = null)))
+        assertEquals("Ran 1 command", summarizeWorkGroup(listOf(command(input = "cat a.txt", status = "declined", exitCode = null))).label)
+    }
+
+    @Test fun liveCommandsShowTheDescriptionButKeepAFailureVerb() {
+        val running = command(status = "running", exitCode = null).copy(description = "Run the unit tests")
+        assertEquals("Run the unit tests", liveWorkLabel(running))
+        assertEquals("Running gradlew", liveWorkLabel(running.copy(description = null)))
+        assertEquals("Failed gradlew", liveWorkLabel(running.copy(status = "failed")))
+        assertEquals("Declined gradlew", liveWorkLabel(running.copy(status = "declined")))
+        assertEquals("Stopped gradlew", liveWorkLabel(running.copy(status = "stopped")))
+    }
+
+    @Test fun readAndSearchCommandsCountAsReadsAndSearches() {
+        val read = command(input = "cat a.txt")
+        val search = command(input = "rg foo src")
+        assertEquals(WorkIcon.Read, workEntryIcon(read))
+        assertEquals(WorkIcon.CodeSearch, workEntryIcon(search))
+        assertEquals(WorkIcon.Command, workEntryIcon(command(input = "cat a.txt > b.txt")))
+        assertEquals("Read 1 file and searched code 1 time", summarizeWorkGroup(listOf(read, search)).label)
+        assertEquals("Read 1 file and ran 3 commands", summarizeWorkGroup(listOf(read, command(), command(), command())).label)
+        // The description names the row; the command still decides the bucket.
+        assertEquals("Read 2 files", summarizeWorkGroup(listOf(read, read.copy(description = "Check the notes"))).label)
     }
 
     @Test fun entryLabelsAndIcons() {
@@ -143,8 +179,9 @@ class WorkLogPresentationTest {
 
     @Test fun commandAndSearchLabelsAreSingleLineAndCapped() {
         val multiline = command(input = "git commit -m \"one\n\n  two\"\t&& echo   done")
-        assertEquals("git commit -m \"one two\" && echo done", workEntryLabel(multiline))
-        val long = command(input = "echo " + "word ".repeat(100))
+        assertEquals("git commit -m \"one two\" && echo done", commandDisplayText(multiline.input!!))
+        assertEquals("Ran git commit", workEntryLabel(multiline))
+        val long = command(input = "echo '" + "word ".repeat(100))
         val label = workEntryLabel(long)
         assertEquals(maxLabelLength, label.length)
         assertTrue(label.endsWith("…"))

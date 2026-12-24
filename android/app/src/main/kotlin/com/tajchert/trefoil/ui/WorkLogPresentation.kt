@@ -99,13 +99,18 @@ internal fun singleWorkLabel(activity: ToolActivity): String {
     return workEntryLabel(activity)
 }
 
-/** Label for one row inside an expanded group (T3 `workEntryDisplayLabel`): command text, "Read <path>", file path, search, thought preview, tool title. */
+/** Label for one row inside an expanded group (T3 `workEntryDisplayLabel`): command description or derived label, "Read <path>", file path, search, thought preview, tool title. */
 internal fun workEntryLabel(activity: ToolActivity): String {
     if (activity.kind == "system_notice") return activity.noticeMessage
     if (activity.kind == "reasoning") return thoughtPreview(activity.reasoningText).ifBlank { "Thought" }
     t3ToolDisplayName(activity, activity.lifecycle)?.let { return it }
     val command = activity.input?.takeIf { activity.kind == "command_execution" && it.isNotBlank() }
-    if (command != null) return commandDisplayText(command)
+    if (command != null) return activity.commandDescription ?: when (activity.lifecycle) {
+        // It did not run, or not to the end, so it must not read "Ran …".
+        Lifecycle.Declined -> commandStatusLabel("Declined", command)
+        Lifecycle.Stopped -> commandStatusLabel("Stopped", command)
+        else -> commandLabel(command)?.text ?: commandDisplayText(command)
+    }
     val action = activity.workAction
     if (action == WorkAction.CodeSearch || action == WorkAction.WebSearch) searchLabel(activity)?.let { return it }
     if (action == WorkAction.Read) return activity.readPath?.let { "Read $it" } ?: "Read file"
@@ -135,7 +140,7 @@ internal fun workEntryIcon(activity: ToolActivity): WorkIcon = when (activity.ki
 
 /**
  * Live row label for the latest in-progress activity (T3 `workLiveLabel`): the current thought line (or "Thinking"),
- * a T3 tool's present tense ("Previewing an HTML page"), "Running gradlew" for commands, else the entry label.
+ * a T3 tool's present tense ("Previewing an HTML page"), a command's description or "Running gradlew", else the entry label.
  */
 internal fun liveWorkLabel(activity: ToolActivity): String {
     if (activity.kind == "reasoning") return thoughtPreview(activity.reasoningText).ifBlank { "Thinking" }
@@ -143,11 +148,17 @@ internal fun liveWorkLabel(activity: ToolActivity): String {
     t3ToolDisplayName(activity, status)?.let { return it }
     val command = activity.input?.trim()?.takeIf { activity.kind == "command_execution" && it.isNotEmpty() }
     if (command != null) {
+        if (status == Lifecycle.InProgress) activity.commandDescription?.let { return it }
         val verb = when (status) { Lifecycle.Failed -> "Failed"; Lifecycle.Declined -> "Declined"; Lifecycle.Stopped -> "Stopped"; else -> "Running" }
-        return "$verb ${commandProgramName(command) ?: "command"}"
+        return commandStatusLabel(verb, command)
     }
     return workEntryLabel(activity)
 }
+
+/** What the agent said the command does (Claude's Bash `description`). */
+private val ToolActivity.commandDescription: String? get() = description?.let(::boundedLabel)?.takeIf { it.isNotEmpty() }
+
+private fun commandStatusLabel(verb: String, command: String): String = "$verb ${commandProgramName(command) ?: "command"}"
 
 /** Port of T3 `liveThoughtLine`: a leading **Heading** line wins, else the first sentence; markdown markers are stripped. */
 internal fun thoughtPreview(markdown: String): String {
@@ -307,7 +318,11 @@ private val grepWord = Regex("""\bgrep\b""", RegexOption.IGNORE_CASE)
 private val ToolActivity.workAction: WorkAction get() {
     t3Tool?.let { return it.action }
     return when (kind) {
-        "command_execution" -> WorkAction.Command
+        "command_execution" -> when (input?.takeIf { lifecycle != Lifecycle.Declined && lifecycle != Lifecycle.Stopped }?.let(::commandLabel)?.action) {
+            CommandAction.Read -> WorkAction.Read
+            CommandAction.Search -> WorkAction.CodeSearch
+            else -> WorkAction.Command
+        }
         "file_change" -> WorkAction.Edit
         "file_read", "read" -> WorkAction.Read
         "file_search" -> WorkAction.CodeSearch
@@ -459,7 +474,7 @@ private val envAssignment = Regex("""^[A-Za-z_][A-Za-z0-9_]*=.*""")
 private val controlCharacters = Regex("""[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]""")
 
 /** T3 `withoutShellWrapper`: `/bin/zsh -lc "script"` → `script` when the script is the only remaining argument. */
-private fun withoutShellWrapper(command: String): String {
+internal fun withoutShellWrapper(command: String): String {
     val trimmed = command.trim()
     if (shellSegments(trimmed)?.size != 1) return trimmed
     val tokens = shellTokens(trimmed) ?: return trimmed
