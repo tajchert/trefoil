@@ -87,11 +87,7 @@ internal fun subagents(projection: JsonObject): List<Subagent> = projection.obje
         nativeTaskRef = nativeRef?.let { SubagentNativeTaskRef(it.optionalText("nativeId"), it.optionalText("strength") ?: "none") },
         prompt = value.string("prompt"), title = value.optionalText("title"), model = value.optionalText("model"),
         selectionInstanceId = selection.optionalText("instanceId"), selectionModel = selection.optionalText("model"),
-        selectionOptions = selection.objects("options").mapNotNull { option ->
-            val optionId = option.optionalText("id") ?: return@mapNotNull null
-            val optionValue = (option["value"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            optionId to optionValue
-        }.toMap(),
+        selectionOptions = selectionOptions(selection),
         status = value.string("status"), progress = value.optionalText("progress"), result = value.optionalText("result"),
         startedAt = value.optionalText("startedAt"), completedAt = value.optionalText("completedAt"), updatedAt = value.optionalText("updatedAt"),
         workflow = workflow?.let { flow ->
@@ -105,6 +101,13 @@ internal fun subagents(projection: JsonObject): List<Subagent> = projection.obje
         },
     )
 }
+
+/** `modelSelection.options` by option id; malformed entries are dropped. */
+private fun selectionOptions(selection: JsonObject): Map<String, String> = selection.objects("options").mapNotNull { option ->
+    val id = option.optionalText("id") ?: return@mapNotNull null
+    val value = (option["value"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+    id to value
+}.toMap()
 
 internal fun threadSummary(value: JsonObject, archived: Boolean = false): ThreadSummary {
     val backgroundTasks = value.objects("pendingBackgroundTasks")
@@ -173,6 +176,7 @@ internal fun threadSummary(value: JsonObject, archived: Boolean = false): Thread
         backgroundWorkUserWaitId = backgroundWorkUserWaitId(userActionTasks),
         hasPendingMonitor = hasPendingMonitor,
         group = threadGroup(value["group"]),
+        modelOptions = selectionOptions(value.obj("modelSelection")),
         lastVisitedAt = value.optionalText("lastVisitedAt"),
         lastVisitedAtPresent = "lastVisitedAt" in value,
         latestRunQuiet = value.jsonLiteralTrue("latestRunQuiet"),
@@ -223,6 +227,7 @@ internal fun applyThreadSummaryPatch(existing: ThreadSummary, patch: JsonObject)
         latestMessage = if ("latestVisibleMessage" in patch) patch.obj("latestVisibleMessage").string("text") else existing.latestMessage,
         branch = if ("branch" in patch) patch.optionalText("branch") else existing.branch,
         model = if (hasModelSelection) modelSelection!!.optionalText("model") else existing.model,
+        modelOptions = if (hasModelSelection) selectionOptions(modelSelection!!) else existing.modelOptions,
         modelInstanceId = if (hasModelSelection) (modelSelection!!.optionalText("instanceId") ?: modelSelection.optionalText("provider")) else existing.modelInstanceId,
         blockedOnThreadWait = if ("blockedOnThreadWait" in patch) (patch["blockedOnThreadWait"] as? JsonPrimitive)?.booleanOrNull else existing.blockedOnThreadWait,
         activityRunStatus = if ("activityRunStatus" in patch) patch.optionalText("activityRunStatus") else existing.activityRunStatus,
@@ -603,6 +608,7 @@ internal fun toolActivities(projection: JsonObject, items: List<JsonObject> = pr
             outputIndicatesFailure = (item["outputIndicatesFailure"] as? JsonPrimitive)?.booleanOrNull,
             outputOmitted = (item["outputOmitted"] as? JsonPrimitive)?.booleanOrNull == true || item.jsonLiteralTrue("outputExpired"),
             outputExpired = item.jsonLiteralTrue("outputExpired"),
+            description = if (kind == "command_execution") item.optionalText("description")?.trim()?.takeIf(String::isNotEmpty) else null,
             detailsOmitted = fileDetailsOmitted(item),
             fileName = item.optionalText("fileName"), diffStr = item.detailText("diffStr") ?: item.objects("changes").mapNotNull { it.detailText("diffStr") }.takeIf { it.isNotEmpty() }?.joinToString("\n\n"),
             oldStr = item.detailText("oldStr"), newStr = item.detailText("newStr"),

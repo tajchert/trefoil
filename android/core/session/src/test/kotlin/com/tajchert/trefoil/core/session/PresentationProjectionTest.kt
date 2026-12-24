@@ -8,6 +8,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PresentationProjectionTest {
+    @Test fun commandsKeepTheAgentsDescription() {
+        val rows = toolActivities(fixture("""{"turnItems":[
+            {"id":"a","type":"command_execution","input":"ls","description":" List files "},{"id":"b","type":"command_execution","input":"ls","description":" "},
+            {"id":"c","type":"command_execution","input":"ls"},{"id":"d","type":"dynamic_tool","description":"other"}]}"""))
+        assertEquals(listOf("List files", null, null, null), rows.map { it.description })
+    }
+
+    @Test fun threadSummaryKeepsModelOptions() {
+        val row = threadSummary(fixture("""{"id":"t","modelSelection":{"instanceId":"claude","model":"m","options":[{"id":"effort","value":"medium"},{"id":"fastMode","value":false},{"id":"bad"}]}}"""))
+        assertEquals(mapOf("effort" to "medium", "fastMode" to "false"), row.modelOptions)
+        val patched = applyThreadSummaryPatch(row, fixture("""{"modelSelection":{"instanceId":"claude","model":"m","options":[{"id":"effort","value":"high"}]}}"""))
+        assertEquals(mapOf("effort" to "high"), patched.modelOptions)
+        assertEquals(row.modelOptions, applyThreadSummaryPatch(row, fixture("""{"title":"New"}""")).modelOptions)
+        assertTrue(threadSummary(fixture("""{"id":"t"}""")).modelOptions.isEmpty())
+    }
+
     @Test fun toolImagesProjectReferencesWithoutBase64AndNormalizeViewedFileUrls() {
         val projection = fixture("""{"visibleTurnItems":[{"position":3,"sourceThreadId":"parent","sourceItemId":"source","item":{"id":"local","type":"dynamic_tool","viewedImagePath":"file:///tmp/a%20b.png","output":[{"type":"image","source":{"type":"base64","media_type":"IMAGE/PNG","data":"SECRET"}},{"type":"image","source":{"type":"url","url":"x"}},{"type":"image","mimeType":"image/svg+xml","data":"svg"}]}}]}""")
         val activity = toolActivities(projection).single()

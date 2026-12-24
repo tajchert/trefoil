@@ -102,6 +102,8 @@ data class ThreadSummary(
     val latestRunQuiet: Boolean = false,
     /** Derived from child shells for presentation; never supplied by a shell row, so never cached. */
     @Transient val pendingChildRequestKind: String? = null,
+    /** `modelSelection.options` by option id (reasoning effort and so on). Defaults keep old shell caches decodable. */
+    val modelOptions: Map<String, String> = emptyMap(),
 )
 data class ConversationMessage(
     val id: String, val role: String, val text: String, val streaming: Boolean = false,
@@ -153,6 +155,8 @@ data class ToolActivity(
     val mcpSignIn: McpSignInTarget? = null,
     /** T3 `outputExpired`, or a detail read that found no item: the omitted body is gone from the server and cannot be loaded. */
     val outputExpired: Boolean = false,
+    /** `command_execution` items only: the agent's own short description of the command. */
+    val description: String? = null,
 )
 /**
  * The MCP server a `system_notice` asks to sign in to (T3 `mcpSignIn.server`), with the notice's thread and provider
