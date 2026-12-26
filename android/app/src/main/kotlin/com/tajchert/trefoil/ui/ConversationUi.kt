@@ -527,10 +527,11 @@ internal fun Conversation(
     LaunchedEffect(sendFailed) { sendFailed.collect { if (submissionId == null) submitted = null } }
     val foldMemo = LocalTimelineFoldMemo.current
     val hasMoreHistory = history.hasMore && history.threadId == state.selectedThreadId
-    val entries = remember(state.selectedThreadId, state.messages, state.activities, state.activeRunId, state.runs, hasMoreHistory) {
+    val folded = remember(state.selectedThreadId, state.messages, state.activities, state.activeRunId, state.runs, hasMoreHistory) {
         foldMemo?.fold(state.selectedThreadId, state.messages, state.activities, state.activeRunId, state.runs, hasMoreHistory)
             ?: foldConversationTimeline(conversationTimeline(state.messages, state.activities), state.activeRunId, state.runs, hasMoreHistory)
     }
+    val entries = remember(folded, state.selectedThreadId) { pendingSecretsLast(folded, state.selectedThreadId) }
     val shellThreadIds = remember(state.threads, state.shellLive, state.connection, state.selectedThreadId, state.familiesRead) { completeShellThreadIds(state) }
     val roster = remember(state.runs, state.subagents, shellThreadIds, draft) { if (draft == null) subagentRoster(state.runs, state.subagents, shellThreadIds) else null }
     val streaming = state.messages.any { it.streaming }

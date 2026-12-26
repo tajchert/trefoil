@@ -10,6 +10,8 @@ import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.TextRange
@@ -188,6 +190,8 @@ class PastedKeysUiTest {
     @Test fun aCardOffScreenScrollsIntoViewWhenItIsFilled() {
         val messages = List(30) { ConversationMessage("m$it", "assistant", "Line $it\n\nmore\n\nmore", ordinal = it + 2) }
         conversation(state(row(secret, ordinal = 1)).copy(messages = messages))
+        // Its pending card sits at the end; a reader who scrolled up no longer sees it.
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         compose.onAllNodesWithTag("secret-request:s").assertCountEquals(0)
         message().performTextInput(key)
         compose.waitForIdle()
@@ -195,12 +199,12 @@ class PastedKeysUiTest {
         compose.runOnIdle { assertNull(offer) }
     }
 
-    @Test fun aCardBehindLoadEarlierTurnsIsNotFilled() {
+    @Test fun aPendingCardOlderThanTheTurnWindowIsStillShownAndFilled() {
         val messages = List(60) { ConversationMessage("m$it", if (it % 2 == 0) "user" else "assistant", "Words $it", ordinal = it + 2) }
         conversation(state(row(secret, ordinal = 1)).copy(messages = messages))
         message().performTextInput(key)
-        compose.onNodeWithTag("pasted-key-card").assertExists()
-        compose.runOnIdle { assertNotNull(offer) }
+        compose.onNodeWithTag("secret-field:s:").assert(hasTextLength(key.length))
+        compose.runOnIdle { assertNull(offer) }
     }
 
     @Test fun aLateTranscriptIsKeptWhileAKeyWaits() {

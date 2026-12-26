@@ -3,6 +3,8 @@ package com.tajchert.trefoil.ui
 
 import com.tajchert.trefoil.core.model.remoteFiles
 import com.tajchert.trefoil.core.model.ConversationRun
+import com.tajchert.trefoil.core.model.RequestCardDisplay
+import com.tajchert.trefoil.core.model.display
 import com.tajchert.trefoil.core.model.ConversationMessage
 import com.tajchert.trefoil.core.model.ToolActivity
 import java.time.Instant
@@ -80,6 +82,18 @@ internal fun conversationTimeline(messages: List<ConversationMessage>, activitie
         }
     }
     return result
+}
+
+/**
+ * T3 `pendingSecrets`: the thread's own unanswered secret cards go after everything else, so new replies do not push them
+ * out of view. Answered, inherited and subagents' cards keep their place.
+ */
+internal fun pendingSecretsLast(entries: List<ConversationEntry>, threadId: String?): List<ConversationEntry> {
+    val (pending, rest) = entries.partition { entry ->
+        val request = (entry as? ConversationEntry.Activities)?.activities?.singleOrNull()?.secretRequest
+        request != null && request.threadId == threadId && request.display() == RequestCardDisplay.Pending
+    }
+    return if (pending.isEmpty()) entries else rest + pending
 }
 
 private fun ToolActivity.sharesRunWith(next: ToolActivity): Boolean =

@@ -1,5 +1,8 @@
 package com.tajchert.trefoil.ui
 
+import com.tajchert.trefoil.core.model.SecretRequest
+import com.tajchert.trefoil.core.model.SecretRequestStatus
+
 import com.tajchert.trefoil.core.model.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -65,6 +68,16 @@ class ConversationTimelineTest {
     }
     @Test fun turnTimersFloorToWholeSeconds() {
         assertEquals(listOf("0s", "0s", "9s", "59s", "1m 5s"), listOf(-1L, 800L, 9_900L, 59_900L, 65_000L).map(::wholeSecondsDuration))
+    }
+    @Test fun onlyTheThreadsOwnPendingSecretCardMovesToTheEnd() {
+        fun card(id: String, thread: String, status: SecretRequestStatus, ordinal: Int, inherited: Boolean = false) =
+            ToolActivity(id, "Secret", kind = "secret_request", status = "completed", ordinal = ordinal,
+                secretRequest = SecretRequest(id, thread, status, "Token", inherited = inherited))
+        val entries = conversationTimeline(listOf(ConversationMessage("a", "assistant", "Later reply", ordinal = 9)),
+            listOf(card("mine", "t", SecretRequestStatus.Pending, 0), card("saved", "t", SecretRequestStatus.Saved, 1),
+                card("child", "c", SecretRequestStatus.Pending, 2), card("forked", "t", SecretRequestStatus.Pending, 3, inherited = true)))
+        assertEquals(listOf("activity:saved", "activity:child", "activity:forked", "message:a", "activity:mine"), pendingSecretsLast(entries, "t").map { it.key })
+        assertTrue(pendingSecretsLast(entries, "other") === entries)
     }
     @Test fun everyFinalAnswerStaysOutOfTheFoldWhileOtherPhasesFold() {
         fun message(id: String, phase: String?, ordinal: Int) = ConversationMessage(id, "assistant", id, runId = "r", ordinal = ordinal, phase = phase)
