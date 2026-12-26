@@ -328,7 +328,7 @@ A paste into a thread's composer that holds a known API key shape is kept out of
 - As on T3 mobile, not offered in a new thread's first message or in typed answers. Not supported: secret provider references and adding a secret by hand.
 - Tests: `PastedSecretsTest`, `PastedSecretSessionTest`, `PastedKeysControllerTest`, `PastedKeysUiTest`; previews `PastedKeysScreenshots`.
 
-## Catch-up with T3 Code 0.1.19 nightly (unreleased)
+## Catch-up with T3 Code 0.1.19 nightly (0.42.0)
 
 Follows T3 Code `1cb8aa630f83` (nightly `0.1.19-nightly.20261226.6820`); the previous pin was `513119bf6`. No RPC was removed or renamed in between, so older servers keep working.
 

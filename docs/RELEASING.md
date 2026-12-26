@@ -1,5 +1,15 @@
 # Android releases
 
+Release `0.42.0` (`versionCode = 67`) follows T3 Code nightly `1cb8aa630f83`. An expanded running command shows its live output
+on servers with `commandOutputStreaming`, truncated output offers its log path, and provider retries show their progress.
+GitHub Copilot is a known provider. A thread the server cannot read fails alone with a Retry instead of dropping the
+connection, a silent remote socket is given up by the link's own round trip, and a machine that answers with an error is no
+longer called unreachable. Imported replies all show their actions, messages show Steer, Cancelled and Not sent, and PR
+comment drafts and the diff position survive leaving the screen. The sparse settings digest is `59f5bf0070abf919`; other
+servers send full settings. The shell cache format is now 14, so the cached thread list is rebuilt once. Checked with unit
+tests, lint, screenshot tests, an apksim launch and a launch of the signed build on an emulator, not against a live T3
+server; check live command output on a device.
+
 Release `0.41.0` (`versionCode = 66`) makes subagents easier to follow. A subagent's row in the parent thread shows its
 model, effort and current activity, with the icon of the provider its model runs on, and the read-only bar inside a subagent
 and in the tablet side panel shows the same model and effort. In every thread a command shows the agent's own description, or
