@@ -49,6 +49,11 @@ fun Usage_Limits_Exceeded() { UsageShot(0, providers = UsageFixtures.exceeded) }
 @PreviewTest
 @Preview(showBackground = true, widthDp = 400, heightDp = 800)
 @Composable
+fun Usage_Limits_Overage() { UsageShot(0, providers = UsageFixtures.overage) }
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 800)
+@Composable
 fun Usage_Cost_Week() { UsageShot(1) }
 
 @PreviewTest

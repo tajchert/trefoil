@@ -20,6 +20,7 @@ internal fun providerUsageLimits(value: JsonObject): ProviderUsageLimits? {
             window.text("id") ?: return@mapNotNull null, window.text("kind") ?: return@mapNotNull null,
             window.text("label") ?: return@mapNotNull null, window.number("usedPercent") ?: return@mapNotNull null,
             window.text("resetsAt"), (window["windowDurationMins"] as? JsonPrimitive)?.intOrNull,
+            (window["overageAllowed"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true,
         )
     }
     return ProviderUsageLimits(checkedAt, windows, value.obj("unavailable").text("reason"), value.obj("unavailable").text("message"),

@@ -98,6 +98,8 @@ data class UsageLimitWindow(
     val usedPercent: Double,
     val resetsAt: String? = null,
     val windowDurationMins: Int? = null,
+    /** The provider keeps serving requests once this window is used up. */
+    val overageAllowed: Boolean = false,
 ) {
     /** T3 `remainingPercent`: round(100 - clamp(usedPercent, 0, 100)). */
     val remainingPercent: Int get() = Math.round(100 - usedPercent.coerceIn(0.0, 100.0)).toInt()

@@ -59,6 +59,14 @@ class UsagePresentationTest {
         assertEquals(null, usageResetLabel(almost, now))
     }
 
+    @Test fun aUsedUpWindowWithOverageIsNotReached() {
+        val overage = UsageLimitWindow("a", "session", "Session", 100.0, overageAllowed = true)
+        assertEquals(false, usageLimitReached(overage))
+        assertEquals("0% left", usageRemainingLabel(overage))
+        assertEquals(LimitPace.TooFast, limitPace(overage, now))
+        assertEquals(LimitPace.Reached, limitPace(overage.copy(overageAllowed = false), now))
+    }
+
     @Test fun sharesReadAsWholePercentWithTinySharesFloored() {
         assertEquals("64%", usageSharePercent(28.8, 45.0))
         assertEquals("<1%", usageSharePercent(0.001, 10.0))

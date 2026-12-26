@@ -18,7 +18,7 @@ internal data class LimitArc(val instanceId: String, val driver: String, val lab
  * [PaceTrustElapsedShare] of a window a little use already reads as ahead of pace, so the share left decides there too.
  */
 internal fun limitPace(window: UsageLimitWindow, now: Long): LimitPace {
-    if (window.remainingPercent == 0) return LimitPace.Reached
+    if (usageLimitReached(window)) return LimitPace.Reached
     val trusted = usageElapsedShare(window, now)?.takeIf { it >= PaceTrustElapsedShare }?.let { usagePace(window, now) }
     val tooFast = trusted?.let { it == "ahead of pace" } ?: (window.remainingPercent <= 30)
     return if (tooFast) LimitPace.TooFast else LimitPace.OnPace

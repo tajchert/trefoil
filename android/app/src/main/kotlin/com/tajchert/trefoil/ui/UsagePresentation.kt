@@ -128,7 +128,8 @@ internal fun usageFreshness(limits: List<ProviderUsageLimits>, now: Long): Usage
     return UsageFreshness.Shared(if (first < 1) "$subject checked just now" else "$subject checked $first min ago")
 }
 
-internal fun usageLimitReached(window: UsageLimitWindow): Boolean = window.remainingPercent == 0
+/** T3 `exhaustedUsageWindow`: a used-up window that allows overage does not block. */
+internal fun usageLimitReached(window: UsageLimitWindow): Boolean = window.remainingPercent == 0 && !window.overageAllowed
 
 internal fun usageRemainingLabel(window: UsageLimitWindow): String =
     if (usageLimitReached(window)) "Limit reached" else "${window.remainingPercent}% left"

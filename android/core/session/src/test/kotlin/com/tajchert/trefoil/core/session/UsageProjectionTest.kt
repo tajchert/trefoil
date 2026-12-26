@@ -25,6 +25,13 @@ class UsageProjectionTest {
         assertFalse(report.toString().contains("private-path"))
     }
 
+    @Test fun limitsReadOverageAllowedAndDefaultToBlocking() {
+        fun window(extra: String) = providerUsageLimits(obj("""{"checkedAt":"now","windows":[{"id":"a","kind":"session","label":"S","usedPercent":100$extra}]}"""))!!.windows.single()
+        assertTrue(window(""","overageAllowed":true""").overageAllowed)
+        assertFalse(window("").overageAllowed)
+        assertFalse(window(""","overageAllowed":"true" """).overageAllowed)
+    }
+
     @Test fun limitsKeepRawPercentAndUnknownKindsButDropMalformedWindows() {
         val limits = providerUsageLimits(obj("""{"checkedAt":"now","windows":[null,{},
             {"id":"week","kind":"future","label":"Weekly","usedPercent":125},

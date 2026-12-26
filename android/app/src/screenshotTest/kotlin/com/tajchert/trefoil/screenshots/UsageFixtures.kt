@@ -55,6 +55,13 @@ object UsageFixtures {
         ))),
     )
 
+    val overage = listOf(
+        ProviderInstance("claude", "claudeAgent", "Claude", usageLimits = ProviderUsageLimits(at(-3), listOf(
+            window("session", "session", "5h", 100.0, 40, 300),
+            window("weekly", "weekly", "Weekly", 100.0, 4 * 1440, 10080).copy(overageAllowed = true),
+        ))),
+    )
+
     fun state(providers: List<ProviderInstance> = this.providers) = ClientState(
         environment = ScreenshotFixtures.workstation, connection = ConnectionStatus.Connected,
         providers = providers, canRead = true, canWrite = true, canReadUsage = true,
