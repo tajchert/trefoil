@@ -37,8 +37,13 @@ internal const val UNANSWERED_REQUEST_MS = 1_000L
 internal const val SILENT_SOCKET_CHECK_AFTER_MS = 500L
 /** T3 `SILENT_SOCKET_RECHECK_EVERY`: a radio still waking up or a stale pooled connection can fail one host check. */
 private const val SILENT_SOCKET_RECHECK_MS = 1_000L
-/** T3 `REMOTE_SILENT_SOCKET_AFTER`: off the LAN one lost packet can stall a live socket for a second. */
+/** T3 `REMOTE_SILENT_SOCKET_AFTER`: off the LAN one lost packet can stall a live socket for a second. The limit on a slow link. */
 internal const val REMOTE_SILENT_SOCKET_AFTER_MS = 2_500L
+/** The limit on a link without delay: a retransmit after one lost packet takes about this long on top of the round trips. */
+internal const val REMOTE_SILENT_SOCKET_BASE_MS = 1_000L
+/** How long a socket off the LAN may stay silent when the host itself answered in [hostCheckMillis]: a fast link needs less. */
+internal fun remoteSilentSocketAfterMillis(hostCheckMillis: Long): Long =
+    (REMOTE_SILENT_SOCKET_BASE_MS + 5 * hostCheckMillis).coerceAtMost(REMOTE_SILENT_SOCKET_AFTER_MS)
 /** T3 `RESUME_REPLACEMENT_AFTER`: a resumed socket silent this long after its ping is checked against the host. */
 internal const val RESUME_REPLACEMENT_AFTER_MS = 150L
 /** T3 `RESUME_HOST_CHECK_EVERY` / `RESUME_HOST_CHECKS`: host checks after a resume, spaced while the radio wakes up. */
@@ -1462,7 +1467,7 @@ class T3Client(
     /**
      * Pings the live socket and, after [SILENT_SOCKET_CHECK_AFTER_MS], asks the host for its credential-free descriptor
      * on the connection's own route (T3 `awaitSilentSocket`). Any frame proves the socket alive. When the host answers
-     * over HTTP while the socket stays silent (off the LAN only once [REMOTE_SILENT_SOCKET_AFTER_MS] passed), or nothing
+     * over HTTP while the socket stays silent (off the LAN only once [remoteSilentSocketAfterMillis] passed), or nothing
      * arrives within [socketProbeTimeoutMillis], the socket is dead: this connection fails, its in-flight requests fail
      * and mutations become uncertain (never replayed), and the caller's reconnect replaces it. False once it failed.
      * Nothing is probed when a frame arrived since [framesAtRequest] or no reply is awaited any more, and a frame that
@@ -1488,9 +1493,12 @@ class T3Client(
                 flow {
                     if (probe.base == null || probe.environmentId == null) return@flow
                     delay(SILENT_SOCKET_CHECK_AFTER_MS)
-                    while (!hostAnswers(probe.base, probe.environmentId)) delay(SILENT_SOCKET_RECHECK_MS)
+                    // Only the check that got an answer times the link, not the ones that failed before it.
+                    var checkedAt = System.nanoTime()
+                    while (!hostAnswers(probe.base, probe.environmentId)) { delay(SILENT_SOCKET_RECHECK_MS); checkedAt = System.nanoTime() }
                     if (!probe.quick) {
-                        val remaining = REMOTE_SILENT_SOCKET_AFTER_MS - java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+                        val hostCheck = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - checkedAt)
+                        val remaining = remoteSilentSocketAfterMillis(hostCheck) - java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
                         if (remaining > 0) delay(remaining)
                     }
                     emit(inboundFrames.value != probe.frames)

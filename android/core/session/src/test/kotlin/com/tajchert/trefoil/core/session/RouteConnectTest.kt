@@ -557,7 +557,7 @@ class RouteConnectTest {
     }
 
     @Test fun aStalledSocketIsReplacedWithinSecondsAndItsMutationIsUncertainNotReplayed() = runBlocking {
-        for ((kind, atLeast) in listOf(RouteKind.Lan to SILENT_SOCKET_CHECK_AFTER_MS, RouteKind.Tunnel to REMOTE_SILENT_SOCKET_AFTER_MS)) {
+        for ((kind, atLeast) in listOf(RouteKind.Lan to SILENT_SOCKET_CHECK_AFTER_MS, RouteKind.Tunnel to REMOTE_SILENT_SOCKET_BASE_MS)) {
             val host = Host()
             val client = connected(host, kind)
             host.stalled = true
@@ -565,7 +565,9 @@ class RouteConnectTest {
             val send = runCatching { client.sendMessage("fixture") }
             val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
             assertTrue("$kind: ${send.exceptionOrNull()}", send.exceptionOrNull() is UncertainOutcomeException)
-            assertTrue("$kind replaced after $elapsed ms", elapsed >= UNANSWERED_REQUEST_MS + atLeast && elapsed < UNANSWERED_REQUEST_MS + atLeast + 3_000)
+            // The fixture host answers at once, so the tunnel's socket is given up before the limit of a slow link.
+            val atMost = if (kind == RouteKind.Tunnel) REMOTE_SILENT_SOCKET_AFTER_MS else atLeast + 3_000
+            assertTrue("$kind replaced after $elapsed ms", elapsed >= UNANSWERED_REQUEST_MS + atLeast && elapsed < UNANSWERED_REQUEST_MS + atMost)
             assertEquals(ConnectionStatus.Error, client.state.value.connection)
             assertFalse(client.state.value.canWrite)
             assertTrue(client.state.value.error.orEmpty().contains("uncertain"))
@@ -578,6 +580,13 @@ class RouteConnectTest {
             delay(300)
             assertNull("A mutation is never replayed after the socket swap", host.dispatched.tryReceive().getOrNull())
         }
+    }
+
+    @Test fun theRemoteSilentSocketLimitFollowsTheRoundTrip() {
+        assertEquals(1_000L, remoteSilentSocketAfterMillis(0))
+        assertEquals(1_250L, remoteSilentSocketAfterMillis(50))
+        assertEquals(2_500L, remoteSilentSocketAfterMillis(300))
+        assertEquals("A slow link keeps the old limit", REMOTE_SILENT_SOCKET_AFTER_MS, remoteSilentSocketAfterMillis(4_000))
     }
 
     @Test fun aStalledSocketWhoseHostIsSilentToo() = runBlocking {
