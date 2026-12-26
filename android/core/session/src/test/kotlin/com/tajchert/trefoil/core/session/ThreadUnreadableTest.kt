@@ -149,6 +149,15 @@ class ThreadUnreadableTest {
         }
     }
 
+    @Test fun aRefusedSignInOnTheStreamFailsTheConnection() = runBlocking<Unit> {
+        Fixture().use { f ->
+            f.cause = """[{"_tag":"Fail","error":{"_tag":"EnvironmentAuthorizationError","message":"no"}}]"""
+            f.connect()
+            f.client.selectThread("broken")
+            assertNull(f.await { it.connection == ConnectionStatus.Error || it.threadError != null }.threadError)
+        }
+    }
+
     @Test fun aStatusWithoutAThreadErrorFailsTheConnectionAsBefore() = runBlocking<Unit> {
         for ((status, body) in listOf(429 to "{}", 500 to "", 500 to """{"message":"proxy"}""", 502 to "<html>", 503 to "{}", 504 to "", 530 to "error code: 1033")) {
             Fixture().use { f ->

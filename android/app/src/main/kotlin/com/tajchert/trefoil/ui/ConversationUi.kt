@@ -610,7 +610,7 @@ internal fun Conversation(
     val turnStartedAt = workStartedAt ?: validThreadInstant(activeRun?.workStartedAt ?: activeRun?.startedAt)
     // Once per timeline change instead of a scan of every row for each composed message row.
     val runlessWorkActive = state.activeRunId == null && thread?.activityRunStatus in liveRunStatuses
-    val metadataIds = remember(entries, state.messages, state.activeRunId, runlessWorkActive) { messageMetadataIds(entries, state.messages, state.activeRunId, runlessWorkActive) }
+    val metadataIds = remember(folded, state.messages, state.activeRunId, runlessWorkActive) { messageMetadataIds(folded, state.messages, state.activeRunId, runlessWorkActive) }
     /** Reveals [TURN_WINDOW_PAGE] more turns and keeps the entry the reader was looking at in place (prepend anchoring). */
     fun loadEarlier() {
         val anchor = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key != LOAD_EARLIER_KEY }

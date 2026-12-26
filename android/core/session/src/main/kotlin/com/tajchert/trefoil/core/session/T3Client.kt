@@ -1613,9 +1613,10 @@ class T3Client(
     /**
      * The server answered that it cannot read the selected thread ([error] is its typed error, null for a defect). A thread
      * that is gone, or that the synchronized shell no longer lists, closes as in [settleSelection]; any other stays open
-     * with the reason. Caller holds [lifecycleLock].
+     * with the reason. A refused sign-in concerns the connection, as on the HTTP routes. Caller holds [lifecycleLock].
      */
     private fun threadFailed(error: JsonObject?) {
+        if (error?.string("_tag") == "EnvironmentAuthorizationError") { fail(generation, "Subscription ended; reconnect to refresh"); return }
         if (threadNotFound(error)) { clearThreadSelection(); return }
         // The HTTP routes' `EnvironmentInternalError` carries its readable reason as `detail`.
         threadUnreadable(error?.string("message")?.ifBlank { null } ?: error?.string("detail"))
