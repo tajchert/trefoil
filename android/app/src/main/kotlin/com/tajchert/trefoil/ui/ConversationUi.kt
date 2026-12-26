@@ -748,7 +748,7 @@ internal fun Conversation(
                         val entryRow: @Composable (ConversationEntry) -> Unit = { entry ->
                             when (entry) {
                                 is ConversationEntry.Message -> if (entry.message.role == "user" && isThreadMoveMessage(entry.message.id, entry.message.linkedSender)) ProseBlock { ThreadMovedDivider(entry.message.linkedSenderEnvironmentId?.let(handoff.machineNames::get)) }
-                                    else MessageRow(entry.message, entry.stacked, showMetadata = entry.message.id in metadataIds || (canFork && entry.message.id == forkReply?.messageId))
+                                    else MessageRow(entry.message, entry.stacked, showMetadata = entry.message.id in metadataIds || (canFork && entry.message.id == forkReply?.messageId), continuesSteer = entry.continuesSteer)
                                 is ConversationEntry.Activities -> if (entry.activities.size == 1 && entry.activities[0].handoffRequest != null) ProseBlock { HandoffRequestCard(entry.activities[0].handoffRequest!!, if (readOnly) HandoffUi(machineNames = handoff.machineNames) else handoff) }
                                 else if (entry.activities.size == 1 && entry.activities[0].isRequestCard) ProseBlock { RequestCard(entry.activities[0]) }
                                 else ProseBlock {

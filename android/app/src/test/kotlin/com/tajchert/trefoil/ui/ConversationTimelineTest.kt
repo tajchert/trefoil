@@ -37,6 +37,23 @@ class ConversationTimelineTest {
         assertEquals(setOf("u1", "a1", "u2", "a2"), messageMetadataIds(entries, messages, "r"))
         assertEquals(setOf("u1", "u2"), messageMetadataIds(entries, messages, null, runlessWorkActive = true))
     }
+    @Test fun userMessagesSayWhatHappenedToTheirDelivery() {
+        assertEquals(UserDelivery.NotSent, userMessageDelivery(null, "failed", false))
+        assertEquals(UserDelivery.SteerNotSent, userMessageDelivery("steer", "failed", true))
+        assertEquals(UserDelivery.Cancelled, userMessageDelivery("steer", "cancelled", true))
+        assertEquals(UserDelivery.Unread, userMessageDelivery("steer", "pending", false))
+        assertEquals(UserDelivery.Sent, userMessageDelivery("steer", "completed", false))
+        assertEquals(UserDelivery.Promoted, userMessageDelivery("promoted_queued_to_steer", "completed", false))
+        assertNull(userMessageDelivery("steer", "completed", true))
+        assertNull(userMessageDelivery("steer", "pending", true))
+        assertNull(userMessageDelivery(null, "cancelled", false))
+        assertNull(userMessageDelivery("queued_turn", null, false))
+    }
+    @Test fun onlyASteerDirectlyAfterAnotherSteerContinuesIt() {
+        fun user(id: String, intent: String?, linked: Boolean = false) = ConversationMessage(id, "user", id, inputIntent = intent, linkedSender = linked)
+        val entries = conversationTimeline(listOf(user("a", null), user("b", "steer"), user("c", "steer"), user("d", "steer", linked = true), user("e", "steer")), emptyList())
+        assertEquals(listOf(false, false, true, false, false), entries.map { (it as ConversationEntry.Message).continuesSteer })
+    }
     @Test fun everyFinalAnswerStaysOutOfTheFoldWhileOtherPhasesFold() {
         fun message(id: String, phase: String?, ordinal: Int) = ConversationMessage(id, "assistant", id, runId = "r", ordinal = ordinal, phase = phase)
         val entries = conversationTimeline(listOf(message("note", "commentary", 0), message("first", "final_answer", 2), message("part", "partial_answer", 3),

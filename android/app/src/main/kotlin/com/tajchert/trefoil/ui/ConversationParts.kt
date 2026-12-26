@@ -4,6 +4,7 @@
 package com.tajchert.trefoil.ui
 
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,7 +50,7 @@ import com.tajchert.trefoil.ui.adaptive.focusRing
 /* ---------- Messages ---------- */
 
 @Composable
-internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMetadata: Boolean, readAloud: ReadAloudUi? = rememberReadAloud()) {
+internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMetadata: Boolean, readAloud: ReadAloudUi? = rememberReadAloud(), continuesSteer: Boolean = false) {
     val c = Tf.colors
     val user = message.role == "user"
     // What is drawn and read aloud; Copy and Share keep the message as written.
@@ -74,6 +75,8 @@ internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMeta
             MarkdownContent(shownText, Modifier.fillMaxWidth())
         }
         MessageFileCards(message, cardWidth)
+        val delivery = if (user) userMessageDelivery(message.inputIntent, message.itemStatus, continuesSteer) else null
+        delivery?.let { DeliveryBadge(it) }
         if (message.streaming) Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             WorkingSpinner(size = 14.dp)
             Text("Writing…", style = TrefoilType.meta, color = c.blue)
@@ -97,6 +100,20 @@ internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMeta
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DeliveryBadge(delivery: UserDelivery) {
+    val c = Tf.colors
+    val style = TrefoilType.meta.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    Row(Modifier.padding(top = 6.dp, end = 4.dp).clearAndSetSemantics { contentDescription = delivery.description },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (!delivery.problem) Text(delivery.label, style = style, color = c.muted)
+        else {
+            if (delivery.steer) Text("Steer ·", style = style, color = c.muted)
+            Text(delivery.label, style = style, color = c.red)
         }
     }
 }

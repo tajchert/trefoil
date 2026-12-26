@@ -613,3 +613,25 @@ fun Conversation_SentContextLinks_Light() = SentContextLinks(dark = false)
 @Preview(showBackground = true, widthDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 fun Conversation_SentContextLinks_Dark() = SentContextLinks(dark = true)
+
+@Composable
+private fun SteerDelivery(dark: Boolean) = Frame(dark) {
+    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        fun message(id: String, text: String, status: String, intent: String? = "steer") = ConversationMessage(id, "user", text, inputIntent = intent, itemStatus = status)
+        MessageRow(message("sent", "Also check the tablet layout.", "completed"), stacked = false, showMetadata = false)
+        MessageRow(message("unread", "And keep the old copy.", "pending"), stacked = false, showMetadata = false)
+        MessageRow(message("cancelled", "Use the new icon.", "cancelled"), stacked = false, showMetadata = false)
+        MessageRow(message("failed", "Run the tests again.", "failed", intent = null), stacked = false, showMetadata = false)
+    }
+}
+
+/** Sent messages that say what happened to them: steered, waiting, cancelled and never sent. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400)
+@Composable
+fun Conversation_SteerDelivery_Light() = SteerDelivery(dark = false)
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun Conversation_SteerDelivery_Dark() = SteerDelivery(dark = true)

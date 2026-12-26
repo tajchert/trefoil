@@ -61,6 +61,13 @@ class PresentationProjectionTest {
         assertEquals(listOf(true, false), messages.map { it.asyncDelivery })
     }
 
+    @Test fun userMessagesCarryTheirTurnItemStatus() {
+        val messages = conversationMessages(fixture("""{"messages":[],"visibleTurnItems":[
+            {"position":0,"item":{"id":"i1","type":"user_message","messageId":"m1","text":"Go","status":"failed"}},
+            {"position":1,"item":{"id":"i2","type":"assistant_message","messageId":"m2","text":"Ok","status":"completed"}}]}"""))
+        assertEquals(listOf("failed", null), messages.map { it.itemStatus })
+    }
+
     @Test fun expiredOutputIsNotOfferedForLoadingButABodyReadEarlierStays() {
         val omitted = """{"id":"i","type":"dynamic_tool","status":"completed","input":"q","outputOmitted":true}"""
         val expired = fixture("""{"turnItems":[${omitted.replace("\"outputOmitted\"", "\"outputExpired\":true,\"outputOmitted\"")}]}""")

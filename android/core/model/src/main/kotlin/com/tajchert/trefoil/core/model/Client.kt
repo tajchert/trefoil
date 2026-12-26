@@ -121,6 +121,8 @@ data class ConversationMessage(
     val phase: String? = null,
     /** Assistant messages only: T3 `delivery == "async"`, a note sent outside the response; never its answer. */
     val asyncDelivery: Boolean = false,
+    /** User messages only: the status of the message's turn item (`pending`, `failed`, `cancelled`, ...), when sent. */
+    val itemStatus: String? = null,
 )
 data class ToolActivity(
     val id: String, val title: String, val detail: String = "",

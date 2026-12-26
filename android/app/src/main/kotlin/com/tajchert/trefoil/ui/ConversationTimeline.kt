@@ -11,7 +11,8 @@ import kotlin.math.roundToLong
 
 internal sealed interface ConversationEntry {
     val key: String
-    data class Message(val message: ConversationMessage, val stacked: Boolean = false) : ConversationEntry {
+    /** [continuesSteer]: a steer sent right after another of the user's steers, which already carries the label. */
+    data class Message(val message: ConversationMessage, val stacked: Boolean = false, val continuesSteer: Boolean = false) : ConversationEntry {
         override val key = "message:${message.id}"
     }
     /**
@@ -58,7 +59,9 @@ internal fun conversationTimeline(messages: List<ConversationMessage>, activitie
     for (item in ordered) {
         if (item.message != null) {
             val previous = (result.lastOrNull() as? ConversationEntry.Message)?.message
-            result += ConversationEntry.Message(item.message, previous?.role == "user" && item.message.role == "user")
+            val stacked = previous?.role == "user" && item.message.role == "user"
+            result += ConversationEntry.Message(item.message, stacked, stacked && !item.message.linkedSender && !previous.linkedSender &&
+                previous.inputIntent in steerIntents && item.message.inputIntent in steerIntents)
         } else if (item.activity?.htmlRender != null) {
             result += ConversationEntry.HtmlRender(item.activity)
         } else if (item.activity != null) {
@@ -282,6 +285,30 @@ internal fun foldConversationTimeline(
             val end = lastEnd(entry.entries)
             entry.copy(label = if (start != null && end != null && end > start) workLabel(start, end) else "Worked")
         } else entry
+    }
+}
+
+/** What the label on a user message says about its delivery (T3 `resolveUserMessageDelivery`). */
+internal enum class UserDelivery(val label: String, val description: String, val problem: Boolean = false, val steer: Boolean = true) {
+    Sent("Steer", "Steered the active turn"),
+    Promoted("Steer", "Originally queued, then promoted to steer the active turn"),
+    Unread("Steer · waiting to be read", "Steer waiting for the agent to read it after the running command finishes"),
+    Cancelled("Cancelled", "Stopped before the agent confirmed reading this. It may not have been delivered.", problem = true),
+    NotSent("Not sent", "Not sent", problem = true, steer = false),
+    SteerNotSent("Not sent", "Not sent", problem = true),
+}
+
+internal fun userMessageDelivery(intent: String?, status: String?, continuesSteer: Boolean): UserDelivery? {
+    val steer = intent in steerIntents
+    return when {
+        // A queued message whose turn could not start is failed.
+        status == "failed" -> if (steer) UserDelivery.SteerNotSent else UserDelivery.NotSent
+        !steer -> null
+        status == "cancelled" -> UserDelivery.Cancelled
+        continuesSteer -> null
+        status == "pending" -> UserDelivery.Unread
+        intent == "promoted_queued_to_steer" -> UserDelivery.Promoted
+        else -> UserDelivery.Sent
     }
 }
 
