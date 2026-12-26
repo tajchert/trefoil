@@ -445,7 +445,7 @@ class T3Client(
             retainedRawThreads.remove(id)
             retainedRawThreads[id] = rawShellThreads
             environmentStates.remove(id)
-            environmentStates[id] = current.copy(canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), projectClonesLoaded = false, pullRequestsSupported = false, pullRequestChecksSupported = false, canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, runResume = null, forkPoint = null, canSteer = false, canStop = false, busy = false, error = null, screens = ScreenCatalog(), localServers = LocalServerCatalog(), portForwards = emptyList(), promptSuggestion = null, inspector = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, pastedSecretFilesSupported = false, hostPressure = null, canManageProviders = false, usageAccessAnswers = null, threads = visibleShellThreads(rawShellThreads, false), olderSettled = current.olderSettled?.idle(), threadGroupsSupported = false, threadGroupsEnabled = false)
+            environmentStates[id] = current.copy(threadError = null, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), projectClonesLoaded = false, pullRequestsSupported = false, pullRequestChecksSupported = false, canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, runResume = null, forkPoint = null, canSteer = false, canStop = false, busy = false, error = null, screens = ScreenCatalog(), localServers = LocalServerCatalog(), portForwards = emptyList(), promptSuggestion = null, inspector = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, pastedSecretFilesSupported = false, hostPressure = null, canManageProviders = false, usageAccessAnswers = null, threads = visibleShellThreads(rawShellThreads, false), olderSettled = current.olderSettled?.idle(), threadGroupsSupported = false, threadGroupsEnabled = false)
             evictRetained()
         }
     }
@@ -1577,7 +1577,11 @@ class T3Client(
                         if (id == deviceScreenSubscription) { deviceScreenSubscription = null; deviceScreensFresh = false }
                         update { it.copy(screens = it.screens.copy(error = "Remote screen updates ended. Refresh screens to try again.")) }
                     } else if (id == inspector.subscription) inspector.ended(id, state.value.threads)
-                    else if (id == threadSubscription) { threadSubscription = null; threadUnreadable(exitFailError(exit)?.string("message")) }
+                    // An ended or interrupted stream says nothing about the thread: those reconnect below.
+                    else if (id == threadSubscription && exit.string("_tag") == "Failure" && !exitInterruptedOnly(exit)) {
+                        threadSubscription = null
+                        threadFailed(exitFailError(exit))
+                    }
                     else fail(generation, "Subscription ended; reconnect to refresh")
                 }
             }
@@ -1605,6 +1609,23 @@ class T3Client(
         update { it.copy(error = THREAD_TOO_LARGE) }
     }
     /**
+     * The server answered that it cannot read the selected thread ([error] is its typed error, null for a defect). A thread
+     * that is gone, or that the synchronized shell no longer lists, closes as in [settleSelection]; any other stays open
+     * with the reason. Caller holds [lifecycleLock].
+     */
+    private fun threadFailed(error: JsonObject?) {
+        if (threadNotFound(error)) { clearThreadSelection(); return }
+        // The HTTP routes' `EnvironmentInternalError` carries its readable reason as `detail`.
+        threadUnreadable(error?.string("message")?.ifBlank { null } ?: error?.string("detail"))
+        settleFailedThread()
+    }
+    /** Closes the selected thread that could not be read once the synchronized shell does not list it. Caller holds [lifecycleLock]. */
+    private fun settleFailedThread() {
+        val threadId = state.value.selectedThreadId ?: return
+        if (state.value.threadError == null || !shellReady || state.value.threads.any { it.id == threadId }) return
+        settleSelection(threadId)
+    }
+    /**
      * The server could not read the selected thread ([reason] in its own words): only that thread stops, with the rows it
      * already had and no writes, and the connection stays up (T3 marks the thread's own state). Selecting it again retries.
      * Caller holds [lifecycleLock].
@@ -1617,7 +1638,7 @@ class T3Client(
         historyLoading = false; publishHistory()
         syncPromptSuggestion()
         syncHtmlPreviewTheme()
-        update { it.copy(threadError = reason?.takeIf(String::isNotBlank) ?: THREAD_UNREADABLE) }
+        update { it.copy(threadError = reason?.trim()?.take(MAX_THREAD_ERROR_CHARS)?.ifEmpty { null } ?: THREAD_UNREADABLE) }
         writable()
     }
     private fun fail(epoch: Long, message: String) = synchronized(lifecycleLock) {
@@ -1981,7 +2002,12 @@ class T3Client(
             return@synchronized
         }
         if (state.value.error == THREAD_TOO_LARGE) update { it.copy(error = null) }
-        if (state.value.threadError != null) update { it.copy(threadError = null) }
+        if (state.value.threadError != null) {
+            val retry = state.value.selectedThreadId == threadId
+            update { it.copy(threadError = null) }
+            // A retry of a thread the shell no longer lists closes it, or first asks a slim shell's server for it.
+            if (retry && shellReady && state.value.threads.none { it.id == threadId }) { settleSelection(threadId); return@synchronized }
+        }
         threadSubscription?.let { streams.remove(it); send(EffectRpc.signal("Interrupt", it)) }
         threadSubscription = null
         syncPromptSuggestion()
@@ -2041,9 +2067,10 @@ class T3Client(
                     synchronized(lifecycleLock) {
                         live.abandonFetch()
                         if (epoch == generation && selection == threadGeneration) when {
-                            // The server's own answer about this thread; a lost reply or a refused sign-in concerns the connection.
-                            error is ServerRejected -> threadUnreadable(error.error?.string("message"))
-                            error is HttpFailure && error.status != 401 && error.status != 403 -> threadUnreadable(error.body?.string("message"))
+                            // The server's own answer about this thread. A lost reply, a refused sign-in and a status without a
+                            // T3 error (a proxy, a rate limit) concern the connection, which recovers by reconnecting.
+                            error is ServerRejected -> threadFailed(error.error)
+                            error is HttpFailure && error.status != 401 && error.status != 403 && error.body?.string("_tag").orEmpty().isNotEmpty() -> threadFailed(error.body)
                             else -> fail(epoch, "Thread refresh failed; reconnect before writing")
                         }
                     }
@@ -2552,6 +2579,8 @@ class T3Client(
                     }
                 }
                 if (select && state.value.selectedThreadId == threadId && state.value.connection == ConnectionStatus.Connected) when {
+                    // Not readable: it only closes when its family confirms it is gone; opening it again is the user's Retry.
+                    state.value.threadError != null -> if (reply != null && snapshots == shellSnapshots && state.value.threads.none { it.id == threadId }) clearThreadSelection()
                     state.value.threads.any { it.id == threadId } -> selectThreadNow(threadId)
                     // A newer snapshot came first: settle the selection against it.
                     snapshots != shellSnapshots -> settleSelection(threadId)
@@ -2773,6 +2802,7 @@ class T3Client(
                     }
                     // A slim snapshot may leave out the open thread (an older settled one, an idle subagent) or its children: read them back.
                     state.value.selectedThreadId?.takeIf { id -> id != deferred && slimShell }?.let { readThreadFamily(it) }
+                    settleFailedThread()
                     shellResume.applied(item, ShellRows(state.value.projects, rawShellThreads))
                     if (shellSynced) { checkpointShell(marker = true); inspector.shellChanged(state.value.threads) }
                 }
@@ -2856,6 +2886,8 @@ class T3Client(
         }
         if (olderCountsStale) rereadOlderSettledCounts()
         forgetDeletedThreads(envId, removedThreads)
+        // Its stream reports an open thread's deletion; one that already failed has no stream left to do so.
+        if (state.value.selectedThreadId in removedThreads) settleFailedThread()
         val rows = ShellRows(state.value.projects, rawShellThreads)
         applied.forEach { shellResume.applied(it, rows) }
         if (shellSynced && applied.isNotEmpty()) { checkpointShell(marker = false); inspector.shellChanged(state.value.threads) }
@@ -5174,6 +5206,14 @@ internal const val SERVER_UPDATE_UNKNOWN = "The server did not confirm the updat
 internal const val SERVER_UPDATE_FAILED = "T3 Code could not update on this machine."
 /** T3 `managedUpdatesMessage`. */
 internal fun managedUpdatesMessage(organization: String) = "$organization manages T3 Code updates."
+/** Longest server-written [ClientState.threadError]. */
+internal const val MAX_THREAD_ERROR_CHARS = 300
+/** Whether a typed thread error means the thread does not exist: the HTTP routes' 404, or the RPC error's encoded cause chain. */
+internal fun threadNotFound(error: JsonObject?): Boolean {
+    if (error?.string("_tag") == "EnvironmentResourceNotFoundError" || error?.string("reason") == "thread_not_found") return true
+    return generateSequence(error?.get("cause") as? JsonObject) { it["cause"] as? JsonObject }.take(8)
+        .any { it.string("_tag") == "ProjectionStoreThreadNotFoundError" || it.string("name") == "ProjectionStoreThreadNotFoundError" }
+}
 /** [ClientState.threadError] when the server gave no reason of its own. */
 internal const val THREAD_UNREADABLE = "The server could not read this thread."
 /** Shown when the selected thread's data is larger than this app loads (no bounded snapshots yet). */
