@@ -242,6 +242,8 @@ internal data class PrActionsModel(
     val showReady: Boolean = false,
     /** Why every button is off, in plain words; null when something is enabled. */
     val disabledReason: String? = null,
+    /** Why Merge in particular is off while the host offers it; null otherwise. */
+    val mergeBlockedReason: String? = null,
     val baseRef: String? = null,
     val number: Int? = null,
 ) {
@@ -257,10 +259,14 @@ internal fun prActionsModel(panel: PrPanelState, client: ClientState, number: In
     val draft = panel.canRun(PrAction.Draft, client)
     val comment = panel.canComment(client)
     val any = merge || update || ready || draft || comment
+    val mergeBlocked = if (detail != null && panel.actionsEnabled(client) && detail.state == PrState.Open && PrAction.Merge in detail.actions &&
+        !detail.isDraft && detail.mergeability != PrMergeability.Conflicting && detail.unresolvedThreadsBlockMerge
+    ) "Resolve all threads before merging." else null
     return PrActionsModel(
         merge = merge, updateBranch = update, ready = ready, draft = draft, comment = comment,
         mergeMethods = detail?.mergeMethods.orEmpty(), showReady = detail?.isDraft == true,
-        disabledReason = if (any) null else actionsDisabledReason(panel, client),
+        disabledReason = if (any || mergeBlocked != null) null else actionsDisabledReason(panel, client),
+        mergeBlockedReason = mergeBlocked,
         baseRef = detail?.baseRef, number = number,
     )
 }

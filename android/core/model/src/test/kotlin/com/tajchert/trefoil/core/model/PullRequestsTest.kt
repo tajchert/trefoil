@@ -32,6 +32,12 @@ class PullRequestsTest {
         PrAction.entries.forEach { assertFalse(detail.copy(state = PrState.Merged).canRun(it)) }
     }
 
+    @Test fun `unresolved threads block merge only when the host says so`() {
+        assertFalse(detail.copy(unresolvedThreadsBlockMerge = true).canRun(PrAction.Merge))
+        assertTrue(detail.copy(unresolvedThreadsBlockMerge = true).canRun(PrAction.UpdateBranch))
+        assertTrue(detail.copy(unresolvedThreadsBlockMerge = false).canRun(PrAction.Merge))
+    }
+
     @Test fun `panel actions need a live writable session with source control write`() {
         val panel = PrPanelState(detail = detail)
         assertTrue(panel.canRun(PrAction.Merge, live))

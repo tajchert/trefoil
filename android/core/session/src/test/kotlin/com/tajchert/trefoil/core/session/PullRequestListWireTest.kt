@@ -115,6 +115,13 @@ class PullRequestListWireTest {
         assertNull(plain.mergeQueue)
     }
 
+    @Test fun detailReadsWhetherUnresolvedThreadsBlockMerge() {
+        fun flag(field: String) = decodePullRequestDetail(json("""{"state":"open","title":"t","url":"u"$field}"""), null)!!.unresolvedThreadsBlockMerge
+        assertTrue(flag(""","unresolvedThreadsBlockMerge":true"""))
+        assertFalse(flag(""","unresolvedThreadsBlockMerge":false"""))
+        assertFalse(flag(""))
+    }
+
     @Test fun linkResolvesToAProjectOnTheHostCaseInsensitivelyWithOrWithoutPort() {
         val page = decodePrListPage(fixture("pull-request-list.json"))
         assertEquals(PullRequestKey("project-alpha", "GitHub.com", "x/y", 9), resolvePrLink(page, PrLink("GitHub.com", "x/y", 9)))

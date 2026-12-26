@@ -281,6 +281,13 @@ fun PullRequest_ActionRejected_Light() {
     }
 }
 
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 640)
+@Composable
+fun PullRequest_ActionThreadsUnresolved_Light() {
+    PrShot { PrContent(PrFixtures.link(), PrFixtures.detail().copy(unresolvedThreadsBlockMerge = true), section = PrSection.Actions) }
+}
+
 /* ---------- Unavailable, stale and offline ---------- */
 
 @PreviewTest

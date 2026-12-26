@@ -453,6 +453,7 @@ internal fun decodePullRequestDetail(element: JsonElement, snapshot: PrSnapshot?
         viewedFilesStore = caps?.str("viewedFiles")?.takeIf { it.isNotBlank() },
         mergeQueue = decodeMergeQueue(obj["mergeQueue"]),
         artifactsSupported = caps?.bool("artifacts") == true,
+        unresolvedThreadsBlockMerge = obj.bool("unresolvedThreadsBlockMerge") == true,
     )
 }
 

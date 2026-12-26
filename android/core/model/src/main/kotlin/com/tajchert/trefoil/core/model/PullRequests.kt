@@ -169,6 +169,8 @@ data class PrDetail(
     val mergeQueue: PrMergeQueue? = null,
     /** `capabilities.artifacts`: the host lists PR artifacts (`pullRequests.artifacts`). */
     val artifactsSupported: Boolean = false,
+    /** `unresolvedThreadsBlockMerge`: the host refuses a merge until every thread is resolved (GitLab). Absent on older servers. */
+    val unresolvedThreadsBlockMerge: Boolean = false,
 ) {
     /**
      * The PR reports [action] as allowed and its state permits it, as upstream `canPerformPullRequestAction`. A server that
@@ -177,7 +179,7 @@ data class PrDetail(
     fun canRun(action: PrAction): Boolean {
         if (action !in actions || state != PrState.Open) return false
         return when (action) {
-            PrAction.Merge -> !isDraft && mergeability != PrMergeability.Conflicting && mergeMethods.isNotEmpty()
+            PrAction.Merge -> !isDraft && mergeability != PrMergeability.Conflicting && !unresolvedThreadsBlockMerge && mergeMethods.isNotEmpty()
             PrAction.UpdateBranch -> mergeability == PrMergeability.Mergeable &&
                 (baseComparison?.let { it == PrBaseComparison.Behind } ?: (behindBy != 0)) && updateMethods?.isEmpty() != true
             PrAction.Ready -> isDraft

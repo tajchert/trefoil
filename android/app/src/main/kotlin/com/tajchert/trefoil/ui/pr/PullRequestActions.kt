@@ -82,6 +82,7 @@ private fun ActionsSectionBody(
         if (localError != null) Text(localError, style = TrefoilType.meta, color = c.red)
         if (model.disabledReason != null) Text(model.disabledReason, style = TrefoilType.meta, color = c.muted,)
         ActionButton("Merge", model.merge && sendOk, primary = true) { confirmMerge = true }
+        if (model.mergeBlockedReason != null) Text(model.mergeBlockedReason, style = TrefoilType.meta, color = c.muted)
         ActionButton("Update branch", model.updateBranch && sendOk) { handlers.onRun(PrAction.UpdateBranch, null) }
         if (model.showReady) ActionButton("Ready for review", model.ready && sendOk) { handlers.onRun(PrAction.Ready, null) }
         else ActionButton("Convert to draft", model.draft && sendOk) { handlers.onRun(PrAction.Draft, null) }
