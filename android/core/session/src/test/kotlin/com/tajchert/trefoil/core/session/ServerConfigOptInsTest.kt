@@ -21,7 +21,7 @@ class ServerConfigOptInsTest {
         for (flag in listOf("modelCapabilityProfiles", "sparseSettings", "checkStampDeltas", "discoveryDeltas")) {
             assertEquals(flag, JsonPrimitive(true), input[flag])
         }
-        assertEquals(JsonPrimitive("9c842a490d248ee8"), input["settingsDefaultsDigest"])
+        assertEquals(JsonPrimitive("59f5bf0070abf919"), input["settingsDefaultsDigest"])
     }
 
     @Test fun pinnedDefaultsHashToTheUpstreamDigest() {

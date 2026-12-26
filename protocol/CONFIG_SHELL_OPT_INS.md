@@ -1,6 +1,6 @@
 # Config stream, PR refresh and shell resume opt-ins
 
-Pinned to T3 Code `53262fd9d93` (scoped PR refreshes since `eb1265b8e58`; sparse settings defaults and digest at `513119bf6`). Sources: `packages/contracts/src/server.ts`
+Pinned to T3 Code `53262fd9d93` (scoped PR refreshes since `eb1265b8e58`; sparse settings defaults and digest at `1cb8aa630`). Sources: `packages/contracts/src/server.ts`
 (`ServerConfigStreamEvent`, `CompactServerConfig`, `expandCompactServerConfig`, `expandProviderModelCapabilities`,
 `applyServerProviderCheckStamps`), `packages/contracts/src/settings.ts` (`hydrateSparseEncodedServerSettings`,
 `stripDefaultEncodedServerSettings`, `applyServerSettingsWirePatch`, `SERVER_SETTINGS_DEFAULTS_DIGEST`,
@@ -18,7 +18,7 @@ Every opt-in is sent unconditionally. Older servers drop unknown keys and send t
 
 | Where | Sent |
 | --- | --- |
-| `subscribeServerConfig` | adds `modelCapabilityProfiles`, `sparseSettings`, `checkStampDeltas`, `discoveryDeltas` (all `true`) and `settingsDefaultsDigest: "9c842a490d248ee8"` |
+| `subscribeServerConfig` | adds `modelCapabilityProfiles`, `sparseSettings`, `checkStampDeltas`, `discoveryDeltas` (all `true`) and `settingsDefaultsDigest: "59f5bf0070abf919"` |
 | `pullRequests.subscribeRefreshes` | `{scoped: true}` |
 | `orchestration.subscribeShell` resuming held rows (`afterSequence` set) | `httpSnapshotFallback: true` |
 | `orchestration.subscribeShell` after an HTTP snapshot | `afterSequence = snapshotSequence`, `knownProjectIdentities` from that snapshot, no fallback |
