@@ -146,15 +146,17 @@ fun agentAlertStep(
     for (row in threads.distinctBy { it.id }) {
         val id = row.id
         val child = children[id]
-        val phase = awarenessOf(row, child?.kind)
+        val phase = alertPhaseOf(row, child?.kind)
         if (phase != null) phases[id] = phase
-        val waiting = attentionOf(row, child, phase)
+        val asking = attentionOf(row, child, phase)
+        // A side chat's own waits reach the user through its parent; its result is all it announces.
+        val waiting = asking?.takeUnless { row.sideChat }
         if (waiting != null) attention[id] = waiting
         val run = AgentRun(row.latestRunId, row.latestRunCompletedAt)
         runs[id] = run
         // A run that started and ended between two observations never showed a working phase; it counts for its terminal phase only.
         val advanced = runAdvanced(track.runs[id], run)
-        var working = id in track.worked || countsAsWork(row, phase, waiting) ||
+        var working = id in track.worked || countsAsWork(row, phase, asking) ||
             (advanced && (phase == AwarenessPhase.Completed || phase == AwarenessPhase.Failed))
         var kind: AgentAlertKind? = null
         /** The deciding request already alerted and the posted alert has its kind: keep that alert, retargeted, without a new one. */
@@ -193,7 +195,7 @@ fun agentAlertStep(
             }
             // Relay: a held completion settled during its hold still alerts; only settlement may hide it.
             phase == null && sameRun && working && row.settledOverride == "settled" &&
-                awarenessOf(row.copy(settledOverride = null), child?.kind) == AwarenessPhase.Completed -> {
+                alertPhaseOf(row.copy(settledOverride = null), child?.kind) == AwarenessPhase.Completed -> {
                 holdCompletion(prior!!, runIdentity(row))
                 oneShot = true
             }
@@ -246,11 +248,11 @@ private fun adopt(track: AgentAlertTrack, threads: List<ThreadSummary>): Pair<Ag
         runs[row.id] = AgentRun(row.latestRunId, row.latestRunCompletedAt)
         rows[row.id] = row
         val child = children[row.id]
-        val phase = awarenessOf(row, child?.kind) ?: continue
+        val phase = alertPhaseOf(row, child?.kind) ?: continue
         phases[row.id] = phase
-        val waiting = attentionOf(row, child, phase)
-        if (waiting != null) attention[row.id] = waiting
-        if (countsAsWork(row, phase, waiting)) worked += row.id
+        val asking = attentionOf(row, child, phase)
+        if (asking != null && !row.sideChat) attention[row.id] = asking
+        if (countsAsWork(row, phase, asking)) worked += row.id
     }
     val alerted = track.alerted.filter { (id, kind) ->
         alertStillApplies(kind, track.alertedAttention[id], phases[id], attention[id], track.alertedRuns[id], rows[id])
@@ -398,8 +400,15 @@ private fun topLevelOf(child: ThreadSummary, byId: Map<String, ThreadSummary>): 
     return current.id
 }
 
-private fun awarenessOf(thread: ThreadSummary, childKind: String?): AwarenessPhase? {
-    if (!thread.isListedLineage() || thread.archivedAt != null || thread.archived || thread.deletedAt != null) return null
+/**
+ * [awarenessOf] as the alerts see it: a side chat takes part too (T3 `projectThreadAwarenessV2`), so its finished or failed run is
+ * told like any thread's. It stays out of [threadAwareness], and its waits never alert on their own.
+ */
+private fun alertPhaseOf(thread: ThreadSummary, childKind: String?) = awarenessOf(thread, childKind, includeSideChat = true)
+
+private fun awarenessOf(thread: ThreadSummary, childKind: String?, includeSideChat: Boolean = false): AwarenessPhase? {
+    val listed = thread.isListedLineage() || (includeSideChat && thread.sideChat)
+    if (!listed || thread.archivedAt != null || thread.archived || thread.deletedAt != null) return null
     val runStatus = thread.activityRunStatus ?: thread.status
     val phase = when {
         thread.pendingRequestKind == "user_input" -> AwarenessPhase.WaitingForInput

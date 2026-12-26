@@ -159,6 +159,27 @@ class AgentAwarenessTest {
 
     private fun AgentAlertStep.kinds() = alerts.map { it.threadId to it.kind }
 
+    @Test fun aSideChatAnnouncesItsResultButNotItsWaits() {
+        fun side(status: String, request: String? = null) = thread("side", status).copy(
+            parentThreadId = "parent", relationshipToParent = "fork", sideChat = true, pendingRequestKind = request,
+            activeRunId = "r".takeIf { status == "running" },
+        )
+        fun after(row: ThreadSummary, before: ThreadSummary = side("running")): List<Pair<String, AgentAlertKind>> {
+            val first = agentAlertStep(baseline(listOf(before)), env, true, true, listOf(row), 1_000)
+            val due = agentAlertStep(first.track, env, true, true, listOf(row), 1_000 + AGENT_COMPLETION_CONFIRM_MS)
+            return first.kinds() + due.kinds()
+        }
+        assertEquals(listOf("side" to AgentAlertKind.Finished), after(side("completed")))
+        assertEquals(listOf("side" to AgentAlertKind.Failed), after(side("failed")))
+        assertEquals(emptyList<Any>(), after(side("completed").copy(archivedAt = "2026-12-01T00:00:00Z")))
+        assertEquals(emptyList<Any>(), after(side("running")))
+        assertEquals(emptyList<Any>(), after(side("running", request = "command")))
+        // Seen waiting on a card at the baseline, it still counts as having worked.
+        assertEquals(listOf("side" to AgentAlertKind.Finished), after(side("completed"), before = side("running", request = "command")))
+        // Lists and widgets still leave side chats out.
+        assertNull(phase(side("completed")))
+    }
+
     @Test fun firstFreshSnapshotIsAdoptedSilently() {
         val rows = listOf(thread("a", "running"), thread("b").copy(pendingRequestKind = "approval"), thread("c", "completed"))
         val step = agentAlertStep(AgentAlertTrack(), env, connected = true, fresh = true, threads = rows, now = 0)
