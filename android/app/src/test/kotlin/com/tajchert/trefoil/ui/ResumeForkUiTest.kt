@@ -148,7 +148,8 @@ class ResumeForkUiTest {
             state = blocked
             count("Resume thread", 0)
             compose.onNodeWithText("Resume").assertIsNotEnabled()
-            count("Fork from this response", if (blocked.activeRunId == null) 1 else 0)
+            // The reply has no run, so as in T3 it keeps its actions while a run is active; forking waits.
+            button("Fork from this response").assertIsNotEnabled()
             assertTrue(!forkAvailable(blocked, isDraft = false))
         }
     }
