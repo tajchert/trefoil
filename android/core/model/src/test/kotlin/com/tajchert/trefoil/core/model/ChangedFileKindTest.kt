@@ -1,4 +1,4 @@
-// Adapted from T3 Code (MIT), packages/shared/src/changedFileKind.test.ts @ 513119bf6d
+// Adapted from T3 Code (MIT), packages/shared/src/changedFileKind.test.ts @ 1cb8aa630f
 package com.tajchert.trefoil.core.model
 
 import com.tajchert.trefoil.core.model.ChangedFileKind.*
@@ -8,6 +8,9 @@ import org.junit.Test
 class ChangedFileKindTest {
     private val cases = listOf(
         "src/contest.py" to Code,
+        "lib/google/cloud/speech/v1/cloud_speech_pb.rb" to Generated,
+        "exercises/practice/bob/BobTests.vb" to Tests,
+        "src/Latest.vb" to Code,
         "App.xcworkspace/xcshareddata/swiftpm/Package.resolved" to Generated,
         "go.work.sum" to Generated,
         "MODULE.bazel.lock" to Generated,
@@ -100,6 +103,29 @@ class ChangedFileKindTest {
 
     @Test fun `classifyChangedFile matches the upstream table`() {
         for ((path, kind) in cases) assertEquals(path, kind, classifyChangedFile(path))
+    }
+
+    @Test fun `generated, mock and test conventions from other ecosystems`() {
+        val expected = mapOf(
+            Generated to listOf(
+                "api/user.pb.validate.go", "api/user.connect.go", "api/user_easyjson.go", "db/query.sql.go", "views/page_templ.go",
+                "rpc/user.twirp.go", "lib/bindings_generated.h", "cmd/wire_gen.go", "Migrations/AppDbContextModelSnapshot.cs",
+                "drizzle/meta/0003_snapshot.json", "drizzle/meta/_journal.json", "prisma/20240101120000_init/snapshot.json",
+            ),
+            Mocks to listOf(
+                "store_mock.go", "store_fakes.go", "Tests/Orders.verified.json", "Tests/Orders.approved.txt", "src/testFixtures.ts",
+                "src/test-fixture.mjs", "src/testfixtures/a.json", "fixtures/meta/0003_snapshot.json",
+            ),
+            Tests to listOf(
+                "spec_helpers/user_spec.rb", "features/login.feature", "suite/login.robot", "scripts/Deploy.Tests.ps1",
+                "app/src/androidTest/kotlin/com/x/Helpers.kt", "app/src/screenshotTest/res/values.xml",
+                "app/src/integrationTest/AndroidManifest.xml", "Shop.Tests/Helpers.cs", "Shop.Api.IntegrationTests/appsettings.json",
+                "ShopUITests/Info.plist",
+            ),
+            Docs to listOf("docs/API_SPEC.md"),
+            Code to listOf("Models/Order.Approved.cs", "src/speedTest/index.ts", "web/meta/snapshot.json", "cmd/my_wire_gen.go"),
+        )
+        for ((kind, paths) in expected) for (path in paths) assertEquals(path, kind, classifyChangedFile(path))
     }
 
     @Test fun `android and kotlin conventions`() {
