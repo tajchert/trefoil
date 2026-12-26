@@ -755,7 +755,7 @@ internal fun Conversation(
                                 else if (entry.activities.size == 1 && entry.activities[0].isRequestCard) ProseBlock { RequestCard(entry.activities[0]) }
                                 else ProseBlock {
                                     if (entry.isSubagentGroup) SubagentActivityRows(entry.activities, state.subagents, onOpenThread, onOpenAgents, state.models)
-                                    else WorkGroup(entry.activities, live = workGroupIsLive(entry, entries.lastOrNull(), state.activeRunId, thread?.activityRunStatus), canLoadActivity = canLoadActivity, onLoadActivity = onLoadActivity)
+                                    else WorkGroup(entry.activities, live = workGroupIsLive(entry, folded.lastOrNull(), state.activeRunId, thread?.activityRunStatus), canLoadActivity = canLoadActivity, onLoadActivity = onLoadActivity)
                                 }
                                 is ConversationEntry.HtmlRender -> HtmlRenderRow(entry.activity)
                                 is ConversationEntry.Work -> ProseBlock { CompletedWork(entry, canLoadActivity, onLoadActivity, subagents = state.subagents, onOpenThread = onOpenThread, onOpenAgents = onOpenAgents, models = state.models) }

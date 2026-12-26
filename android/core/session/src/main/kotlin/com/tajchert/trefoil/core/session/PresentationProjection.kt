@@ -580,7 +580,7 @@ internal fun toolActivities(projection: JsonObject, items: List<JsonObject> = pr
         val primary = if (htmlRender != null) "" else (listOf("input", "text", "markdown", "fileName", "pattern", "patterns", "message", "reason") +
             if (kind == "notification") listOf("detail") else emptyList())
             .firstNotNullOfOrNull { item.detailText(it) }.orEmpty()
-        val output = if (htmlRender != null) null else structuredFileReadText(item) ?: item.detailText("output")
+        val output = if (htmlRender != null) null else (structuredFileReadText(item) ?: item.detailText("output"))?.takeIf { it.isNotEmpty() }
         val sourceThreadId = item.optionalText("sourceThreadId") ?: projection.obj("thread").optionalText("id")
         val sourceItemId = item.optionalText("sourceItemId") ?: item.optionalText("id")
         val imageMimes = if (kind == "dynamic_tool") toolImageMimes(item["output"]) else emptyList()

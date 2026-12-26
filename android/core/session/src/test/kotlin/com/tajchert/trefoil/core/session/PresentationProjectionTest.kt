@@ -41,6 +41,10 @@ class PresentationProjectionTest {
             assertEquals(body, activity.detail.substringAfter("\n\n"))
         }
         assertEquals("plain\ntext", read(""""plain\ntext"""").output)
+        // An empty file has no output rather than its JSON; a read past the line cap stays as it was.
+        assertNull(read("""{"type":"text","file":{"filePath":"/a.kt","content":"","startLine":1,"numLines":0}}""").output)
+        val huge = "x\\n".repeat(100_001)
+        assertTrue(read("""{"content":"$huge","totalLines":100001,"fileSize":200002}""").output!!.startsWith("{"))
         // Unknown shapes, a line count that does not match and unfinished reads stay as they were.
         listOf(
             """{"other":1}""",

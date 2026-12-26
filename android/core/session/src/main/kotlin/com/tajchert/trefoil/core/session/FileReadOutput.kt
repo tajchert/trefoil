@@ -15,15 +15,15 @@ private const val maxReadLines = 100_000
 private const val maxBlockDepth = 4
 
 /**
- * The file text of a completed structured read, which would otherwise print as JSON. Null leaves the output as
- * it is, also for output with text blocks. Only the provider shapes without text blocks can reach T3's excerpt.
+ * The file text of a completed structured read, which would otherwise print as JSON. Empty for an empty
+ * file. Null leaves the output as it is, also for output with text blocks. Only the provider shapes without text blocks can reach T3's excerpt.
  */
 internal fun structuredFileReadText(item: JsonObject): String? {
     if ((item["type"] as? JsonPrimitive)?.content != "dynamic_tool" || (item["status"] as? JsonPrimitive)?.content != "completed") return null
     if ((item["outputOmitted"] as? JsonPrimitive)?.content == "true") return null
     val output = item["output"] as? JsonObject ?: return null
     if (hasTextBlocks(output, 0)) return null
-    return fileReadLines(output, item["input"])?.joinToString("\n")?.takeIf { it.isNotEmpty() }
+    return fileReadLines(output, item["input"])?.joinToString("\n")
 }
 
 private fun fileReadLines(output: JsonObject, input: JsonElement?): List<String>? {
@@ -55,7 +55,7 @@ private val fileEnvelope = Regex(
 private val lineBreak = Regex("\r?\n")
 
 private fun readLines(text: String, expectedCount: Double? = null): List<String>? {
-    var lines = text.split(lineBreak)
+    var lines = text.split(lineBreak, maxReadLines + 2)
     if (lines.last().isEmpty() && lines.size.toDouble() != expectedCount) lines = lines.dropLast(1)
     return lines.takeIf { it.size <= maxReadLines && (expectedCount == null || it.size.toDouble() == expectedCount) }
 }
