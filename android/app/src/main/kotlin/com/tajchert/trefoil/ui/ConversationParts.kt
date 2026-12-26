@@ -436,7 +436,7 @@ internal fun RequestCard(
                 }
                 // The request the composer answers sends from the composer's Next/Answer; the card keeps Submit only for the others.
                 if (quickReply == null && !answering) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (request.questions.isNotEmpty()) TfButton("Submit answers", onSubmit, enabled && draft.canSubmit(request), primary = true)
+                    if (request.questions.isNotEmpty()) TfButton(if (request.questions.size == 1) "Submit answer" else "Submit answers", onSubmit, enabled && draft.canSubmit(request), primary = true)
                     else {
                         TfButton("Allow", { respond(request.id, "accept", emptyMap()) }, enabled, primary = true)
                         TfButton("Deny", { respond(request.id, "decline", emptyMap()) }, enabled, primary = false)

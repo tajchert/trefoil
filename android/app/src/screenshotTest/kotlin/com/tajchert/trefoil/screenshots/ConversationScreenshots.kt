@@ -233,6 +233,13 @@ fun RequestCard_ApprovalLongText_Dark() {
 }
 
 @PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 220)
+@Composable
+fun RequestCard_OneQuestion_Light() {
+    Frame { Column(Modifier.padding(16.dp)) { RequestCard(freeTextRequest, enabled = true) { _, _, _ -> } } }
+}
+
+@PreviewTest
 @Preview(showBackground = true, widthDp = 400, heightDp = 120)
 @Composable
 fun QuickReplies_Light() {
