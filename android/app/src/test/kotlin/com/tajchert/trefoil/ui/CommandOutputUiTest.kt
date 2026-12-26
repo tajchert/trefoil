@@ -110,4 +110,30 @@ class CommandOutputUiTest {
         compose.onNodeWithText("stored").assertExists()
         compose.runOnIdle { assertEquals(0, opened.size) }
     }
+
+    @Test fun aTruncatedCommandSaysSoAndCopiesItsLogPath() {
+        update { it.copy(status = "completed") }
+        lateinit var clipboard: androidx.compose.ui.platform.ClipboardManager
+        compose.setContent { MaterialTheme {
+            clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+            Conversation(state.value, {}, {}, { _, _, _ -> })
+        } }
+        toggle("Expand details")
+        compose.onNodeWithText("Output truncated").assertDoesNotExist()
+        update { it.copy(outputTruncated = true) }
+        compose.onNodeWithText("Output truncated").assertExists()
+        compose.onNodeWithText("Copy log path").assertDoesNotExist()
+        update { it.copy(savedOutputPath = "/tmp/run.log") }
+        compose.onNodeWithText("Copy log path").performClick()
+        compose.runOnIdle { assertEquals("/tmp/run.log", clipboard.getText()?.text) }
+    }
+
+    @Test fun theLastLiveFrameCanSayTheOutputWasTruncated() {
+        update { it.copy(output = null) }
+        show()
+        toggle("Expand details")
+        compose.runOnIdle { output.value = CommandOutput("tail", running = false, outputTruncated = true, savedOutputPath = "/tmp/run.log") }
+        compose.onNodeWithText("Output truncated").assertExists()
+        compose.onNodeWithText("Copy log path").assertExists()
+    }
 }

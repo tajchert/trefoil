@@ -293,7 +293,7 @@ internal fun entryDescription(label: String, failed: Boolean, stale: Boolean, st
 internal fun ToolActivity.hasExpandableDetail(): Boolean =
     listOf(input, output, diffStr, oldStr, newStr, searchResults, failure).any { !it.isNullOrBlank() } ||
         (detail.isNotBlank() && !((kind == "checkpoint" || title.equals("checkpoint", true)) && detail.trim().equals("completed", true))) ||
-        outputOmitted || detailsOmitted || detailTruncated || outputExpired || (exitCode != null && exitCode != 0)
+        outputOmitted || detailsOmitted || detailTruncated || outputExpired || outputTruncated || (exitCode != null && exitCode != 0)
 
 @Composable
 private fun WorkEntryDetail(activity: ToolActivity, canLoadActivity: Boolean, onLoadActivity: (String) -> Unit) {
@@ -328,6 +328,7 @@ private fun WorkEntryDetail(activity: ToolActivity, canLoadActivity: Boolean, on
             }
             if (copyText.isNotBlank()) TfIconButton(Icons.Default.ContentCopy, "Copy activity", { clipboard.setText(AnnotatedString(copyText)) }, Modifier.size(32.dp), iconSize = 14.dp, tint = c.muted)
         }
+        if (live?.outputTruncated ?: activity.outputTruncated) CommandOutputNotice(if (live != null) live.savedOutputPath else activity.savedOutputPath)
         // A shortened body can outlive the full one, so say which of the two is gone.
         val shortened = listOf(output, activity.diffStr, activity.newStr, activity.searchResults).any { !it.isNullOrBlank() }
         if (activity.outputExpired) Text(if (shortened) "Full output is no longer available." else "Output is no longer available.", style = MaterialTheme.typography.bodySmall, color = c.muted)

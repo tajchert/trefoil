@@ -347,6 +347,24 @@ fun WorkGroup_LiveCommandOutput_Light() = WorkFrame { LiveCommandOutput() }
 @Composable
 fun WorkGroup_LiveCommandOutput_Dark() = WorkFrame(dark = true) { LiveCommandOutput() }
 
+/** Output the provider cut: the first command's whole log was saved on the machine, the second one's was not. */
+@Composable
+private fun TruncatedOutput() {
+    val cut = fx.failedCommand.copy(output = "3 tests completed, 1 failed", outputTruncated = true)
+    WorkGroup(listOf(cut.copy(id = "a-cut-saved", savedOutputPath = "/tmp/run.log")), initiallyExpanded = true)
+    WorkGroup(listOf(cut.copy(id = "a-cut")), initiallyExpanded = true)
+}
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = W, heightDp = 320)
+@Composable
+fun WorkGroup_TruncatedOutput_Light() = WorkFrame { TruncatedOutput() }
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = W, heightDp = 320, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun WorkGroup_TruncatedOutput_Dark() = WorkFrame(dark = true) { TruncatedOutput() }
+
 @PreviewTest
 @Preview(showBackground = true, widthDp = W, heightDp = 220)
 @Composable

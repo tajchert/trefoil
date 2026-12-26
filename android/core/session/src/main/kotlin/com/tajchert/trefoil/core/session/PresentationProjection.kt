@@ -613,6 +613,8 @@ internal fun toolActivities(projection: JsonObject, items: List<JsonObject> = pr
             outputOmitted = (item["outputOmitted"] as? JsonPrimitive)?.booleanOrNull == true || item.jsonLiteralTrue("outputExpired"),
             outputExpired = item.jsonLiteralTrue("outputExpired"),
             description = if (kind == "command_execution") item.optionalText("description")?.trim()?.takeIf(String::isNotEmpty) else null,
+            outputTruncated = kind == "command_execution" && "savedOutputPath" in item,
+            savedOutputPath = if (kind == "command_execution") item.optionalText("savedOutputPath") else null,
             detailsOmitted = fileDetailsOmitted(item),
             fileName = item.optionalText("fileName"), diffStr = item.detailText("diffStr") ?: item.objects("changes").mapNotNull { it.detailText("diffStr") }.takeIf { it.isNotEmpty() }?.joinToString("\n\n"),
             oldStr = item.detailText("oldStr"), newStr = item.detailText("newStr"),

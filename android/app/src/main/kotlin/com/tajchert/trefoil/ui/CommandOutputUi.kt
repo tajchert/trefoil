@@ -1,9 +1,15 @@
-/* Live command output adapted from T3 Code's mobile ThreadCommandOutput (MIT).
+/* Live command output adapted from T3 Code's mobile ThreadCommandOutput and CommandOutputNotice (MIT).
  * Copyright (c) 2026 T3 Tools Inc. See licenses/T3-Code-MIT.txt.
  */
 package com.tajchert.trefoil.ui
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -11,6 +17,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -58,6 +69,16 @@ internal fun rememberLiveCommandOutput(activity: ToolActivity): State<CommandOut
 /** The live output to show instead of the stored one, which wins once the command has ended. */
 internal fun ToolActivity.shownLiveOutput(live: CommandOutput?): CommandOutput? =
     live?.takeIf { isRunning || output.isNullOrBlank() }
+
+/** The provider cut the command's output (T3 `CommandOutputNotice`); [path] is where it saved the whole of it, on its own machine. */
+@Composable
+internal fun CommandOutputNotice(path: String?) {
+    val clipboard = LocalClipboardManager.current
+    Row(Modifier.fillMaxWidth().padding(top = if (path == null) 4.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Output truncated", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = Tf.colors.muted)
+        if (path != null) TextButton(onClick = { clipboard.setText(AnnotatedString(path)) }) { Text("Copy log path") }
+    }
+}
 
 /** Keeps [scroll] at its end as the content grows, unless the user scrolled up. */
 @Composable

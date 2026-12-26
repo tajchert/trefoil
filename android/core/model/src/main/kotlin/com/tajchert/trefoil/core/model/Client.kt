@@ -163,6 +163,10 @@ data class ToolActivity(
     val outputExpired: Boolean = false,
     /** `command_execution` items only: the agent's own short description of the command. */
     val description: String? = null,
+    /** `command_execution` items only: T3 sent `savedOutputPath`, null included, so the provider cut the output. */
+    val outputTruncated: Boolean = false,
+    /** Where the provider saved the whole output on the server's machine; null when it did not. */
+    val savedOutputPath: String? = null,
 )
 /**
  * The MCP server a `system_notice` asks to sign in to (T3 `mcpSignIn.server`), with the notice's thread and provider

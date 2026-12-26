@@ -107,6 +107,24 @@ class PresentationProjectionTest {
         toolActivities(retainHydratedActivities(expired, loaded)).single().let { assertEquals("Full", it.output); assertFalse(it.outputExpired) }
     }
 
+    @Test fun savedOutputPathSaysACommandWasTruncatedEvenWhenNull() {
+        fun activity(fields: String, type: String = "command_execution") =
+            toolActivities(fixture("""{"turnItems":[{"id":"i","type":"$type","status":"completed","input":"q","output":"x"$fields}]}""")).single()
+        activity("").let { assertFalse(it.outputTruncated); assertNull(it.savedOutputPath) }
+        activity(""","savedOutputPath":null""").let { assertTrue(it.outputTruncated); assertNull(it.savedOutputPath) }
+        activity(""","savedOutputPath":"/tmp/run.log"""").let { assertTrue(it.outputTruncated); assertEquals("/tmp/run.log", it.savedOutputPath) }
+        assertFalse(activity(""","savedOutputPath":"/tmp/run.log"""", "dynamic_tool").outputTruncated)
+    }
+
+    @Test fun readingOmittedOutputBringsItsTruncationAlong() {
+        val compact = fixture("""{"turnItems":[{"id":"i","type":"command_execution","status":"completed","input":"q","outputOmitted":true}]}""")
+        assertFalse(toolActivities(compact).single().outputTruncated)
+        for ((wire, path) in listOf("null" to null, "\"/tmp/run.log\"" to "/tmp/run.log")) {
+            val full = fixture("""{"id":"i","type":"command_execution","status":"completed","input":"q","output":"tail","savedOutputPath":$wire}""")
+            toolActivities(hydrateActivityProjection(compact, "i", full)).single().let { assertTrue(it.outputTruncated); assertEquals(path, it.savedOutputPath) }
+        }
+    }
+
     @Test fun toolImageCapAndRevisionSensitiveIdentity() {
         val blocks = (0..9).joinToString(",") { "{\"type\":\"image\",\"mimeType\":\"image/jpeg\",\"data\":\"hidden\"}" }
         val first = toolActivities(fixture("""{"turnItems":[{"id":"i","type":"dynamic_tool","revision":"r1","output":[$blocks]}]}""")).single()
