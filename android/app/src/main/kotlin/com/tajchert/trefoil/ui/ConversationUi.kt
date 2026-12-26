@@ -701,6 +701,7 @@ internal fun Conversation(
     val requestCards = remember(appRequestCards, readOnly, state.environment?.id, state.selectedThreadId, steadyWrite) {
         if (readOnly) InspectorRequestCards else appRequestCards.forConversation(state.environment?.id, state.selectedThreadId, fresh = steadyWrite)
     }
+    val commandOutputs = if (draft == null) state.commandOutputConversation() else null
     val secretDrafts = rememberSecretDrafts(state.environment?.id, state.selectedThreadId)
     /** A lone pasted key goes into the newest open secret card among the rows, which then scrolls into view; false when there is none. */
     fun fillSecretCard(value: String): Boolean {
@@ -720,7 +721,7 @@ internal fun Conversation(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val layout = remember(maxWidth) { conversationLayoutFor(maxWidth.value) }
         val compactHeight = LocalCompactHeight.current
-        CompositionLocalProvider(LocalFileDownloadUi provides fileDownloadUi, LocalContentColor provides c.text, LocalConversationLayout provides layout, LocalAssistantCiting provides assistantCiting, LocalForkReply provides forkReply?.takeIf { selectedHandoff?.closesComposer != true }, LocalThreadReferenceLinks provides referenceLinks, LocalMcpSignIn provides mcpSignIn, LocalRequestCards provides requestCards, LocalSecretDrafts provides secretDrafts, LocalPastedKeys provides pastedKeys) {
+        CompositionLocalProvider(LocalFileDownloadUi provides fileDownloadUi, LocalContentColor provides c.text, LocalConversationLayout provides layout, LocalAssistantCiting provides assistantCiting, LocalForkReply provides forkReply?.takeIf { selectedHandoff?.closesComposer != true }, LocalThreadReferenceLinks provides referenceLinks, LocalMcpSignIn provides mcpSignIn, LocalRequestCards provides requestCards, LocalSecretDrafts provides secretDrafts, LocalPastedKeys provides pastedKeys, LocalCommandOutputConversation provides commandOutputs) {
             val citedMessage = citingMessageId?.let { id -> state.messages.find { it.id == id && it.role == "assistant" && !it.streaming } }
             if (citedMessage != null && citeEnvironment != null && citeThread != null) {
                 CiteSheet(remember(citedMessage.text, fileDownloadUi.imageLoader != null) { renderedAssistantText(blankCodexQuestionFences(citedMessage.text), fileDownloadUi.imageLoader != null) }, { citingMessageId = null }) { selector, comment ->

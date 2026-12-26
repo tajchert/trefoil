@@ -172,7 +172,7 @@ class StateViewsTest {
             "usageAccessAnswers", "activeRoute", "shellLoaded", "shellLive", "olderSettled", "familiesRead", "localServers", "previewTunnelSetting",
             "previewTunnelDisabled", "portForwards", "inspector", "sideChatsSupported", "attachmentUploads", "threadWorkspaceMovesSupported",
             "checkpoints", "threadPullRequests", "pullRequestsSupported", "pullRequestChecksSupported", "canWriteSourceControl",
-            "threadHandoffSupported", "selectedThreadHandoff", "hostPressure", "threadHistory", "threadGroupsSupported", "threadGroupsEnabled",
+            "threadHandoffSupported", "commandOutputStreamingSupported", "selectedThreadHandoff", "hostPressure", "threadHistory", "threadGroupsSupported", "threadGroupsEnabled",
             "addProjectConfig", "projectClones", "projectClonesLoaded", "canReadFiles", "pastedSecretFilesSupported")
         /** Narrowed rather than reset: a constant marker transcript, and the selected thread only. */
         val COMPOSER_NARROWED = setOf("messages", "threads")

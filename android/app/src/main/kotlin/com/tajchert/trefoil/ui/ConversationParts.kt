@@ -242,7 +242,8 @@ private fun WorkEntry(activity: ToolActivity, single: Boolean, live: Boolean, ca
     val warning = activity.isWarningNotice
     val running = live && activity.isRunning
     val stale = !live && activity.isRunning
-    val hasDetail = !notice && activity.hasExpandableDetail()
+    val streams = activity.kind == "command_execution" && activity.isRunning && LocalCommandOutputConversation.current != null
+    val hasDetail = !notice && (streams || activity.hasExpandableDetail())
     var expanded by rememberSaveable(activity.id) { mutableStateOf(initiallyExpanded) }
     val label = remember(activity, running, single) { if (running && (single || activity.kind == "command_execution")) liveWorkLabel(activity) else if (single) singleWorkLabel(activity) else workEntryLabel(activity) }
     val failed = remember(activity) { activity.displayFailure }
@@ -298,19 +299,24 @@ internal fun ToolActivity.hasExpandableDetail(): Boolean =
 private fun WorkEntryDetail(activity: ToolActivity, canLoadActivity: Boolean, onLoadActivity: (String) -> Unit) {
     val c = Tf.colors
     val clipboard = LocalClipboardManager.current
-    val structured = listOfNotNull(activity.input, activity.output, activity.diffStr, activity.oldStr, activity.newStr, activity.searchResults, activity.failure).filter { it.isNotBlank() }
+    val live = activity.shownLiveOutput(rememberLiveCommandOutput(activity).value)
+    val output = if (live != null) live.text.takeIf { it.isNotBlank() } else activity.output
+    val scroll = rememberScrollState()
+    FollowScrollEnd(scroll, enabled = live != null)
+    val structured = listOfNotNull(activity.input, output, activity.diffStr, activity.oldStr, activity.newStr, activity.searchResults, activity.failure).filter { it.isNotBlank() }
     val fallback = activity.detail.takeIf { it.isNotBlank() && structured.isEmpty() }
     val copyText = (structured + listOfNotNull(fallback)).distinct().joinToString("\n\n")
     val code = TrefoilType.code.copy(fontSize = 12.sp, lineHeight = 17.sp)
     Column(Modifier.fillMaxWidth().padding(start = 24.dp, bottom = 6.dp)) {
         Row(verticalAlignment = Alignment.Top) {
-            Column(Modifier.weight(1f).heightIn(max = 240.dp).verticalScroll(rememberScrollState()).padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f).heightIn(max = 240.dp).verticalScroll(scroll).padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 activity.fileName?.takeIf { it.isNotBlank() }?.let { SelectionContainer { Text(it, style = TrefoilType.mono, color = c.muted) } }
                 if (activity.kind in setOf("reasoning", "proposed_plan")) MarkdownContent(activity.reasoningText)
                 else SelectionContainer {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         activity.input?.takeIf { it.isNotBlank() }?.let { Text(if (activity.kind == "command_execution") "$ $it" else it, style = code) }
-                        val details = listOfNotNull(activity.output, activity.diffStr,
+                        if (live?.tailCut == true) Text("Earlier output not shown", style = MaterialTheme.typography.bodySmall, color = c.muted)
+                        val details = listOfNotNull(output, activity.diffStr,
                             activity.oldStr?.takeIf { activity.diffStr == null }?.let { "Before\n$it" },
                             activity.newStr?.takeIf { activity.diffStr == null }?.let { "After\n$it" },
                             activity.searchResults, fallback).distinct()
@@ -323,8 +329,10 @@ private fun WorkEntryDetail(activity: ToolActivity, canLoadActivity: Boolean, on
             if (copyText.isNotBlank()) TfIconButton(Icons.Default.ContentCopy, "Copy activity", { clipboard.setText(AnnotatedString(copyText)) }, Modifier.size(32.dp), iconSize = 14.dp, tint = c.muted)
         }
         // A shortened body can outlive the full one, so say which of the two is gone.
-        val shortened = listOf(activity.output, activity.diffStr, activity.newStr, activity.searchResults).any { !it.isNullOrBlank() }
+        val shortened = listOf(output, activity.diffStr, activity.newStr, activity.searchResults).any { !it.isNullOrBlank() }
         if (activity.outputExpired) Text(if (shortened) "Full output is no longer available." else "Output is no longer available.", style = MaterialTheme.typography.bodySmall, color = c.muted)
+        // Live output stands in for the stored one, unless the command ended and only its tail (or no last frame) got here.
+        else if (live != null && (activity.isRunning || !live.running && !live.tailCut)) Unit
         else if (activity.outputOmitted || activity.detailsOmitted || activity.detailTruncated) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(when {
                 activity.detailsOmitted -> "File details are not included in this snapshot."

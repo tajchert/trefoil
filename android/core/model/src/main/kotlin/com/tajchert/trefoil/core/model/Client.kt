@@ -462,6 +462,8 @@ data class ClientState(
      * threads can move to linked environments (`threadHandoff.*`). False when not reported.
      */
     val threadHandoffSupported: Boolean = false,
+    /** Server `environment.capabilities.commandOutputStreaming` (JSON `true` only); gates [TrefoilClient.commandOutput]. */
+    val commandOutputStreamingSupported: Boolean = false,
     /** Selected thread's projection `thread.handoff`; null when none or not read. Read it through [selectedHandoff]. */
     val selectedThreadHandoff: ThreadHandoff? = null,
     /**
@@ -628,6 +630,13 @@ interface TrefoilClient {
     suspend fun stopPortForward(remotePort: Int) {}
     /** Read a body withheld from the synchronized projection, without dispatching a mutation. */
     suspend fun loadActivity(itemId: String) { error("Activity details are unavailable") }
+    /**
+     * Live output of a running command (`orchestration.subscribeCommandOutput`), read-only and only when
+     * [ClientState.commandOutputStreamingSupported]. Collecting subscribes while [target]'s conversation is open and
+     * connected, again after a reconnect; cancelling unsubscribes. Completes after the command's last frame. A failure
+     * of the stream never surfaces: it just stops emitting.
+     */
+    fun commandOutput(target: CommandOutputTarget): Flow<CommandOutput> = emptyFlow()
     /**
      * Loads the next older page(s) of the selected thread's history from the server and merges them into the
      * conversation, until a turn start arrives. A read: allowed while connected (even stale), refused while

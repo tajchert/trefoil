@@ -44,6 +44,7 @@ import com.tajchert.trefoil.ui.SideChatUi
 import com.tajchert.trefoil.ui.ThreadWorkspaceUi
 import com.tajchert.trefoil.ui.addproject.ProjectAddUi
 import com.tajchert.trefoil.ui.TrefoilApp
+import com.tajchert.trefoil.ui.LocalCommandOutputStream
 import com.tajchert.trefoil.ui.LocalMcpSettings
 import com.tajchert.trefoil.ui.LocalMcpSignIn
 import com.tajchert.trefoil.ui.LocalPastedKeys
@@ -382,7 +383,7 @@ class MainActivity : ComponentActivity() {
                     { openDownloaded(it) }, { openDownloaded(it, share = true) }, { openDownloaded(it, install = true) },
                     imageLoader = model.fileDownloads.images, htmlLoader = model.fileDownloads.htmlRenders)
             }
-            ProvideWindowFold { CompositionLocalProvider(LocalMcpSignIn provides mcpSignInUi, LocalRequestCards provides requestCards, LocalPastedKeys provides pastedKeys, LocalMcpSettings provides openMcpSettings, LocalServerUpdate provides serverUpdateUi, LocalProviderUpdate provides providerUpdateUi, LocalVoiceDictation provides voiceUi, LocalComposerAttachments provides attachmentsUi) { TrefoilApp(
+            ProvideWindowFold { CompositionLocalProvider(LocalMcpSignIn provides mcpSignInUi, LocalRequestCards provides requestCards, LocalPastedKeys provides pastedKeys, LocalMcpSettings provides openMcpSettings, LocalServerUpdate provides serverUpdateUi, LocalProviderUpdate provides providerUpdateUi, LocalVoiceDictation provides voiceUi, LocalComposerAttachments provides attachmentsUi, LocalCommandOutputStream provides model.commandOutput) { TrefoilApp(
                 onThreadShown = model::setThreadShown,
                 onHtmlPreviewTheme = model::setHtmlPreviewTheme,
                 usageOpenRequest = usageRequest,

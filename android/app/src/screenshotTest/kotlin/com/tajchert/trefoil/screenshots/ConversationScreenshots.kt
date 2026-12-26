@@ -21,6 +21,9 @@ import com.tajchert.trefoil.ui.answerButtonLabel
 import com.tajchert.trefoil.ui.answerPlaceholder
 import com.tajchert.trefoil.ui.composerText
 import com.tajchert.trefoil.ui.resolves
+import com.tajchert.trefoil.ui.CommandOutputConversation
+import com.tajchert.trefoil.ui.LocalCommandOutputConversation
+import com.tajchert.trefoil.ui.LocalCommandOutputStream
 import com.tajchert.trefoil.ui.CompletedWork
 import com.tajchert.trefoil.ui.Conversation
 import com.tajchert.trefoil.ui.ConversationEntry
@@ -46,6 +49,7 @@ import com.tajchert.trefoil.ui.subagentTimelineRow
 import com.tajchert.trefoil.ui.agentRows
 import com.tajchert.trefoil.ui.subagentPill
 import com.tajchert.trefoil.core.model.ClientState
+import com.tajchert.trefoil.core.model.CommandOutput
 import com.tajchert.trefoil.core.model.ConversationMessage
 import com.tajchert.trefoil.core.model.RuntimeRequest
 import com.tajchert.trefoil.core.model.Subagent
@@ -53,6 +57,7 @@ import com.tajchert.trefoil.core.model.Question
 import com.tajchert.trefoil.core.model.ToolActivity
 import com.tajchert.trefoil.core.model.HistoryLoadState
 import com.tajchert.trefoil.core.model.ThreadHistoryState
+import kotlinx.coroutines.flow.flowOf
 
 private val fx = ConversationFixtures
 
@@ -324,6 +329,23 @@ fun WorkGroup_ExpiredOutput_Light() = WorkFrame { WorkGroup(listOf(expiredOutput
 @Preview(showBackground = true, widthDp = W, heightDp = 120, uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 fun WorkGroup_ExpiredOutput_Dark() = WorkFrame(dark = true) { WorkGroup(listOf(expiredOutput), canLoadActivity = true, initiallyExpanded = true) }
+
+/** An expanded running command following `orchestration.subscribeCommandOutput`, its start already dropped from the kept tail. */
+@Composable
+private fun LiveCommandOutput() = CompositionLocalProvider(
+    LocalCommandOutputConversation provides CommandOutputConversation("env", "t"),
+    LocalCommandOutputStream provides { _ -> flowOf(CommandOutput((40..60).joinToString("\n") { "> Task :module$it:compileKotlin" } + "\n83% EXECUTING", tailCut = true)) },
+) { WorkGroup(listOf(fx.runningActivity), live = true, initiallyExpanded = true) }
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = W, heightDp = 320)
+@Composable
+fun WorkGroup_LiveCommandOutput_Light() = WorkFrame { LiveCommandOutput() }
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = W, heightDp = 320, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun WorkGroup_LiveCommandOutput_Dark() = WorkFrame(dark = true) { LiveCommandOutput() }
 
 @PreviewTest
 @Preview(showBackground = true, widthDp = W, heightDp = 220)
