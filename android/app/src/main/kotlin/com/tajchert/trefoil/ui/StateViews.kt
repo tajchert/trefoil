@@ -50,5 +50,5 @@ internal fun ClientState.threadListView(): ClientState = copy(
     messages = emptyList(), activities = emptyList(), requests = emptyList(), runs = emptyList(), attempts = emptyList(),
     promptSuggestion = null, subagents = emptyList(), backgroundWork = emptyList(), queuedMessages = emptyList(), queueHeld = false, runResume = null, forkPoint = null,
     checkpoints = emptyList(), threadPullRequests = emptyList(), threadHistory = ThreadHistoryState(), inspector = null,
-    selectedThreadHandoff = null, activeRunId = null, canSteer = false, canStop = false, familiesRead = null, projectClones = emptyMap(),
+    selectedThreadHandoff = null, activeRunId = null, canSteer = false, canStop = false, familiesRead = null, projectClones = emptyMap(), threadError = null,
 )

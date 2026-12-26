@@ -1040,4 +1040,23 @@ class ConversationUiTest {
         compose.onNodeWithContentDescription("Send message").performClick()
         compose.runOnIdle { assertEquals(listOf("First task", "Second task"), sends) }
     }
+
+    @Test fun anUnreadableThreadShowsTheServersReasonAndRetries() {
+        val reason = "Thread fixture has an unreadable event"
+        val failed = ClientState(selectedThreadId = "fixture", canWriteThreads = true, connection = ConnectionStatus.Connected, threadError = reason)
+        val state = mutableStateOf(failed)
+        var retries = 0
+        compose.setContent { MaterialTheme { Conversation(state.value, {}, {}, { _, _, _ -> }, onRetryThread = { retries++ }) } }
+        compose.onNodeWithText("Couldn't load this conversation").assertIsDisplayed()
+        compose.onNodeWithText("Nothing here yet").assertDoesNotExist()
+        compose.onNodeWithText("Read only · reconnect to continue").assertDoesNotExist()
+        compose.onNodeWithText(reason).assertIsDisplayed()
+        compose.onNodeWithText("Retry").performClick()
+        // Rows it already had stay below the reason.
+        state.value = failed.copy(messages = listOf(ConversationMessage("m", "assistant", "Earlier answer")))
+        compose.onNodeWithText("Earlier answer").assertIsDisplayed()
+        compose.onNodeWithText(reason).assertIsDisplayed()
+        compose.onNodeWithText("Retry").performClick()
+        compose.runOnIdle { assertEquals(2, retries) }
+    }
 }

@@ -76,6 +76,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import com.tajchert.trefoil.ui.htmlrender.HtmlRenderCard
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -113,6 +114,8 @@ internal fun Conversation(
     onLoadActivity: (String) -> Unit = {}, fileDownloadUi: FileDownloadUi = FileDownloadUi(),
     /** Server-side paging of older messages above the loaded rows; the row stays hidden unless the server has more. */
     history: ThreadHistoryState = ThreadHistoryState(), onLoadEarlierHistory: () -> Unit = {},
+    /** Opens the selected thread again after the server could not read it ([ClientState.threadError]). */
+    onRetryThread: () -> Unit = {},
     draft: ThreadDraft? = null, onSetRuntimeMode: (RuntimeMode) -> Unit = {}, onSetEnvMode: (ThreadEnvMode) -> Unit = {}, onSetModel: (ModelOption) -> Unit = {}, onSetModelOption: (String, Any) -> Unit = { _, _ -> },
     onSetModelFavorite: (ModelKey, Boolean) -> Unit = { _, _ -> }, sendFailed: Flow<Unit> = emptyFlow(),
     /** Back affordance for the conversation header; null on wide layouts where the list stays visible. */
@@ -196,7 +199,8 @@ internal fun Conversation(
     val steadyWrite = rememberSteadyCanWrite(base)
     // A thread moving, or moved, to another machine takes no messages here (T3 `threadHandoffClosesComposer`).
     val selectedHandoff = if (readOnly || draft != null) null else rawState.selectedHandoff
-    val writable = if (readOnly) false else if (draft != null) base.canLaunchThreads else steadyWrite && !selectedHandoff.closesComposer
+    val threadError = rawState.threadError.takeIf { draft == null }
+    val writable = if (readOnly || threadError != null) false else if (draft != null) base.canLaunchThreads else steadyWrite && !selectedHandoff.closesComposer
     val state = if (writable == base.canWrite) base else base.copy(canWrite = writable)
     if (state.selectedThreadId == null && draft == null) {
         Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
@@ -735,12 +739,20 @@ internal fun Conversation(
                     // Side chats and forks keep a plain subtitle: only a subagent's runs on a model of its own.
                     subtitleDriver = thread?.takeIf { it.relationshipToParent == "subagent" && !it.sideChat }?.let { threadProviderDriver(it, state.providers) }, otherNeedsYou = otherNeedsYou, navigationIcon = navigationIcon, compact = compactHeight)
                 HorizontalDivider(color = c.line)
+                if (threadError != null && entries.isNotEmpty()) ThreadRetryBanner(threadError, "thread-error", onRetryThread)
                 CompositionLocalProvider(LocalUriHandler provides timelineUriHandler) { Box(Modifier.weight(1f)) {
                     // Wide: the list spans the pane (scrolling and the scrollbar work anywhere) and centres the reading column with its side padding.
                     val sidePadding = if (layout.wide) layout.contentPadding.dp else 16.dp
                     LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(start = sidePadding, end = sidePadding, top = if (compactHeight) 8.dp else 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        if (state.busy && entries.isEmpty()) item { LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.accent, trackColor = c.s2) }
-                        if (!state.busy && entries.isEmpty() && state.activeRunId == null) item {
+                        if (threadError != null && entries.isEmpty()) item {
+                            Column(Modifier.fillMaxWidth().padding(vertical = 56.dp).testTag("thread-error"), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Couldn't load this conversation", style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
+                                Text(threadError, Modifier.padding(top = 6.dp, bottom = 14.dp), style = TrefoilType.preview, color = c.muted, textAlign = TextAlign.Center)
+                                OutlinedButton(onClick = onRetryThread) { Text("Retry") }
+                            }
+                        }
+                        else if (state.busy && entries.isEmpty()) item { LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.accent, trackColor = c.s2) }
+                        else if (entries.isEmpty() && state.activeRunId == null) item {
                             Column(Modifier.fillMaxWidth().padding(vertical = 56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                 TrefoilMark(Modifier.size(40.dp))
                                 Text(if (draft != null) "New thread in ${project?.title ?: "this project"}" else "Nothing here yet", Modifier.padding(top = 18.dp), style = MaterialTheme.typography.titleMedium)
@@ -1126,7 +1138,8 @@ internal fun ConversationComposer(
             onRemove = { openCitation = null; onFullText(removeCitation(fullText, citation)) })
     }
     ReadingDock(phoneHorizontal = 12.dp, top = if (compactHeight) 2.dp else 4.dp, bottom = if (compactHeight) 8.dp else 16.dp) {
-        if (!state.canWrite) Text("Read only · reconnect to continue", Modifier.padding(start = 6.dp, bottom = 6.dp), style = noticeStyle)
+        // A thread the server could not read says why above the rows; reconnecting is not what it needs.
+        if (!state.canWrite && state.threadError == null) Text("Read only · reconnect to continue", Modifier.padding(start = 6.dp, bottom = 6.dp), style = noticeStyle)
         if (waiting) Text("Waiting for server confirmation…", Modifier.padding(start = 6.dp, bottom = 6.dp), style = noticeStyle)
         if (sendHeldNotice != null && state.canWrite) Text(sendHeldNotice, Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("send-held-notice"), style = noticeStyle.copy(color = c.amber))
         if (sideNotice != null) Text(sideNotice, Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("side-chat-notice"), style = noticeStyle.copy(color = c.red))

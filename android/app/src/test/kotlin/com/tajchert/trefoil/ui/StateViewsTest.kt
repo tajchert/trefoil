@@ -68,7 +68,7 @@ class StateViewsTest {
         assertEquals("Classify new ClientState fields in StateViews.kt and this test", ALL_FIELDS, fields.map { it.name }.toSet())
         val full = streaming("a").copy(
             queuedMessages = listOf(QueuedMessage("run", "q", "next")), queueHeld = true,
-            busy = true, error = "e", hostPressure = null, familiesRead = setOf("t"))
+            busy = true, error = "e", threadError = "r", hostPressure = null, familiesRead = setOf("t"))
         val defaults = ClientState()
         listOf(full.composerView() to COMPOSER_BLANKED, full.threadListView() to LIST_BLANKED).forEach { (view, blanked) ->
             assertEquals(blanked - ALL_FIELDS, emptySet<String>())
@@ -163,7 +163,7 @@ class StateViewsTest {
     }
 
     private companion object {
-        val ALL_FIELDS = setOf("environment", "connection", "projects", "threads", "selectedThreadId", "messages", "activities", "requests", "unansweredRequestIds",
+        val ALL_FIELDS = setOf("threadError", "environment", "connection", "projects", "threads", "selectedThreadId", "messages", "activities", "requests", "unansweredRequestIds",
             "models", "activeRunId", "error", "busy", "canWrite", "canWriteThreads", "canRead", "threadActionsConfigured", "settlementUndo",
             "providers", "runs", "promptSuggestion", "attempts", "screens", "selectedRuntimeMode", "selectedModel", "selectedModelOptions",
             "selectedProviderLocked", "defaultRuntimeMode", "defaultThreadEnvMode", "defaultModelSelection", "projectDefaults",
@@ -178,7 +178,7 @@ class StateViewsTest {
         val COMPOSER_NARROWED = setOf("messages", "threads")
         val COMPOSER_BLANKED = COMPOSER_NARROWED + setOf("activities", "requests", "attempts", "subagents", "backgroundWork", "checkpoints",
             "threadPullRequests", "threadHistory", "inspector", "hostPressure", "olderSettled", "familiesRead", "settlementUndo")
-        val LIST_BLANKED = setOf("messages", "activities", "requests", "runs", "attempts", "promptSuggestion", "subagents", "backgroundWork",
+        val LIST_BLANKED = setOf("threadError", "messages", "activities", "requests", "runs", "attempts", "promptSuggestion", "subagents", "backgroundWork",
             "queuedMessages", "queueHeld", "runResume", "forkPoint", "checkpoints", "threadPullRequests", "threadHistory", "inspector", "selectedThreadHandoff",
             "activeRunId", "canSteer", "canStop", "familiesRead")
     }

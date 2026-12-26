@@ -1577,6 +1577,7 @@ class T3Client(
                         if (id == deviceScreenSubscription) { deviceScreenSubscription = null; deviceScreensFresh = false }
                         update { it.copy(screens = it.screens.copy(error = "Remote screen updates ended. Refresh screens to try again.")) }
                     } else if (id == inspector.subscription) inspector.ended(id, state.value.threads)
+                    else if (id == threadSubscription) { threadSubscription = null; threadUnreadable(exitFailError(exit)?.string("message")) }
                     else fail(generation, "Subscription ended; reconnect to refresh")
                 }
             }
@@ -1603,6 +1604,22 @@ class T3Client(
         clearThreadSelection()
         update { it.copy(error = THREAD_TOO_LARGE) }
     }
+    /**
+     * The server could not read the selected thread ([reason] in its own words): only that thread stops, with the rows it
+     * already had and no writes, and the connection stays up (T3 marks the thread's own state). Selecting it again retries.
+     * Caller holds [lifecycleLock].
+     */
+    private fun threadUnreadable(reason: String?) {
+        presenter.flush()
+        threadSubscription?.let { streams.remove(it); runCatching { send(EffectRpc.signal("Interrupt", it)) } }
+        threadSubscription = null; threadReady = false; threadGeneration++
+        refreshSignals?.close(); refreshJob?.cancel(); visits.reset(null); visitTimer?.cancel(); visitTimer = null
+        historyLoading = false; publishHistory()
+        syncPromptSuggestion()
+        syncHtmlPreviewTheme()
+        update { it.copy(threadError = reason?.takeIf(String::isNotBlank) ?: THREAD_UNREADABLE) }
+        writable()
+    }
     private fun fail(epoch: Long, message: String) = synchronized(lifecycleLock) {
         if (epoch != generation) return@synchronized
         // The rows the stream already applied stay shown (and cached) while the connection is down.
@@ -1622,7 +1639,7 @@ class T3Client(
         stopPortForwards()
         undoPlan = null; pendingModelSelections = null; serverPreferences = ModelPreferences(); pendingFavorites.clear()
         threadGroupsEnabled = false
-        update { it.copy(connection =ConnectionStatus.Error, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), projectClonesLoaded = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, runResume = null, forkPoint = null, canSteer = false, canStop = false, busy = false, error = message, threadActionsConfigured = false, settlementUndo = null, activeRoute = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, pastedSecretFilesSupported = false, hostPressure = null, issuesSupported = false, issueLinkedThreadsSupported = false, canManageProviders = false, usageAccessAnswers = null, threadGroupsSupported = false, threadGroupsEnabled = false, threads = shownShellThreads(rawShellThreads, false)) }
+        update { it.copy(connection =ConnectionStatus.Error, threadError = null, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), projectClonesLoaded = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, runResume = null, forkPoint = null, canSteer = false, canStop = false, busy = false, error = message, threadActionsConfigured = false, settlementUndo = null, activeRoute = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, pastedSecretFilesSupported = false, hostPressure = null, issuesSupported = false, issueLinkedThreadsSupported = false, canManageProviders = false, usageAccessAnswers = null, threadGroupsSupported = false, threadGroupsEnabled = false, threads = shownShellThreads(rawShellThreads, false)) }
         pending.values.forEach { it.completeExceptionally(IllegalStateException(message)) }; pending.clear()
         streams.clear(); heartbeat?.cancel(); stopReplyWatch(); socket?.cancel(); socket = null
         pullRequestSessionLost()
@@ -1657,7 +1674,7 @@ class T3Client(
         stopPortForwards()
         undoPlan = null; pendingModelSelections = null; serverPreferences = ModelPreferences(); pendingFavorites.clear()
         threadGroupsEnabled = false
-        update { it.copy(connection =ConnectionStatus.Disconnected, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), projectClonesLoaded = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, runResume = null, forkPoint = null, canSteer = false, canStop = false, busy = false, error = reason ?: it.error, threadActionsConfigured = false, settlementUndo = null, activeRoute = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, pastedSecretFilesSupported = false, hostPressure = null, issuesSupported = false, issueLinkedThreadsSupported = false, canManageProviders = false, usageAccessAnswers = null, threadGroupsSupported = false, threadGroupsEnabled = false, threads = shownShellThreads(rawShellThreads, false), olderSettled = it.olderSettled?.idle()) }
+        update { it.copy(connection =ConnectionStatus.Disconnected, threadError = null, canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), projectClonesLoaded = false, pullRequestsSupported = false, pullRequestChecksSupported = false, modelPreferences = ModelPreferences(), canRead = false, shellLive = false, canReadUsage = false, queuedMessages = emptyList(), queueHeld = false, runResume = null, forkPoint = null, canSteer = false, canStop = false, busy = false, error = reason ?: it.error, threadActionsConfigured = false, settlementUndo = null, activeRoute = null, sideChatsSupported = false, threadWorkspaceMovesSupported = false, threadHandoffSupported = false, pastedSecretFilesSupported = false, hostPressure = null, issuesSupported = false, issueLinkedThreadsSupported = false, canManageProviders = false, usageAccessAnswers = null, threadGroupsSupported = false, threadGroupsEnabled = false, threads = shownShellThreads(rawShellThreads, false), olderSettled = it.olderSettled?.idle()) }
     }
 
     private fun usageEnvironment(): SavedEnvironment {
@@ -1964,6 +1981,7 @@ class T3Client(
             return@synchronized
         }
         if (state.value.error == THREAD_TOO_LARGE) update { it.copy(error = null) }
+        if (state.value.threadError != null) update { it.copy(threadError = null) }
         threadSubscription?.let { streams.remove(it); send(EffectRpc.signal("Interrupt", it)) }
         threadSubscription = null
         syncPromptSuggestion()
@@ -2019,7 +2037,18 @@ class T3Client(
                     }
                 } catch (error: CancellationException) { synchronized(lifecycleLock) { live.abandonFetch() }; throw error }
                 catch (_: FrameTooLarge) { synchronized(lifecycleLock) { live.abandonFetch(); if (epoch == generation && selection == threadGeneration) threadTooLarge() }; break }
-                catch (_: Exception) { synchronized(lifecycleLock) { live.abandonFetch(); if (epoch == generation && selection == threadGeneration) fail(epoch, "Thread refresh failed; reconnect before writing") }; break }
+                catch (error: Exception) {
+                    synchronized(lifecycleLock) {
+                        live.abandonFetch()
+                        if (epoch == generation && selection == threadGeneration) when {
+                            // The server's own answer about this thread; a lost reply or a refused sign-in concerns the connection.
+                            error is ServerRejected -> threadUnreadable(error.error?.string("message"))
+                            error is HttpFailure && error.status != 401 && error.status != 403 -> threadUnreadable(error.body?.string("message"))
+                            else -> fail(epoch, "Thread refresh failed; reconnect before writing")
+                        }
+                    }
+                    break
+                }
             }
         }
         // The bounded snapshot opt-in sends the latest window with its history cursor instead of the whole transcript.
@@ -2081,7 +2110,7 @@ class T3Client(
             }
         }
     }
-    private fun showEmptySelection(threadId: String?) { update { projectionLive = false; it.copy(selectedThreadId = threadId, runResume = null, forkPoint = null, messages = emptyList(), requests = emptyList(), unansweredRequestIds = emptySet(), activities = emptyList(), runs = emptyList(), attempts = emptyList(), subagents = emptyList(), backgroundWork = emptyList(), queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, activeRunId = null, canWrite = false, selectedRuntimeMode = null, selectedModel = null, selectedModelOptions = emptyMap(), selectedProviderLocked = false, checkpoints = emptyList(), threadPullRequests = emptyList(), selectedThreadHandoff = null) }; publishHistory() }
+    private fun showEmptySelection(threadId: String?) { update { projectionLive = false; it.copy(threadError = null, selectedThreadId = threadId, runResume = null, forkPoint = null, messages = emptyList(), requests = emptyList(), unansweredRequestIds = emptySet(), activities = emptyList(), runs = emptyList(), attempts = emptyList(), subagents = emptyList(), backgroundWork = emptyList(), queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, activeRunId = null, canWrite = false, selectedRuntimeMode = null, selectedModel = null, selectedModelOptions = emptyMap(), selectedProviderLocked = false, checkpoints = emptyList(), threadPullRequests = emptyList(), selectedThreadHandoff = null) }; publishHistory() }
     /** Drops the selection of a thread the synchronized shell no longer lists, without touching the connection. Caller holds [lifecycleLock]. */
     private fun clearThreadSelection() {
         threadSubscription?.let { streams.remove(it); runCatching { send(EffectRpc.signal("Interrupt", it)) } }
@@ -5145,6 +5174,8 @@ internal const val SERVER_UPDATE_UNKNOWN = "The server did not confirm the updat
 internal const val SERVER_UPDATE_FAILED = "T3 Code could not update on this machine."
 /** T3 `managedUpdatesMessage`. */
 internal fun managedUpdatesMessage(organization: String) = "$organization manages T3 Code updates."
+/** [ClientState.threadError] when the server gave no reason of its own. */
+internal const val THREAD_UNREADABLE = "The server could not read this thread."
 /** Shown when the selected thread's data is larger than this app loads (no bounded snapshots yet). */
 internal const val THREAD_TOO_LARGE = "This thread is too large to open on mobile yet. Open it in T3 Code on your computer."
 

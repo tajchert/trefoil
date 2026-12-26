@@ -334,6 +334,8 @@ data class ClientState(
     val models: List<ModelOption> = emptyList(),
     val activeRunId: String? = null,
     val error: String? = null,
+    /** Why the server could not read the selected thread; its rows no longer update and it takes no writes until it is selected again. */
+    val threadError: String? = null,
     val busy: Boolean = false,
     val canWrite: Boolean = false,
     val canWriteThreads: Boolean = false,
