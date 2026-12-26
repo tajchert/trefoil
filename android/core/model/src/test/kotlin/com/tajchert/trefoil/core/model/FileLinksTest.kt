@@ -1,6 +1,5 @@
 package com.tajchert.trefoil.core.model
 
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -32,9 +31,8 @@ class FileLinksTest {
         assertEquals("https://example.com/a.ts", unwrapLinkDestination("<https://example.com/a.ts>"))
     }
 
-    @Test fun aRelativeNameEndingInAVersionIsNotAFile() {
-        for (href in listOf("anthropic/claude-3.5-sonnet", "bin/python3.12", "v1.2.3:10")) assertNull(href, resolve(href))
-        for (href in listOf("src/v1.2.ts", "./release/1.2.0", "$root/bin/python3.12", "docker/3.12/Dockerfile#L4")) assertNotNull(href, resolve(href))
+    @Test fun aLinkedNameEndingInAVersionStaysAFile() {
+        for (href in listOf("bin/python3.12", "releases/v1.2", "logs/build-2.0-rc1")) assertEquals(href, resolve(href))
     }
 
     @Test fun positionsAndQueriesAreDropped() {
