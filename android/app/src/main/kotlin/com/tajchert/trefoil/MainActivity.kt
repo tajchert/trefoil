@@ -297,6 +297,7 @@ class MainActivity : ComponentActivity() {
                     loadFilesViewed = model::loadPullRequestFilesViewed, setFileViewed = model::setPullRequestFileViewed,
                     hideViewed = model.hideViewedFiles, onHideViewedChange = model::setHideViewedFiles,
                     loadArtifacts = model::loadPullRequestArtifacts, loadHtmlArtifact = model::loadPullRequestHtmlArtifact,
+                    commentDrafts = model.pullRequestCommentDrafts,
                 )
             }
             val agentNotifications by model.agentNotifications.collectAsStateWithLifecycle()

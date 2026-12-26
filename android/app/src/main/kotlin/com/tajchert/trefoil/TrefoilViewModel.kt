@@ -16,6 +16,7 @@ import com.tajchert.trefoil.ui.QueueOperationGuard
 import com.tajchert.trefoil.ui.StopGuard
 import com.tajchert.trefoil.ui.decodeLimitOrder
 import com.tajchert.trefoil.ui.encodeLimitOrder
+import com.tajchert.trefoil.ui.pr.PullRequestCommentDrafts
 import com.tajchert.trefoil.ui.pr.PullRequestSender
 import com.tajchert.trefoil.ui.queueSignature
 import com.tajchert.trefoil.core.session.ThreadWrite
@@ -1460,6 +1461,8 @@ class TrefoilViewModel internal constructor(
         sendAction = { key, action, method -> client.runPullRequestAction(key, action, method) },
         sendComment = { key, body -> client.commentOnPullRequest(key, body) },
     )
+    /** Unsent PR comments, in memory: they outlive the panel. */
+    val pullRequestCommentDrafts = PullRequestCommentDrafts()
     val pullRequestBusy: StateFlow<Set<PullRequestKey>> get() = pullRequestSender.busy
     val pullRequestErrors: StateFlow<Map<PullRequestKey, String>> get() = pullRequestSender.errors
     fun runPullRequestAction(key: PullRequestKey, action: PrAction, method: PrMergeMethod?) { pullRequestSender.run(key, action, method) }

@@ -26,6 +26,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -35,8 +36,6 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.tajchert.trefoil.core.model.PendingPrAction
 import com.tajchert.trefoil.core.model.PrAction
-import com.tajchert.trefoil.core.model.PrActionKind
-import com.tajchert.trefoil.core.model.PrActionOutcome
 import com.tajchert.trefoil.core.model.PrMergeMethod
 import com.tajchert.trefoil.core.model.PullRequestKey
 import com.tajchert.trefoil.ui.Tf
@@ -57,24 +56,26 @@ internal class PrActionHandlers(
 
 /**
  * Actions section content. [busy] is true while a send for this pull request is in flight: every button and the merge confirmation are off.
- * The merge dialog and the comment draft are per [prKey]: they never carry over to another pull request or thread.
+ * The merge dialog is per [prKey] and never carries over to another pull request or thread; [draft] is the comment being written, which the
+ * host keeps per environment and pull request (null: kept only while this section is shown).
  */
 @Composable
 internal fun PullRequestActionsSection(
     model: PrActionsModel, pending: PendingPrAction?, localError: String?, busy: Boolean, handlers: PrActionHandlers,
-    modifier: Modifier = Modifier, initialMergeDialog: Boolean = false, prKey: PullRequestKey? = null,
+    modifier: Modifier = Modifier, initialMergeDialog: Boolean = false, prKey: PullRequestKey? = null, draft: PrCommentDraft? = null,
 ) {
-    key(prKey) { ActionsSectionBody(model, pending, localError, busy, handlers, modifier, initialMergeDialog) }
+    key(prKey) { ActionsSectionBody(model, pending, localError, busy, handlers, modifier, initialMergeDialog, draft) }
 }
 
 @Composable
 private fun ActionsSectionBody(
     model: PrActionsModel, pending: PendingPrAction?, localError: String?, busy: Boolean, handlers: PrActionHandlers,
-    modifier: Modifier, initialMergeDialog: Boolean,
+    modifier: Modifier, initialMergeDialog: Boolean, draft: PrCommentDraft?,
 ) {
     val c = Tf.colors
     val pendingText = pendingText(pending)
     val sendOk = !busy
+    val localDraft = remember { PrCommentDraft() }
     var confirmMerge by rememberSaveable { mutableStateOf(initialMergeDialog) }
     Column(modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (pendingText != null) PendingBanner(pendingText)
@@ -84,7 +85,7 @@ private fun ActionsSectionBody(
         ActionButton("Update branch", model.updateBranch && sendOk) { handlers.onRun(PrAction.UpdateBranch, null) }
         if (model.showReady) ActionButton("Ready for review", model.ready && sendOk) { handlers.onRun(PrAction.Ready, null) }
         else ActionButton("Convert to draft", model.draft && sendOk) { handlers.onRun(PrAction.Draft, null) }
-        CommentComposer(enabled = model.comment && sendOk, pending = pending, onSend = handlers.onComment)
+        CommentComposer(draft ?: localDraft, enabled = model.comment && sendOk, pending = pending, onSend = handlers.onComment)
     }
     if (confirmMerge && model.merge) MergeDialog(model, confirmEnabled = sendOk, onDismiss = { confirmMerge = false }) { method -> confirmMerge = false; handlers.onRun(PrAction.Merge, method) }
     else if (confirmMerge) confirmMerge = false
@@ -111,20 +112,15 @@ private fun ActionButton(label: String, enabled: Boolean, primary: Boolean = fal
 }
 
 @Composable
-private fun CommentComposer(enabled: Boolean, pending: PendingPrAction?, onSend: (String) -> Unit) {
+private fun CommentComposer(draft: PrCommentDraft, enabled: Boolean, pending: PendingPrAction?, onSend: (String) -> Unit) {
     val c = Tf.colors
-    var text by rememberSaveable { mutableStateOf("") }
-    // The draft leaves once the session has taken the comment (sending, done, or uncertain: a resend would double-post). A rejected or
-    // unsent comment keeps its text so it can be fixed and sent again by the user.
-    LaunchedEffect(pending) {
-        val outcome = pending?.outcome
-        if (pending?.kind == PrActionKind.Comment && outcome != null && outcome !is PrActionOutcome.Rejected) text = ""
-    }
+    LaunchedEffect(draft, pending) { draft.onPending(pending) }
+    val text = draft.text
     val tooLong = text.length > PR_COMMENT_MAX_CHARS
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("COMMENT", style = TrefoilType.section, color = c.muted)
         OutlinedTextField(
-            value = text, onValueChange = { text = it }, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
+            value = text, onValueChange = { draft.text = it }, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
             placeholder = { Text("Write a comment") }, isError = tooLong, minLines = 3, maxLines = 8,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
         )
