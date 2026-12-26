@@ -163,3 +163,17 @@ fun ModelPicker_Tablet_Light() = Picker(ModelPickerFixtures.solOld, mapOf("effor
 @Preview(showBackground = true, widthDp = 700, heightDp = 640)
 @Composable
 fun ModelPicker_Tablet_Loading_Light() = Picker(ModelPickerFixtures.luna, models = emptyList(), loading = true)
+
+/** GitHub Copilot's models carry the provider's notice under their name. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 420)
+@Composable
+fun ModelPicker_Notice_Light() {
+    val auto = ModelOption("githubCopilot", "auto", "Auto", notice = "Copilot picks the model. Each request counts against your premium requests.")
+    PinnedTheme(darkTheme = false) {
+        ModelPickerContent(
+            listOf(auto, ModelOption("githubCopilot", "gpt-6-luna", "GPT-6 Luna")), listOf(ProviderInstance("githubCopilot", "githubCopilot", displayName = "GitHub Copilot")),
+            auto, emptyMap(), true, {}, {}, { _, _ -> }, Modifier.background(Tf.colors.sheet),
+        )
+    }
+}

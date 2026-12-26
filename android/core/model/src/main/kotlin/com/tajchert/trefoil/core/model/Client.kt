@@ -223,6 +223,8 @@ data class ModelOption(
     val shortName: String? = null, val subProvider: String? = null, val isLegacy: Boolean = false, val isDefault: Boolean = false, val badge: String? = null,
     /** A model the user added (`isCustom`); never hidden from new-thread defaults. */
     val isCustom: Boolean = false,
+    /** What the provider wants users to know before they pick this model (`notice`), plain text. */
+    val notice: String? = null,
 ) {
     /** The model's reasoning control (T3 `isReasoningSelect`): the first reasoning select. */
     val reasoning: ModelOptionDescriptor.Select? get() = descriptors.filterIsInstance<ModelOptionDescriptor.Select>().firstOrNull { it.isReasoning }

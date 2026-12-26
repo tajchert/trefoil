@@ -24,6 +24,8 @@ class SubagentsTest {
         assertFalse(claude.copy(nativeTaskRef = SubagentNativeTaskRef(null, "strong")).canStop)
         assertFalse(claude.copy(runId = null).canStop)
         assertFalse(claude.copy(driver = "codex").canStop)
+        assertTrue(claude.copy(driver = "githubCopilot").canStop)
+        assertFalse(claude.copy(driver = "githubCopilot", nativeTaskRef = SubagentNativeTaskRef("task-1", "weak")).canStop)
         assertFalse(claude.copy(workflow = SubagentWorkflow("wf")).canStop)
         assertFalse(delegated.copy(childThreadId = null, remoteChild = SubagentRemoteChild("env", "t", "Laptop")).canStop)
     }

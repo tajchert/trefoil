@@ -29,6 +29,11 @@ class ThreadDetailsTest {
         assertEquals("Grok Build (legacy ACP)", usageProviderLabel("grok"))
         assertEquals("Codex", usageProviderLabel("codex"))
     }
+    @Test fun gitHubCopilotReadsAsItsProductName() {
+        assertEquals("GitHub Copilot", providerDisplayName(ProviderInstance("githubCopilot", "githubCopilot")))
+        assertEquals("GitHub Copilot", usageProviderLabel("githubCopilot"))
+    }
+
     @Test fun providerStackUsesCatalogAndKeepsOnlyTwoPreviousInstances() {
         val providers = listOf(ProviderInstance("team", "codex", "Work"), ProviderInstance("old", "claudeAgent"), ProviderInstance("another", "cursor"))
         val thread = ThreadSummary("t", "p", "Work", model = "claude-model-name-is-not-the-provider",

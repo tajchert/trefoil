@@ -51,12 +51,12 @@ data class Subagent(
     val isTerminal: Boolean get() = isSubagentTerminalStatus(status)
     /**
      * Mobile `resolveSubagentStopTarget`, `kind: "subagent"` only (workflow stop is deferred):
-     * active, not a workflow, and either app-owned with a child thread, or Claude-native with a
-     * run and a strong native ref. Write gating is the caller's job.
+     * active, not a workflow, and either app-owned with a child thread, or native to Claude or
+     * GitHub Copilot with a run and a strong native ref. Write gating is the caller's job.
      */
     val canStop: Boolean get() = isActive && workflow == null && (
         (isAppOwned && childThreadId != null) ||
-            (isProviderNative && driver == "claudeAgent" && runId != null &&
+            (isProviderNative && driver in NATIVE_STOP_DRIVERS && runId != null &&
                 nativeTaskRef?.strength == "strong" && nativeTaskRef.nativeId != null)
         )
 }
@@ -74,6 +74,9 @@ data class SubagentWorkflowAgent(
     val index: Int, val label: String, val state: String,
     val childThreadId: String? = null, val model: String? = null, val phaseTitle: String? = null,
 )
+
+/** T3 `NATIVE_SUBAGENT_STOP_DRIVERS`: drivers that can stop one of their own subagents. */
+private val NATIVE_STOP_DRIVERS = setOf("claudeAgent", "githubCopilot")
 
 const val SUBAGENT_ORIGIN_PROVIDER_NATIVE = "provider_native"
 const val SUBAGENT_ORIGIN_APP_OWNED = "app_owned"

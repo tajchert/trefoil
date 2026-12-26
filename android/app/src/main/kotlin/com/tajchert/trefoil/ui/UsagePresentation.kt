@@ -99,6 +99,7 @@ internal fun usageAccessBlockedNote(state: ClientState, usage: UsageUiState): St
 internal fun usageProviderLabel(driver: String): String = when (driver) {
     "cursor" -> "Grok Build"
     "grok" -> "Grok Build (legacy ACP)"
+    "githubCopilot" -> "GitHub Copilot"
     else -> driver.replaceFirstChar { it.titlecase(Locale.ROOT) }
 }
 

@@ -41,6 +41,7 @@ internal fun providerMonoIcon(driver: String): Int? = when (driver) {
     "muse" -> R.drawable.ic_provider_muse
     "pi" -> R.drawable.ic_provider_pi
     "acpRegistry" -> R.drawable.ic_provider_acp_registry
+    "githubCopilot" -> R.drawable.ic_provider_github_copilot
     else -> null
 }
 

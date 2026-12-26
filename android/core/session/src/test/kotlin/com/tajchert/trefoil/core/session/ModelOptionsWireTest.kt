@@ -60,6 +60,13 @@ class ModelOptionsWireTest {
         assertEquals(ModelOption("x", "m", "M"), malformed)
     }
 
+    @Test fun parsesTheModelNotice() {
+        fun notice(extra: String) = catalogModelOption("githubCopilot", emptyList(), obj("""{"slug":"auto","name":"Auto"$extra}""")).notice
+        assertEquals("Uses premium requests", notice(""","notice":"Uses premium requests" """))
+        assertNull(notice(""))
+        assertNull(notice(""","notice":" " """))
+    }
+
     @Test fun parsesModelPreferencesAndKeepsMissingKeys() {
         val settings = obj("""{"favorites":[{"provider":"codex","model":"gpt-6.2-sol"},{"provider":"claudeAgent","model":"claude-opus-5-5"},{"provider":"codex","model":"gpt-6.2-sol"},{"provider":"codex"},"x"],
             "providerModelPreferences":{"codex":{"hiddenModels":["gpt-6-luna",1],"modelOrder":["gpt-6.2-sol","gpt-6.1-terra"]},"cursor":{"hiddenModels":[],"modelOrder":[]},"bad":3}}""".replace("\n", ""))

@@ -341,7 +341,7 @@ internal fun PickerLazyList(ui: PickerUi) {
                 itemsIndexed(ui.results, key = { _, m -> "s:${m.instanceId}:${m.model}" }) { _, option ->
                     val driver = providerDriver(option.instanceId, ui.providers)
                     ModelRow(option.label, instanceHeader(option.instanceId, ui.providers).takeIf { ui.multiProvider }, driver, option.badge, option.sameModelAs(highlighted), enabled,
-                        "Model ${option.label}", null, ui.favouriteRow(option), onClick = { pick(option) })
+                        "Model ${option.label}", null, ui.favouriteRow(option), option.notice, onClick = { pick(option) })
                 }
             }
             !ui.multiProvider -> {
@@ -349,7 +349,7 @@ internal fun PickerLazyList(ui: PickerUi) {
                 if (ui.catalog.favorites.isNotEmpty()) {
                     stickyHeader(key = "h:favourites") { PickerHeader("Favourites", top = 8.dp) }
                     itemsIndexed(ui.catalog.favorites, key = { _, m -> "f:${m.instanceId}:${m.model}" }) { _, option ->
-                        ModelRow(option.label, null, null, option.badge, option.sameModelAs(highlighted), enabled, "Model ${option.label}", null, ui.favouriteRow(option), onClick = { pick(option) })
+                        ModelRow(option.label, null, null, option.badge, option.sameModelAs(highlighted), enabled, "Model ${option.label}", null, ui.favouriteRow(option), option.notice, onClick = { pick(option) })
                     }
                     stickyHeader(key = "h:all") { PickerHeader("All models", top = 12.dp) }
                 }
@@ -363,7 +363,7 @@ internal fun PickerLazyList(ui: PickerUi) {
                 }
                 itemsIndexed(ui.catalog.favorites, key = { _, m -> "f:${m.instanceId}:${m.model}" }) { _, option ->
                     ModelRow(option.label, instanceHeader(option.instanceId, ui.providers), providerDriver(option.instanceId, ui.providers), option.badge, option.sameModelAs(highlighted),
-                        enabled, "Model ${option.label}", null, ui.favouriteRow(option), onClick = { pick(option) })
+                        enabled, "Model ${option.label}", null, ui.favouriteRow(option), option.notice, onClick = { pick(option) })
                 }
             }
             else -> ui.catalog.sections.firstOrNull { it.instanceId == ui.activeTab }?.let { familyItems(it, highlighted, enabled, ui.expandedFamilies, pick, ui::favouriteRow) }
@@ -442,7 +442,7 @@ private fun LazyListScope.familyItems(
             val title = if (multi) family.name else family.latest.label
             val pill = if (multi) VersionPillSpec(versionLabel(shown) ?: shown.label, expanded, "${family.name} versions, ${versionLabel(shown) ?: shown.label}") { expandedFamilies[stateKey] = !expanded } else null
             Column {
-                ModelRow(title, null, null, shown.badge, selectedMember != null, enabled, "Model ${if (multi) family.name else family.latest.label}", pill, star(shown, shown.label), onClick = { pick(shown) })
+                ModelRow(title, null, null, shown.badge, selectedMember != null, enabled, "Model ${if (multi) family.name else family.latest.label}", pill, star(shown, shown.label), shown.notice, onClick = { pick(shown) })
                 AnimatedVisibility(multi && expanded, enter = expandVertically(tween(180)) + fadeIn(tween(140)), exit = shrinkVertically(tween(180)) + fadeOut(tween(100))) {
                     FlowRow(Modifier.padding(start = 24.dp, end = 16.dp, top = 2.dp, bottom = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         family.versions.forEachIndexed { vi, v -> VersionChip(family, v, vi == 0 && selectedMember != null && selectedMember != family.latest, v.sameModelAs(selectedMember), enabled, star(v, v.label).starred) { pick(v) } }
@@ -539,7 +539,7 @@ private fun ProviderTabs(catalog: ModelCatalog, active: String, onTab: (String) 
 @Composable
 private fun ModelRow(
     title: String, subtitle: String?, driver: String?, badge: String?, selected: Boolean, enabled: Boolean, description: String,
-    pill: VersionPillSpec?, star: StarSpec, onClick: () -> Unit,
+    pill: VersionPillSpec?, star: StarSpec, notice: String? = null, onClick: () -> Unit,
 ) {
     val c = Tf.colors
     val shape = RoundedCornerShape(12.dp)
@@ -563,6 +563,7 @@ private fun ModelRow(
                     if (badge != null) NewBadge(badge, selected, enabled)
                 }
                 if (subtitle != null) Text(subtitle, style = TrefoilType.meta.copy(fontSize = 12.sp), color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (notice != null) Text(notice, style = TrefoilType.meta.copy(fontSize = 12.sp), color = c.muted)
             }
         }
         if (pill != null) VersionPill(pill, selected, enabled)

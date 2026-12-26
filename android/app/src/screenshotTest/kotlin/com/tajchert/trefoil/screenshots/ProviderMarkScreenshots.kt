@@ -15,7 +15,7 @@ import com.tajchert.trefoil.ui.ProviderMark
 import com.tajchert.trefoil.ui.Tf
 
 // Every T3 Code provider driver with a bundled mark, plus an unknown driver for the fallback.
-private val drivers = listOf("codex", "claudeAgent", "cursor", "grok", "opencode", "antigravity", "fx", "kiro", "muse", "pi", "acpRegistry", "unknown")
+private val drivers = listOf("codex", "claudeAgent", "cursor", "grok", "opencode", "antigravity", "fx", "kiro", "muse", "pi", "acpRegistry", "githubCopilot", "unknown")
 
 @Composable
 private fun Marks(dark: Boolean) {
