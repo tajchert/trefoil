@@ -615,6 +615,7 @@ internal fun toolActivities(projection: JsonObject, items: List<JsonObject> = pr
             description = if (kind == "command_execution") item.optionalText("description")?.trim()?.takeIf(String::isNotEmpty) else null,
             outputTruncated = kind == "command_execution" && "savedOutputPath" in item,
             savedOutputPath = if (kind == "command_execution") item.optionalText("savedOutputPath") else null,
+            providerRetry = if (kind == "error") providerRetry(item) else null,
             detailsOmitted = fileDetailsOmitted(item),
             fileName = item.optionalText("fileName"), diffStr = item.detailText("diffStr") ?: item.objects("changes").mapNotNull { it.detailText("diffStr") }.takeIf { it.isNotEmpty() }?.joinToString("\n\n"),
             oldStr = item.detailText("oldStr"), newStr = item.detailText("newStr"),
@@ -631,6 +632,17 @@ internal fun toolActivities(projection: JsonObject, items: List<JsonObject> = pr
             feedbackRequest = if (kind == "feedback_request") feedbackRequest(item, projection.obj("thread").string("id"), item.optionalText("_trefoilVisibility")) else null,
         )
     }
+}
+
+/** Null without a readable `retry.attempt`: the row then stays a plain provider error. */
+private fun providerRetry(item: JsonObject): ProviderRetry? {
+    val retry = item["retry"] as? JsonObject ?: return null
+    return ProviderRetry(
+        attempt = (retry["attempt"] as? JsonPrimitive)?.intOrNull ?: return null,
+        maxAttempts = (retry["maxAttempts"] as? JsonPrimitive)?.intOrNull,
+        delayMillis = (retry["retryDelayMs"] as? JsonPrimitive)?.longOrNull,
+        usageLimit = (item["failure"] as? JsonObject)?.optionalText("class") == "usage_limit",
+    )
 }
 
 private fun normalizeViewedImagePath(raw: String): String? {

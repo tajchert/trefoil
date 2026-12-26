@@ -3,8 +3,11 @@
  */
 package com.tajchert.trefoil.ui
 
+import com.tajchert.trefoil.core.model.ProviderRetry
 import com.tajchert.trefoil.core.model.RemoteFileReference
 import com.tajchert.trefoil.core.model.ToolActivity
+import java.math.BigDecimal
+import java.math.RoundingMode
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -34,10 +37,11 @@ internal data class WorkGroupSummary(val label: String, val icon: WorkIcon, val 
 /**
  * T3 `workEntryDisplayIndicatesToolFailure`: error items, failed/declined status, failure text, a failed T3 tool result,
  * then for commands the exit code (which outranks output text), outputIndicatesFailure and the output text heuristic.
- * Cancelled/interrupted/stopped are not failures. Reasoning prose is never scanned.
+ * Cancelled/interrupted/stopped are not failures, nor is a provider retry before it gives up. Reasoning prose is never scanned.
  */
 internal val ToolActivity.displayFailure: Boolean get() {
-    if (kind == "error" || status in failedStatuses) return true
+    if (severeFailure || status in failedStatuses) return true
+    if (providerRetry != null) return false
     if (kind == "reasoning" || kind in nonToolKinds) return false
     if (!failure.isNullOrBlank()) return true
     if (t3Tool != null && t3ResultIndicatesFailure(output)) return true
@@ -49,8 +53,27 @@ internal val ToolActivity.displayFailure: Boolean get() {
     return outputIndicatesFailure == true || output?.let { toolOutputIndicatesFailure(it.take(maxScannedOutput)) } == true
 }
 
-/** Provider error items (kind `error`) and other severe failures render prominently (destructive colour); everything else stays subtle. */
-internal val ToolActivity.severeFailure: Boolean get() = kind == "error"
+/** Provider error items (kind `error`) render prominently (destructive colour), a retried one only once it failed; everything else stays subtle. */
+internal val ToolActivity.severeFailure: Boolean get() = kind == "error" && (providerRetry == null || status == "failed")
+
+/** T3 `providerErrorPresentation` label of a retried provider error. */
+private fun providerRetryLabel(retry: ProviderRetry, status: String): String {
+    val progress = if (retry.maxAttempts == null) "${retry.attempt}" else "${retry.attempt}/${retry.maxAttempts}"
+    val retries = "$progress ${if (retry.attempt == 1) "retry" else "retries"}"
+    return when (status) {
+        "running" -> "Retrying provider ($progress)"
+        "completed" -> "Provider recovered ($retries)"
+        "failed" -> "${if (retry.usageLimit) "Usage limit reached" else "Provider error"} after $retries"
+        else -> "Provider retry stopped ($progress)"
+    }
+}
+
+/** The failure message, and while a provider retry waits, for how long (T3 `providerErrorPresentation` detail). */
+internal val ToolActivity.failureText: String? get() {
+    val delay = providerRetry?.delayMillis?.takeIf { status == "running" && it > 0 } ?: return failure
+    val wait = if (delay < 1_000) "${delay}ms" else BigDecimal(delay).movePointLeft(3).setScale(1, RoundingMode.HALF_UP).toPlainString().removeSuffix(".0") + "s"
+    return listOfNotNull(failure?.takeIf { it.isNotBlank() }, "Waiting $wait before retry.").joinToString(" ")
+}
 
 /**
  * Activities shown inside a group: reasoning only with non-blank text (or omitted output the user can load). Everything else stays
@@ -103,6 +126,7 @@ internal fun singleWorkLabel(activity: ToolActivity): String {
 internal fun workEntryLabel(activity: ToolActivity): String {
     if (activity.kind == "system_notice") return activity.noticeMessage
     if (activity.kind == "reasoning") return thoughtPreview(activity.reasoningText).ifBlank { "Thought" }
+    activity.providerRetry?.let { return providerRetryLabel(it, activity.status) }
     t3ToolDisplayName(activity, activity.lifecycle)?.let { return it }
     val command = activity.input?.takeIf { activity.kind == "command_execution" && it.isNotBlank() }
     if (command != null) return activity.commandDescription ?: when (activity.lifecycle) {

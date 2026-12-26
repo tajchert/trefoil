@@ -125,6 +125,17 @@ class PresentationProjectionTest {
         }
     }
 
+    @Test fun providerRetryIsReadFromErrorItems() {
+        fun retry(fields: String, type: String = "error", failureClass: String = "provider_error") =
+            toolActivities(fixture("""{"turnItems":[{"id":"i","type":"$type","status":"running","failure":{"class":"$failureClass","message":"Overloaded"}$fields}]}""")).single().providerRetry
+        assertNull(retry(""))
+        assertNull(retry(""","retry":null"""))
+        assertNull(retry(""","retry":{"maxAttempts":5}"""))
+        assertNull(retry(""","retry":{"attempt":2}""", type = "dynamic_tool"))
+        assertEquals(ProviderRetry(2), retry(""","retry":{"attempt":2,"maxAttempts":null,"retryDelayMs":null}"""))
+        assertEquals(ProviderRetry(2, 5, 1500, usageLimit = true), retry(""","retry":{"attempt":2,"maxAttempts":5,"retryDelayMs":1500}""", failureClass = "usage_limit"))
+    }
+
     @Test fun toolImageCapAndRevisionSensitiveIdentity() {
         val blocks = (0..9).joinToString(",") { "{\"type\":\"image\",\"mimeType\":\"image/jpeg\",\"data\":\"hidden\"}" }
         val first = toolActivities(fixture("""{"turnItems":[{"id":"i","type":"dynamic_tool","revision":"r1","output":[$blocks]}]}""")).single()

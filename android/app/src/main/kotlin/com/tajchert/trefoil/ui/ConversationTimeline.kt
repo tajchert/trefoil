@@ -163,7 +163,7 @@ internal fun foldConversationTimeline(
             // provider error failed the response.
             (if (run != null) run.status in successStatuses && run.completedAt != null
              else work.isNotEmpty() && work.all { it.status in successStatuses || it.status in failedToolStatuses } &&
-                work.none { it.kind == "error" && it.parentItemId == null })
+                work.none { it.severeFailure && it.parentItemId == null })
     }.keys
     fun hidden(entry: ConversationEntry): Boolean = entry.runId in foldable && when (entry) {
         // T3 `finalAnswerIds`: a turn can answer more than once (a steer, a wake), and every final answer stays.

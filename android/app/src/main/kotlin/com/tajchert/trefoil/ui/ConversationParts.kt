@@ -303,7 +303,7 @@ private fun WorkEntryDetail(activity: ToolActivity, canLoadActivity: Boolean, on
     val output = if (live != null) live.text.takeIf { it.isNotBlank() } else activity.output
     val scroll = rememberScrollState()
     FollowScrollEnd(scroll, enabled = live != null)
-    val structured = listOfNotNull(activity.input, output, activity.diffStr, activity.oldStr, activity.newStr, activity.searchResults, activity.failure).filter { it.isNotBlank() }
+    val structured = listOfNotNull(activity.input, output, activity.diffStr, activity.oldStr, activity.newStr, activity.searchResults, activity.failureText).filter { it.isNotBlank() }
     val fallback = activity.detail.takeIf { it.isNotBlank() && structured.isEmpty() }
     val copyText = (structured + listOfNotNull(fallback)).distinct().joinToString("\n\n")
     val code = TrefoilType.code.copy(fontSize = 12.sp, lineHeight = 17.sp)
@@ -321,7 +321,9 @@ private fun WorkEntryDetail(activity: ToolActivity, canLoadActivity: Boolean, on
                             activity.newStr?.takeIf { activity.diffStr == null }?.let { "After\n$it" },
                             activity.searchResults, fallback).distinct()
                         details.forEach { Text(it, style = code, color = c.muted) }
-                        activity.failure?.takeIf { it.isNotBlank() && it !in details }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.red) }
+                        activity.failureText?.takeIf { it.isNotBlank() && it !in details }?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = if (activity.providerRetry != null && !activity.severeFailure) c.muted else c.red)
+                        }
                         activity.exitCode?.takeIf { it != 0 }?.let { Text("exit $it", style = code, color = c.red) }
                     }
                 }

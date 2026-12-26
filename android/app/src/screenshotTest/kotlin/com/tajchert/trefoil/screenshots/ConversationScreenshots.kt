@@ -51,6 +51,7 @@ import com.tajchert.trefoil.ui.subagentPill
 import com.tajchert.trefoil.core.model.ClientState
 import com.tajchert.trefoil.core.model.CommandOutput
 import com.tajchert.trefoil.core.model.ConversationMessage
+import com.tajchert.trefoil.core.model.ProviderRetry
 import com.tajchert.trefoil.core.model.RuntimeRequest
 import com.tajchert.trefoil.core.model.Subagent
 import com.tajchert.trefoil.core.model.Question
@@ -346,6 +347,25 @@ fun WorkGroup_LiveCommandOutput_Light() = WorkFrame { LiveCommandOutput() }
 @Preview(showBackground = true, widthDp = W, heightDp = 320, uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 fun WorkGroup_LiveCommandOutput_Dark() = WorkFrame(dark = true) { LiveCommandOutput() }
+
+/** A provider error being retried, then recovered, then given up on. */
+@Composable
+private fun ProviderRetries() {
+    val retrying = ToolActivity("a-retry", "Provider error", kind = "error", status = "running", failure = "The provider is overloaded.", providerRetry = ProviderRetry(2, 5, 1500))
+    WorkGroup(listOf(retrying), live = true, initiallyExpanded = true)
+    WorkGroup(listOf(retrying.copy(id = "a-recovered", status = "completed")))
+    WorkGroup(listOf(retrying.copy(id = "a-gave-up", status = "failed", providerRetry = ProviderRetry(5, 5))), initiallyExpanded = true)
+}
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = W, heightDp = 220)
+@Composable
+fun WorkGroup_ProviderRetry_Light() = WorkFrame { ProviderRetries() }
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = W, heightDp = 220, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun WorkGroup_ProviderRetry_Dark() = WorkFrame(dark = true) { ProviderRetries() }
 
 /** Output the provider cut: the first command's whole log was saved on the machine, the second one's was not. */
 @Composable

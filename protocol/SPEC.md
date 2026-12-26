@@ -55,6 +55,10 @@ Stop is offered only while writable, for app-owned agents and Claude-native agen
 
 A `command_execution` item may also carry `savedOutputPath`: absent means its output is whole, `null` that the provider truncated it, a string that it truncated it and saved the whole log at that path on the server's machine. Compact snapshots drop the field with the output (`outputOmitted`); `orchestration.getTurnItem` returns it. The client shows the notice and copies the path, and never reads the file.
 
+## Provider retries
+
+An `error` item may carry `retry` `{attempt, maxAttempts: number|null, retryDelayMs: number|null}`; the item's status says how the retry is going (`running`, `completed` = recovered, `failed` = given up, anything else = stopped). Only a `failed` one counts as a failure. Without `retry` the item stays a plain provider error.
+
 ## HTML render preview theme
 
 `subscribeHtmlPreviewTheme` `{threadId, theme: {appearance, colors}}` (T3 `HtmlPreviewTheme`, read scope) streams `true` while open; the server uses the viewer's palette when it renders an agent's `html_render` page itself. The method and the capability `environment.capabilities.htmlPreviewTheme` are newer than this pin and optional: only a JSON `true` in the first config enables it, so older servers see no request. The client subscribes the selected thread only while its own subscription is live and its conversation is on screen in the foreground, replaces the stream when the theme changes, and interrupts it on thread switch, deselect, leaving the screen and disconnect. `colors` holds only schema-valid color variables (names `--[a-z0-9-]{1,40}`, safe color values up to 96 characters, at most 48). The stream's end or rejection is silent and not retried for that thread and theme. Details: [thread HTML renders](../docs/THREAD_HTML_RENDERS.md#server-side-preview-theme-subscribehtmlpreviewtheme).

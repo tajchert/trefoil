@@ -244,6 +244,13 @@ class ConversationTimelineTest {
             ToolActivity("e", "Error", kind = "error", status = "failed", failure = "Provider crashed", runId = "r", ordinal = 1)))
         assertEquals(entries, foldConversationTimeline(entries))
     }
+    @Test fun legacyRunWhoseProviderRecoveredStillFolds() {
+        fun entries(status: String) = conversationTimeline(listOf(ConversationMessage("a", "assistant", "Answer", runId = "r", ordinal = 2)), listOf(
+            ToolActivity("t", "Command", kind = "command_execution", status = "completed", runId = "r", ordinal = 0),
+            ToolActivity("e", "Error", kind = "error", status = status, failure = "Overloaded", runId = "r", ordinal = 1, providerRetry = ProviderRetry(2))))
+        assertNotEquals(entries("completed"), foldConversationTimeline(entries("completed")))
+        assertEquals(entries("failed"), foldConversationTimeline(entries("failed")))
+    }
     @Test fun fencedMarkdownKeepsShorterFenceAsCodeAndSupportsTildes() {
         assertEquals(listOf(MarkdownBlock("```\ninside", true, "markdown")), markdownBlocks("````markdown\n```\ninside\n````"))
         assertEquals(listOf(MarkdownBlock("echo test", true, "sh")), markdownBlocks("~~~sh\necho test\n~~~"))

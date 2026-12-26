@@ -1,6 +1,7 @@
 package com.tajchert.trefoil.ui
 
 import com.tajchert.trefoil.core.model.RemoteFileReference
+import com.tajchert.trefoil.core.model.ProviderRetry
 import com.tajchert.trefoil.core.model.ToolActivity
 import org.junit.Assert.*
 import org.junit.Test
@@ -61,6 +62,42 @@ class WorkLogPresentationTest {
     @Test fun groupFailureIsReportedForAccessibility() {
         assertTrue(summarizeWorkGroup(listOf(command(exitCode = 2), read())).hasFailure)
         assertFalse(summarizeWorkGroup(listOf(command(), read())).hasFailure)
+    }
+
+    private fun retried(status: String, retry: ProviderRetry?) = ToolActivity("x", "Provider error", kind = "error", status = status, failure = "Overloaded.", providerRetry = retry)
+
+    @Test fun providerRetryLabels() {
+        fun label(status: String, retry: ProviderRetry?) = retried(status, retry).let { activity ->
+            workEntryLabel(activity).also { assertEquals(it, singleWorkLabel(activity)); assertEquals(it, liveWorkLabel(activity)) }
+        }
+        assertEquals("Provider error", label("failed", null))
+        assertEquals("Retrying provider (2)", label("running", ProviderRetry(2)))
+        assertEquals("Retrying provider (2/5)", label("running", ProviderRetry(2, 5)))
+        assertEquals("Provider recovered (1/5 retry)", label("completed", ProviderRetry(1, 5)))
+        assertEquals("Provider recovered (2 retries)", label("completed", ProviderRetry(2)))
+        assertEquals("Provider error after 5/5 retries", label("failed", ProviderRetry(5, 5)))
+        assertEquals("Usage limit reached after 1 retry", label("failed", ProviderRetry(1, usageLimit = true)))
+        assertEquals("Provider retry stopped (2/5)", label("interrupted", ProviderRetry(2, 5)))
+    }
+
+    @Test fun onlyAFailedProviderRetryIsAFailure() {
+        for (status in listOf("running", "completed", "interrupted", "cancelled")) retried(status, ProviderRetry(2)).let {
+            assertFalse(status, it.severeFailure); assertFalse(status, it.displayFailure)
+        }
+        for (activity in listOf(retried("failed", ProviderRetry(2)), retried("completed", null))) {
+            assertTrue(activity.severeFailure); assertTrue(activity.displayFailure)
+        }
+    }
+
+    @Test fun runningProviderRetrySaysHowLongItWaits() {
+        fun text(delay: Long?, status: String = "running") = retried(status, ProviderRetry(2, delayMillis = delay)).failureText
+        assertEquals("Overloaded.", text(null))
+        assertEquals("Overloaded.", text(0))
+        assertEquals("Overloaded.", text(1500, "completed"))
+        assertEquals("Overloaded. Waiting 500ms before retry.", text(500))
+        assertEquals("Overloaded. Waiting 1.5s before retry.", text(1500))
+        assertEquals("Overloaded. Waiting 1200s before retry.", text(1_200_000))
+        assertEquals("Overloaded.", retried("failed", null).failureText)
     }
 
     @Test fun displayFailureRules() {

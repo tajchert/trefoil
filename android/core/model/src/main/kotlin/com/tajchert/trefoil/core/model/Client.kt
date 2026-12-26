@@ -167,7 +167,11 @@ data class ToolActivity(
     val outputTruncated: Boolean = false,
     /** Where the provider saved the whole output on the server's machine; null when it did not. */
     val savedOutputPath: String? = null,
+    /** `error` items only: the provider retried the request; the item's status says how that is going. */
+    val providerRetry: ProviderRetry? = null,
 )
+/** T3 `OrchestrationV2ProviderRetryMetadata` of an `error` item, with whether its failure class is `usage_limit`. */
+data class ProviderRetry(val attempt: Int, val maxAttempts: Int? = null, val delayMillis: Long? = null, val usageLimit: Boolean = false)
 /**
  * The MCP server a `system_notice` asks to sign in to (T3 `mcpSignIn.server`), with the notice's thread and provider
  * thread (T3 `providerThreadId`, required by `provider.mcpSignIn.*`).
