@@ -1,5 +1,6 @@
 package com.tajchert.trefoil.core.model
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -17,6 +18,17 @@ class ThreadUnreadTest {
         assertFalse(unread.copy(latestRunQuiet = true).hasUnseenCompletion())
         assertTrue("an unreadable visit is unseen", done.copy(lastVisitedAt = "soon").hasUnseenCompletion())
         assertFalse("never visited on a current server", done.copy(lastVisitedAt = null, lastVisitedAtPresent = true).hasUnseenCompletion())
+    }
+
+    @Test fun aQuietCheckLeavesTheResultBeforeItUnread() {
+        val quiet = done.copy(latestRunCompletedAt = "2026-11-12T12:00:00.000Z", latestRunQuiet = true)
+        assertFalse("an older server names no earlier result", quiet.hasUnseenCompletion())
+        assertTrue(quiet.copy(lastResultAt = "2026-11-12T11:00:00.000Z").hasUnseenCompletion())
+        assertEquals("the visit covers the report, not the quiet run", "2026-11-12T11:00:00.000Z", quiet.copy(lastResultAt = "2026-11-12T11:00:00.000Z").resultCompletedAt)
+        assertFalse("already seen", quiet.copy(lastResultAt = "2026-11-12T09:00:00.000Z").hasUnseenCompletion())
+        assertFalse(quiet.copy(lastResultAt = "2026-11-12T11:00:00.000Z", status = "interrupted").hasUnseenCompletion())
+        assertFalse("the quiet run has nothing to mark", quiet.copy(lastResultAt = "2026-11-12T11:00:00.000Z").canMarkUnread())
+        assertFalse("read only while the latest run is quiet", done.copy(lastResultAt = "2026-11-12T11:00:00.000Z").hasUnseenCompletion())
     }
 
     @Test fun aNullVisitStillTellsACurrentServerFromAnOlderOne() {

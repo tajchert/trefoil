@@ -10,13 +10,17 @@ private val BusyStatuses = setOf("preparing", "starting", "running", "working", 
 
 private fun instantOrNull(value: String?): Instant? = value?.let { runCatching { Instant.parse(it) }.getOrNull() }
 
+/** When the result this row can be unread for came in: the latest run's, or the one before a quiet scheduled check. */
+val ThreadSummary.resultCompletedAt: String? get() = if (latestRunQuiet) lastResultAt else latestRunCompletedAt
+
 /**
- * T3 `hasUnseenCompletion`: the latest run finished after the server's last recorded visit. A stopped run, a quiet
- * scheduled check, and a thread the server never recorded a visit for are not unread; a visit it cannot read is.
+ * T3 `hasUnseenCompletion`: the latest run finished after the server's last recorded visit. A quiet scheduled check has no
+ * result of its own, but the one before it ([ThreadSummary.lastResultAt]) may be unread. A stopped run and a thread the
+ * server never recorded a visit for are not unread; a visit it cannot read is.
  */
 fun ThreadSummary.hasUnseenCompletion(): Boolean {
-    if (status in StoppedStatuses || latestRunQuiet) return false
-    val completed = instantOrNull(latestRunCompletedAt) ?: return false
+    if (status in StoppedStatuses) return false
+    val completed = instantOrNull(resultCompletedAt) ?: return false
     if (lastVisitedAt.isNullOrEmpty()) return false
     val visited = instantOrNull(lastVisitedAt) ?: return true
     return completed.isAfter(visited)

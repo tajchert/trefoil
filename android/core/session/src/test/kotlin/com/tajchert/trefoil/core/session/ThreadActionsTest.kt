@@ -39,6 +39,11 @@ class ThreadActionsTest {
         assertFalse(visited.hasUnseenCompletion())
         val quiet = applyThreadSummaryPatch(row, Json.parseToJsonElement("""{"latestRunQuiet":true}""").jsonObject)
         assertFalse(quiet.hasUnseenCompletion())
+        val quietAfterReport = applyThreadSummaryPatch(quiet, Json.parseToJsonElement("""{"lastResultAt":"2026-11-12T10:00:00.000Z"}""").jsonObject)
+        assertTrue(quietAfterReport.hasUnseenCompletion())
+        assertTrue("An omitted key keeps the result", applyThreadSummaryPatch(quietAfterReport, Json.parseToJsonElement("""{"title":"U"}""").jsonObject).hasUnseenCompletion())
+        assertFalse(applyThreadSummaryPatch(quietAfterReport, Json.parseToJsonElement("""{"lastResultAt":null}""").jsonObject).hasUnseenCompletion())
+        assertEquals("2026-11-12T10:00:00.000Z", threadSummary(Json.parseToJsonElement("""{"id":"row","projectId":"p","title":"T","status":"idle","lastResultAt":"2026-11-12T10:00:00.000Z"}""").jsonObject).lastResultAt)
         // A current server sends null until the first visit; an older one leaves the key out.
         val older = threadSummary(Json.parseToJsonElement("""{"id":"row","projectId":"p","title":"T","status":"idle"}""").jsonObject)
         assertFalse(older.tracksVisits)

@@ -62,6 +62,7 @@ object ShellWire {
         "pinnedAt",
         "autoSettleDisabledAt",
         "pinOrderKey",
+        "lastResultAt",
         "lastVisitedAt",
         "opens",
         "titleRegeneration",

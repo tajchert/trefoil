@@ -2380,7 +2380,7 @@ class T3Client(
     private fun noteThreadVisit() {
         val current = state.value; val threadId = current.selectedThreadId
         val eligible = threadViewing && current.connection == ConnectionStatus.Connected && current.canWrite
-        val unseen = current.threads.firstOrNull { it.id == threadId && !it.archived }?.takeIf { it.hasUnseenCompletion() }?.latestRunCompletedAt
+        val unseen = current.threads.firstOrNull { it.id == threadId && !it.archived }?.takeIf { it.hasUnseenCompletion() }?.resultCompletedAt
         when (val action = visits.evaluate(threadId, eligible, projectionRevision, System.nanoTime() / 1_000_000, ThreadVisitTracker.watermark(projection), unseen, live = projectionLive)) {
             ThreadVisitTracker.Action.None -> Unit
             is ThreadVisitTracker.Action.Wait -> if (visitTimer?.isActive != true) {

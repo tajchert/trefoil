@@ -186,7 +186,7 @@ Read-only thread groups; older servers omit these fields and behave as before. N
 
 ## Mark unread (T3 `53262fd9d93`)
 
-`thread.mark-unread {commandId, threadId}` rewinds the server's last visit to just before the latest run ended. It is offered only for a thread with a finished, unstopped, not quiet run that is not working (T3 `canMarkThreadUnread`), sent once and never replayed. A row reads as unread while the latest completion is after `lastVisitedAt` (T3 `hasUnseenCompletion`); an unreadable visit time counts as unread, and without a recorded visit nothing is unread.
+`thread.mark-unread {commandId, threadId}` rewinds the server's last visit to just before the latest run ended. It is offered only for a thread with a finished, unstopped, not quiet run that is not working (T3 `canMarkThreadUnread`), sent once and never replayed. A row reads as unread while the latest completion is after `lastVisitedAt` (T3 `hasUnseenCompletion`); an unreadable visit time counts as unread, and without a recorded visit nothing is unread. After a quiet scheduled check (`latestRunQuiet`) the completion that counts is `lastResultAt`, the last result before it; an older server omits it, and the row then reads as read.
 
 - **`lastVisitedAt` absent or `null`.** A current server sends `null` until the first visit (read, not unread). A shell without the key is from a server that records no visits, where a finished run keeps the older "done" mark.
 - **Visits on the open thread.** A completion later than the last sent visit is visited at once (T3 `threadVisits.ts`); other activity stays throttled.

@@ -180,6 +180,7 @@ internal fun threadSummary(value: JsonObject, archived: Boolean = false): Thread
         lastVisitedAt = value.optionalText("lastVisitedAt"),
         lastVisitedAtPresent = "lastVisitedAt" in value,
         latestRunQuiet = value.jsonLiteralTrue("latestRunQuiet"),
+        lastResultAt = value.optionalText("lastResultAt"),
     )
 }
 
@@ -267,6 +268,7 @@ internal fun applyThreadSummaryPatch(existing: ThreadSummary, patch: JsonObject)
         lastVisitedAt = if ("lastVisitedAt" in patch) patch.optionalText("lastVisitedAt") else existing.lastVisitedAt,
         lastVisitedAtPresent = if ("lastVisitedAt" in patch) true else existing.lastVisitedAtPresent,
         latestRunQuiet = if ("latestRunQuiet" in patch) patch.jsonLiteralTrue("latestRunQuiet") else existing.latestRunQuiet,
+        lastResultAt = if ("lastResultAt" in patch) patch.optionalText("lastResultAt") else existing.lastResultAt,
         lastError = if ("lastError" in patch) (patch["lastError"] as? JsonPrimitive)?.takeIf { it.isString }?.content else existing.lastError,
         linkOrigin = if ("linkOrigin" in patch) threadLinkOrigin(patch["linkOrigin"]) else existing.linkOrigin,
         delegatedFrom = if ("delegatedFrom" in patch) threadDelegatedFrom(patch["delegatedFrom"]) else existing.delegatedFrom,
