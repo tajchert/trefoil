@@ -2410,7 +2410,7 @@ class T3Client(
     private fun subscribeResumedShell() {
         val environmentId = state.value.environment?.id ?: error("Connect before refreshing threads")
         val afterSequence = shellResume.begin(environmentId, liveShellOrigin, ShellRows(state.value.projects, rawShellThreads), environmentStates.keys.toSet())
-        shellSubscription = subscribeShellStream(afterSequence, httpSnapshotFallback = shellHttpFallbackOffEpoch != generation)
+        shellSubscription = subscribeShellStream(afterSequence, httpSnapshotFallback = shellHttpFallbackOffEpoch != generation, eventLogId = shellResume.cursor(environmentId)?.eventLogId)
         shellReplaying = afterSequence != null
     }
     private fun endShellStream(message: String) {
@@ -2590,7 +2590,7 @@ class T3Client(
         // A pull made while the config was on its way wants the stale rows corrected, not caught up.
         val afterSequence = if (shellFullWanted) { shellResume.invalidate(); null } else resumable
         shellFullWanted = false
-        shellSubscription = subscribeShellStream(afterSequence, httpSnapshotFallback = shellHttpFallbackOffEpoch != generation)
+        shellSubscription = subscribeShellStream(afterSequence, httpSnapshotFallback = shellHttpFallbackOffEpoch != generation, eventLogId = shellResume.cursor(environmentId)?.eventLogId)
         shellReplaying = afterSequence != null
     }
     /**
@@ -2612,9 +2612,9 @@ class T3Client(
         pendingRouteHints?.let { pendingRouteHints = null; it() }
     }
     /** Every shell stream starts unsynchronized: its rows become a checkpoint only from its own marker on. */
-    private fun subscribeShellStream(afterSequence: Long?, httpSnapshotFallback: Boolean = false, knownProjectIdentities: String? = null): String {
+    private fun subscribeShellStream(afterSequence: Long?, httpSnapshotFallback: Boolean = false, knownProjectIdentities: String? = null, eventLogId: String? = null): String {
         shellSynced = false
-        return subscribe("orchestration.subscribeShell", shellSubscribeInput(afterSequence, slimShell, httpSnapshotFallback, knownProjectIdentities)) {}
+        return subscribe("orchestration.subscribeShell", shellSubscribeInput(afterSequence, slimShell, httpSnapshotFallback, knownProjectIdentities, eventLogId)) {}
             .also { shellHttpFallbackStream = it.takeIf { httpSnapshotFallback && afterSequence != null } }
     }
     /**
@@ -2630,7 +2630,7 @@ class T3Client(
         val cursor = shellResume.cursor(id)?.takeIf { it.rows.sameAs(ShellRows(current.projects, rawThreads)) }
         val origin = cursor?.origin
         // A slim shell's cursor resumes only in memory, with its cut ([ClientState.olderSettled]); the cache keeps complete cursors.
-        val stored = if (cursor != null && origin != null && !origin.slim) CachedShellCursor(origin.serverVersion, origin.databaseMigration, cursor.sequence, cursor.snapshotAtMillis) else null
+        val stored = if (cursor != null && origin != null && !origin.slim) CachedShellCursor(origin.serverVersion, origin.databaseMigration, cursor.sequence, cursor.snapshotAtMillis, cursor.eventLogId) else null
         val previous = shellCheckpoints[id]
         if (!marker && previous != null && previous.projects === current.projects && previous.threads === rawThreads && previous.cursor == stored) return
         shellCheckpoints[id] = ShellCheckpoint(current.projects, rawThreads, stored)
@@ -2668,7 +2668,7 @@ class T3Client(
                 val loaded = body?.let(::parseShellHttpSnapshot)
                 if (loaded == null) { shellHttpFallbackFailed(); return@launch }
                 try {
-                    val id = subscribeShellStream(loaded.sequence, knownProjectIdentities = loaded.projectIdentities)
+                    val id = subscribeShellStream(loaded.sequence, knownProjectIdentities = loaded.projectIdentities, eventLogId = loaded.eventLogId)
                     shellSubscription = id
                     // The HTTP snapshot is the fresh state a pull made meanwhile asked for; the new cursor stays usable.
                     shellFullWanted = false
@@ -4886,7 +4886,7 @@ class T3Client(
         if (shown || id in environmentStates) shellCheckpoints[id] = ShellCheckpoint(shell.projects, shell.threads, shell.cursor)
         shell.cursor?.takeIf { shown || id in environmentStates }?.let { cursor ->
             shellResume.restore(id, ShellCursor(ShellOrigin(id, cursor.serverVersion, cursor.databaseMigration), cursor.sequence,
-                cursor.snapshotAtMillis, ShellRows(shell.projects, shell.threads)))
+                cursor.snapshotAtMillis, ShellRows(shell.projects, shell.threads), cursor.eventLogId))
         }
         true
     }

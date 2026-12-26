@@ -617,7 +617,7 @@ class ShellResumeTest {
         Fixture().use { f ->
             f.chunk(f.connect(), """${Fixture.shell(10, Fixture.project, Fixture.thread("a"))}, {"kind":"synchronized"}""")
             f.client.disconnect()
-            f.shellHttpBody = """{"schemaVersion":2,"snapshotSequence":30,"compactShell":true,"ids":["p","/fixture/p"],
+            f.shellHttpBody = """{"schemaVersion":2,"snapshotSequence":30,"compactShell":true,"ids":["p","/fixture/p"],"eventLogId":"log-1",
                 "projects":[{"id":0,"title":"Project","workspaceRoot":1,"createdAt":"2026-10-01T00:00:00.000Z"}],
                 "threads":[{"id":"b","projectId":0,"title":"b","createdAt":"2026-10-01T00:00:00.000Z"}],
                 "projectIdentities":"v1:identities"}"""
@@ -634,6 +634,7 @@ class ShellResumeTest {
             val next = f.nextShell()
             assertEquals("The new stream resumes from the HTTP snapshot", 30L, next.afterSequence)
             assertEquals(JsonPrimitive("v1:identities"), next.third["knownProjectIdentities"])
+            assertEquals(JsonPrimitive("log-1"), next.third["eventLogId"])
             assertFalse("No second fallback, so a refusal cannot loop", "httpSnapshotFallback" in next.third)
             assertFalse(f.client.state.value.canWrite)
             f.chunk(next, """{"kind":"synchronized"}""")
@@ -989,6 +990,49 @@ class ShellResumeTest {
         resume.record(snapshot(30))
         resume.record(item("""{"kind":"synchronized","throughSequence":99}"""))
         assertEquals(30L, resume.cursor("env")?.sequence)
+    }
+
+    /** A database restored from a backup reuses sequences, so a cursor is only ever sent with the event log it came from. */
+    @Test fun theCursorCarriesTheEventLogItCameFrom() {
+        val resume = ShellResume { 1_000 }
+        resume.begin("env", origin, rows, setOf("env"))
+        resume.record(item("""{"kind":"snapshot","snapshot":{"snapshotSequence":10,"eventLogId":"log-1","projects":[],"threads":[]}}"""))
+        resume.record(delta(11))
+        assertEquals("log-1", resume.cursor("env")?.eventLogId)
+        resume.begin("env", origin, rows, setOf("env"))
+        resume.record(item("""{"kind":"synchronized","throughSequence":15}"""))
+        assertEquals("An absent id means the server knows the sent one", "log-1", resume.cursor("env")?.eventLogId)
+        resume.begin("env", origin, rows, setOf("env"))
+        resume.record(item("""{"kind":"synchronized","throughSequence":16,"eventLogId":"log-2"}"""))
+        assertEquals("log-2", resume.cursor("env")?.eventLogId)
+        assertEquals(16L, resume.cursor("env")?.sequence)
+        resume.record(snapshot(20))
+        assertNull("A snapshot without an id starts over", resume.cursor("env")?.eventLogId)
+
+        assertEquals(JsonPrimitive("log-2"), shellSubscribeInput(16, eventLogId = "log-2")["eventLogId"])
+        assertFalse("Never without a cursor", "eventLogId" in shellSubscribeInput(null, eventLogId = "log-2"))
+        assertFalse("eventLogId" in shellSubscribeInput(16))
+    }
+
+    @Test fun theEventLogIdIsSentOnReconnectAndAfterARestart() = runBlocking {
+        Fixture().use { f ->
+            val first = f.connect()
+            assertFalse("eventLogId" in first.third)
+            f.chunk(first, """${Fixture.shell(10, Fixture.project, Fixture.thread("a")).replace(""""snapshotSequence"""", """"eventLogId":"log-1","snapshotSequence"""")}, {"kind":"synchronized","eventLogId":"log-1"}""")
+            f.client.disconnect()
+            val resumed = f.connect()
+            assertEquals(10L, resumed.afterSequence)
+            assertEquals(JsonPrimitive("log-1"), resumed.third["eventLogId"])
+            f.chunk(resumed, """{"kind":"synchronized","eventLogId":"log-2"}""")
+            val resync = async { f.client.resyncThreads() }
+            val caughtUp = f.nextShell()
+            assertEquals(JsonPrimitive("log-2"), caughtUp.third["eventLogId"])
+            f.chunk(caughtUp, """{"kind":"synchronized"}""")
+            resync.await()
+            f.client.disconnect()
+            f.restartFrom(f.client.shellCacheEntry("env"))
+            assertEquals(JsonPrimitive("log-2"), f.connect().third["eventLogId"])
+        }
     }
 
     @Test fun compactSnapshotWithIdsCursorHeartbeatsAndThreadPatchedAdvanceCursor() = runBlocking {

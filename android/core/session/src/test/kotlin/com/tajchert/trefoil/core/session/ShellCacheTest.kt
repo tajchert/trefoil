@@ -33,7 +33,7 @@ class ShellCacheTest {
             "ThreadSummary" to ThreadSummary.serializer().descriptor.elementNames.toList(),
             "CachedShellCursor" to CachedShellCursor.serializer().descriptor.elementNames.toList(),
         )
-        assertEquals("Bump ShellCacheCodec.VERSION when the persisted fields change", 13, ShellCacheCodec.VERSION)
+        assertEquals("Bump ShellCacheCodec.VERSION when the persisted fields change", 14, ShellCacheCodec.VERSION)
         assertEquals("Persisted fields changed: bump ShellCacheCodec.VERSION, then update this list", mapOf(
             "Project" to listOf("id", "title", "path", "isScratch", "repositoryKey"),
             "ThreadSummary" to listOf("id", "projectId", "title", "status", "createdAt", "updatedAt", "latestUserMessageAt",
@@ -49,7 +49,7 @@ class ShellCacheTest {
                 "worktreePath", "lastError", "linkOrigin", "delegatedFrom",
                 "backgroundWorkNeedsUserAction", "backgroundWorkUserActionAt", "backgroundWorkUserWaitId", "hasPendingMonitor", "group",
                 "lastVisitedAt", "lastVisitedAtPresent", "latestRunQuiet", "modelOptions"),
-            "CachedShellCursor" to listOf("serverVersion", "databaseMigration", "sequence", "snapshotAtMillis"),
+            "CachedShellCursor" to listOf("serverVersion", "databaseMigration", "sequence", "snapshotAtMillis", "eventLogId"),
         ), persisted)
     }
 
@@ -59,7 +59,7 @@ class ShellCacheTest {
             providerInstanceHistory = listOf("codex"), pendingChildRequestKind = "approval"),
         ThreadSummary("b", "p", "Second"),
     )
-    private val cursor = CachedShellCursor("1.2.3", 40, 12, 1_000)
+    private val cursor = CachedShellCursor("1.2.3", 40, 12, 1_000, "log-1")
     private val shell = CachedShell("env", projects, threads, cursor, 2_000)
 
     @Test fun roundTripKeepsRowsAndCursorButNotDerivedFields() {

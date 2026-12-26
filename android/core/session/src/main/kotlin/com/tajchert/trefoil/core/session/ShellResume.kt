@@ -49,14 +49,18 @@ internal class ShellRows(val projects: List<*>, val threads: List<*>) {
 /**
  * The shell rows' cursor: the highest applied `sequence` since the authoritative snapshot taken at [snapshotAtMillis].
  * [origin] is null only while the subscription that recorded it waits for `server.getConfig`; such a cursor never resumes.
+ * [eventLogId] names the server run whose event log [sequence] was read from (T3 `EventLogId`): a database restored from a
+ * backup reuses sequence numbers, so the cursor is sent only with the id it came with. Null from servers without it.
  */
-internal data class ShellCursor(val origin: ShellOrigin?, val sequence: Long, val snapshotAtMillis: Long, val rows: ShellRows)
+internal data class ShellCursor(val origin: ShellOrigin?, val sequence: Long, val snapshotAtMillis: Long, val rows: ShellRows,
+    val eventLogId: String? = null)
 
 /**
  * `OrchestrationV2SubscribeShellInput`. Without `httpSnapshotFallback`, a gap the server cannot replay answers a socket
  * snapshot; with it (only when resuming held rows) the server answers the single item `snapshot-required` and the client
  * loads the HTTP shell snapshot instead (ShellHttpSnapshot.kt). [knownProjectIdentities] is the `projectIdentities` of
  * the HTTP snapshot whose cursor is [afterSequence], so the server skips resending repository identities it holds.
+ * [eventLogId] is the one [afterSequence] came with ([ShellCursor.eventLogId]), never sent without it.
  * [slim] ([slimShellSupported]) leaves idle subagents and older settled threads to on-demand reads
  * (ShellOlderSettled.kt); otherwise the complete shell is asked for, exactly as before. Older servers drop the keys.
  */
@@ -65,8 +69,10 @@ internal fun shellSubscribeInput(
     slim: Boolean = false,
     httpSnapshotFallback: Boolean = false,
     knownProjectIdentities: String? = null,
+    eventLogId: String? = null,
 ): JsonObject = buildJsonObject {
     afterSequence?.let { put("afterSequence", it) }
+    if (afterSequence != null) eventLogId?.let { put("eventLogId", it) }
     if (afterSequence != null && httpSnapshotFallback) put("httpSnapshotFallback", true)
     if (afterSequence != null) knownProjectIdentities?.let { put("knownProjectIdentities", it) }
     put("requestCompletionMarker", true)
@@ -78,6 +84,8 @@ private val shellDeltaKinds = setOf("project.updated", "project.removed", "threa
 
 private fun JsonObject.sequence(key: String): Long? =
     (this[key] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull?.takeIf { it >= 0 }
+
+private fun JsonObject.eventLogId(): String? = (this["eventLogId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
 /**
  * Memory-only shell cursors per environment, so a reconnect to an environment whose rows are retained
@@ -195,7 +203,7 @@ internal class ShellResume(private val clockMillis: () -> Long = System::current
                 else {
                     sequences[environmentId] = sequence
                     if (origin == null && !originPending) cursors.remove(environmentId)
-                    else cursors[environmentId] = ShellCursor(origin, sequence, clockMillis(), rows)
+                    else cursors[environmentId] = ShellCursor(origin, sequence, clockMillis(), rows, (item["snapshot"] as? JsonObject)?.eventLogId())
                 }
                 return
             }
@@ -213,6 +221,8 @@ internal class ShellResume(private val clockMillis: () -> Long = System::current
                 val wasWaiting = waitingForSync
                 waitingForSync = false
                 val through = item.sequence("throughSequence")
+                // The server accepted the cursor, so later events extend it under the server's own id.
+                item.eventLogId()?.let { id -> cursors[environmentId]?.let { cursors[environmentId] = it.copy(eventLogId = id) } }
                 if (wasWaiting && replaying && !receivedAuthoritativeSnapshot && through != null) {
                     sequences[environmentId]?.let { prev -> if (through > prev) sequences[environmentId] = through }
                     cursors[environmentId]?.let { cursor ->

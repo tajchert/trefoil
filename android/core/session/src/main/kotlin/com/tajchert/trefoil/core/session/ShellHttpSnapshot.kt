@@ -29,8 +29,8 @@ internal fun shellHttpSnapshotUrl(base: String, allowInsecureHttp: Boolean, slim
         .addQueryParameter("compactIds", "1")
         .build()
 
-/** A loaded HTTP shell snapshot: the stream [item] it equals and the [projectIdentities] to echo when resuming from it. */
-internal class ShellHttpSnapshot(val item: JsonObject, val sequence: Long, val projectIdentities: String?)
+/** A loaded HTTP shell snapshot: the stream [item] it equals, and the [projectIdentities] and [eventLogId] to echo when resuming from it. */
+internal class ShellHttpSnapshot(val item: JsonObject, val sequence: Long, val projectIdentities: String?, val eventLogId: String?)
 
 /**
  * The HTTP route's body as the socket's `snapshot` stream item: the snapshot fields move under `snapshot`, and the
@@ -49,5 +49,5 @@ internal fun parseShellHttpSnapshot(body: JsonObject): ShellHttpSnapshot? {
         markers.forEach { key -> body[key]?.let { put(key, it) } }
     })
     val identities = (body["projectIdentities"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-    return ShellHttpSnapshot(item, sequence, identities)
+    return ShellHttpSnapshot(item, sequence, identities, (body["eventLogId"] as? JsonPrimitive)?.takeIf { it.isString }?.content)
 }

@@ -15,10 +15,11 @@ import kotlinx.serialization.json.intOrNull
 
 /**
  * The resume cursor of a cached shell: the server build ([serverVersion], [databaseMigration]) its [sequence] belongs
- * to and when its authoritative snapshot was taken. It resumes only under [ShellResume]'s rules.
+ * to, the event log it came from ([ShellCursor.eventLogId]) and when its authoritative snapshot was taken. It resumes only under [ShellResume]'s rules.
  */
 @Serializable
-data class CachedShellCursor(val serverVersion: String, val databaseMigration: Long? = null, val sequence: Long, val snapshotAtMillis: Long)
+data class CachedShellCursor(val serverVersion: String, val databaseMigration: Long? = null, val sequence: Long, val snapshotAtMillis: Long,
+    val eventLogId: String? = null)
 
 /**
  * One environment's shell rows as last applied, for showing them at the next app start before the connection is up.
@@ -107,7 +108,7 @@ object ShellCacheCodec {
      * added, removed or renamed: a v1 file read by a later build would give a new field its default while keeping the
      * cursor, so the resumed rows would never be corrected. ShellCacheTest's golden field list guards this.
      */
-    const val VERSION = 13
+    const val VERSION = 14
     /** Larger snapshots are not cached (about 4 MB of JSON is thousands of threads). */
     const val MAX_ENCODED_BYTES = 4 * 1024 * 1024
 

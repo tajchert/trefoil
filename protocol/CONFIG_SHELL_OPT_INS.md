@@ -20,8 +20,8 @@ Every opt-in is sent unconditionally. Older servers drop unknown keys and send t
 | --- | --- |
 | `subscribeServerConfig` | adds `modelCapabilityProfiles`, `sparseSettings`, `checkStampDeltas`, `discoveryDeltas` (all `true`) and `settingsDefaultsDigest: "59f5bf0070abf919"` |
 | `pullRequests.subscribeRefreshes` | `{scoped: true}` |
-| `orchestration.subscribeShell` resuming held rows (`afterSequence` set) | `httpSnapshotFallback: true` |
-| `orchestration.subscribeShell` after an HTTP snapshot | `afterSequence = snapshotSequence`, `knownProjectIdentities` from that snapshot, no fallback |
+| `orchestration.subscribeShell` resuming held rows (`afterSequence` set) | `httpSnapshotFallback: true`, and the cursor's `eventLogId` when it has one |
+| `orchestration.subscribeShell` after an HTTP snapshot | `afterSequence = snapshotSequence`, `knownProjectIdentities` and `eventLogId` from that snapshot, no fallback |
 | `GET /api/orchestration/shell` | `compactShell=1&compactIds=1`, plus `omitIdleSubagents=1&omitOlderSettled=1` for a slim shell; header `x-t3-orchestration-protocol: 2` |
 
 ## Config stream
@@ -99,6 +99,10 @@ The snapshot applies before any frame of the new stream.
 
 The read has its own timeout, 15 s or the request timeout if shorter, and a 16 MiB body cap. A larger body is refused
 before it is buffered.
+
+`eventLogId` names the event log a cursor was read from (a database restored from a backup reuses sequences). It comes with
+the snapshot, is replaced by the one on `synchronized` when present, is cached with the cursor and is sent only next to
+`afterSequence`. Older servers omit it.
 
 Any failure loads the socket snapshot with `afterSequence = null`: a refused URL, a failed or timed-out read, an oversized
 body, `{resumable: true}`, a body without `snapshotSequence`, or a malformed `ids` table. After one failure the rest of
