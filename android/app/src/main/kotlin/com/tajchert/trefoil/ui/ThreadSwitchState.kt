@@ -18,17 +18,17 @@ import com.tajchert.trefoil.core.model.ToolActivity
  */
 internal class TimelineFoldMemo(private val maxThreads: Int = 12, private val maxRows: Int = 6_000) {
     private class Entry(val messages: List<ConversationMessage>, val activities: List<ToolActivity>, val activeRunId: String?,
-                        val runs: List<ConversationRun>, val folded: List<ConversationEntry>) {
+                        val runs: List<ConversationRun>, val hasMoreHistory: Boolean, val folded: List<ConversationEntry>) {
         val rows get() = messages.size + activities.size
     }
     private val threads = linkedMapOf<String, Entry>() // least recently shown first
 
     val threadIds: Set<String> get() = threads.keys
 
-    fun fold(threadId: String?, messages: List<ConversationMessage>, activities: List<ToolActivity>, activeRunId: String?, runs: List<ConversationRun>): List<ConversationEntry> {
-        if (threadId == null) return foldConversationTimeline(conversationTimeline(messages, activities), activeRunId, runs)
-        val hit = threads.remove(threadId)?.takeIf { it.messages === messages && it.activities === activities && it.runs === runs && it.activeRunId == activeRunId }
-        val entry = hit ?: Entry(messages, activities, activeRunId, runs, foldConversationTimeline(conversationTimeline(messages, activities), activeRunId, runs))
+    fun fold(threadId: String?, messages: List<ConversationMessage>, activities: List<ToolActivity>, activeRunId: String?, runs: List<ConversationRun>, hasMoreHistory: Boolean = false): List<ConversationEntry> {
+        if (threadId == null) return foldConversationTimeline(conversationTimeline(messages, activities), activeRunId, runs, hasMoreHistory)
+        val hit = threads.remove(threadId)?.takeIf { it.messages === messages && it.activities === activities && it.runs === runs && it.activeRunId == activeRunId && it.hasMoreHistory == hasMoreHistory }
+        val entry = hit ?: Entry(messages, activities, activeRunId, runs, hasMoreHistory, foldConversationTimeline(conversationTimeline(messages, activities), activeRunId, runs, hasMoreHistory))
         threads[threadId] = entry
         var rows = threads.values.sumOf { it.rows }
         while (threads.size > 1 && (threads.size > maxThreads || rows > maxRows)) {

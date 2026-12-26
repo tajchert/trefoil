@@ -526,9 +526,10 @@ internal fun Conversation(
     // Identical consecutive errors do not retrigger the effect above, so every failed send also emits here.
     LaunchedEffect(sendFailed) { sendFailed.collect { if (submissionId == null) submitted = null } }
     val foldMemo = LocalTimelineFoldMemo.current
-    val entries = remember(state.selectedThreadId, state.messages, state.activities, state.activeRunId, state.runs) {
-        foldMemo?.fold(state.selectedThreadId, state.messages, state.activities, state.activeRunId, state.runs)
-            ?: foldConversationTimeline(conversationTimeline(state.messages, state.activities), state.activeRunId, state.runs)
+    val hasMoreHistory = history.hasMore && history.threadId == state.selectedThreadId
+    val entries = remember(state.selectedThreadId, state.messages, state.activities, state.activeRunId, state.runs, hasMoreHistory) {
+        foldMemo?.fold(state.selectedThreadId, state.messages, state.activities, state.activeRunId, state.runs, hasMoreHistory)
+            ?: foldConversationTimeline(conversationTimeline(state.messages, state.activities), state.activeRunId, state.runs, hasMoreHistory)
     }
     val shellThreadIds = remember(state.threads, state.shellLive, state.connection, state.selectedThreadId, state.familiesRead) { completeShellThreadIds(state) }
     val roster = remember(state.runs, state.subagents, shellThreadIds, draft) { if (draft == null) subagentRoster(state.runs, state.subagents, shellThreadIds) else null }

@@ -123,8 +123,18 @@ internal fun foldConversationTimeline(
     entries: List<ConversationEntry>,
     activeRunId: String? = null,
     runs: List<ConversationRun> = emptyList(),
+    hasMoreHistory: Boolean = false,
 ): List<ConversationEntry> {
     val runById = runs.associateBy { it.id }
+    // T3 `cutOffRun`: history that starts inside a finished run is timed from the run's start, not the first loaded row.
+    // Its prompt or a wake's notification is the start itself.
+    val cutOff = entries.firstOrNull()?.takeIf { first ->
+        hasMoreHistory && !(first is ConversationEntry.Activities && first.activities.first().kind == "notification")
+    }?.let { first ->
+        runById[first.runId]?.takeIf { run ->
+            run.completedAt != null && !(first is ConversationEntry.Message && first.message.role == "user" && first.message.id == run.userMessageId)
+        }
+    }
     val finalByRun = entries.filterIsInstance<ConversationEntry.Message>()
         .filter { it.message.role == "assistant" && it.message.runId != null }.associateBy { it.message.runId }
     val foldable = entries.filter { it.runId != null }.groupBy { it.runId!! }.filter { (runId, runEntries) ->
@@ -164,7 +174,7 @@ internal fun foldConversationTimeline(
         }
     }.maxOrNull()
     fun workLabel(start: Instant?, end: Instant?): String =
-        if (start != null && end != null) "Worked for ${workDuration(Duration.between(start, end).toMillis().coerceAtLeast(0))}" else "Worked"
+        if (start != null && end != null) "Worked for ${wholeSecondsDuration(Duration.between(start, end).toMillis())}" else "Worked"
     // T3 `deriveTurnFolds` timing. A response starts at a non-steer user message or a notification; the run group created
     // next takes that prompt's time as its start boundary. Group entries are assistant messages and work, never renders.
     fun startsResponse(entry: ConversationEntry) =
@@ -222,7 +232,8 @@ internal fun foldConversationTimeline(
             if (start != null && end != null) return workLabel(start, end)
         }
         val group = groupEntries[runId].orEmpty()
-        val start = startBoundary[runId] ?: group.firstOrNull()?.let(::entryStart)
+        val start = cutOff?.takeIf { it.id == runId }?.let { timelineInstant(it.startedAt) }
+            ?: startBoundary[runId] ?: group.firstOrNull()?.let(::entryStart)
         val end = listOfNotNull(finalByRun[runId]?.let(::entryEnd), group.lastOrNull()?.let(::entryEnd)).maxOrNull()
         return workLabel(start, end)
     }
@@ -323,6 +334,12 @@ private fun outlivedBeforeStart(run: ConversationRun, runs: List<ConversationRun
         (earlier.ordinal ?: 0) < (run.ordinal ?: 0) && earlier.status != "queued" &&
             (timelineInstant(earlier.completedAt)?.let { it >= cancelledAt } ?: true)
     }
+}
+
+/** T3 `formatWholeSecondsDuration`: turn timers floor to whole seconds, like the live "Working for" header. */
+internal fun wholeSecondsDuration(milliseconds: Long): String {
+    val seconds = milliseconds.coerceAtLeast(0) / 1000
+    return if (seconds < 60) "${seconds}s" else workDuration(seconds * 1000)
 }
 
 /** T3 shared/orchestrationTiming `formatDuration`, including its rounding at unit boundaries ("1m 0s"). */

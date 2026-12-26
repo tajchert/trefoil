@@ -54,6 +54,18 @@ class ConversationTimelineTest {
         val entries = conversationTimeline(listOf(user("a", null), user("b", "steer"), user("c", "steer"), user("d", "steer", linked = true), user("e", "steer")), emptyList())
         assertEquals(listOf(false, false, true, false, false), entries.map { (it as ConversationEntry.Message).continuesSteer })
     }
+    @Test fun aRunCutOffByHistoryPagingIsTimedFromItsOwnStart() {
+        val run = ConversationRun("r", "completed", startedAt = "2026-01-01T12:00:00Z", completedAt = "2026-01-01T12:05:00Z", userMessageId = "u")
+        val newer = ConversationRun("n", "completed", ordinal = 2)
+        val entries = conversationTimeline(listOf(ConversationMessage("a", "assistant", "Done", runId = "r", ordinal = 2, createdAt = "2026-01-01T12:04:59Z")),
+            listOf(ToolActivity("t", "Test", status = "completed", runId = "r", ordinal = 1, startedAt = "2026-01-01T12:04:00Z")))
+        fun label(hasMore: Boolean) = foldConversationTimeline(entries, runs = listOf(run, newer), hasMoreHistory = hasMore).filterIsInstance<ConversationEntry.Work>().single().label
+        assertEquals("Worked for 59s", label(false))
+        assertEquals("Worked for 4m 59s", label(true))
+    }
+    @Test fun turnTimersFloorToWholeSeconds() {
+        assertEquals(listOf("0s", "0s", "9s", "59s", "1m 5s"), listOf(-1L, 800L, 9_900L, 59_900L, 65_000L).map(::wholeSecondsDuration))
+    }
     @Test fun everyFinalAnswerStaysOutOfTheFoldWhileOtherPhasesFold() {
         fun message(id: String, phase: String?, ordinal: Int) = ConversationMessage(id, "assistant", id, runId = "r", ordinal = ordinal, phase = phase)
         val entries = conversationTimeline(listOf(message("note", "commentary", 0), message("first", "final_answer", 2), message("part", "partial_answer", 3),
@@ -329,10 +341,10 @@ class ConversationTimelineTest {
 
     @Test fun latestRunIsTimedByItsRunAndEarlierTurnsFromPromptToFinalReply() {
         val labels = foldConversationTimeline(twoTurnThread(), runs = twoTurnRuns).filterIsInstance<ConversationEntry.Work>().associate { it.runId to it.label }
-        // Latest run: run start to completion (6.343s), not first command to reply (3.4s).
-        assertEquals("Worked for 6.3s", labels["r2"])
+        // Latest run: run start to completion (6.343s, floored), not first command to reply (3.4s).
+        assertEquals("Worked for 6s", labels["r2"])
         // Earlier turn: prompt to final reply update (9.179s), not its run timestamps (9.4s).
-        assertEquals("Worked for 9.2s", labels["r1"])
+        assertEquals("Worked for 9s", labels["r1"])
     }
 
     @Test fun settledWorkAfterTheFinalReplyJoinsTheTurnFoldButFailedWorkStays() {
@@ -352,25 +364,25 @@ class ConversationTimelineTest {
         assertEquals(listOf("message:u", "run:r", "message:a", "activity:t2"), failed.map { it.key })
     }
 
-    // r2's run timestamps (9s) differ from its prompt-to-reply time (6.3s), so the label shows which rule applied.
+    // r2's run timestamps (8s) differ from its prompt-to-reply time (6s), so the label shows which rule applied.
     private fun r2Label(vararg runs: ConversationRun): String? = foldConversationTimeline(twoTurnThread(), runs = listOf(*runs))
         .filterIsInstance<ConversationEntry.Work>().firstOrNull { it.runId == "r2" }?.label
     private val r2Run = ConversationRun("r2", "completed", ordinal = 2, startedAt = "2026-01-01T12:00:00.026Z", completedAt = "2026-01-01T12:00:09.000Z")
 
     @Test fun latestRunSelectionFollowsT3ActivityRun() {
-        assertEquals("Worked for 9s", r2Label(r2Run))
+        assertEquals("Worked for 8s", r2Label(r2Run))
         // A live later run is the latest: the settled turn falls back to prompt-to-reply timing.
-        assertEquals("Worked for 6.3s", r2Label(r2Run, ConversationRun("r3", "running", ordinal = 3)))
+        assertEquals("Worked for 6s", r2Label(r2Run, ConversationRun("r3", "running", ordinal = 3)))
         // A held queued run is skipped; an unheld queued run is the latest.
-        assertEquals("Worked for 9s", r2Label(r2Run, ConversationRun("r3", "queued", ordinal = 3, queueHeld = true)))
-        assertEquals("Worked for 6.3s", r2Label(r2Run, ConversationRun("r3", "queued", ordinal = 3)))
+        assertEquals("Worked for 8s", r2Label(r2Run, ConversationRun("r3", "queued", ordinal = 3, queueHeld = true)))
+        assertEquals("Worked for 6s", r2Label(r2Run, ConversationRun("r3", "queued", ordinal = 3)))
         // A usage-limited run presented as latest wins over higher ordinals.
-        assertEquals("Worked for 6.3s", r2Label(ConversationRun("r1", "failed", ordinal = 1, presentedAsLatest = true), r2Run))
+        assertEquals("Worked for 6s", r2Label(ConversationRun("r1", "failed", ordinal = 1, presentedAsLatest = true), r2Run))
         // A run a steer cancelled before it started is skipped.
-        assertEquals("Worked for 9s", r2Label(r2Run, ConversationRun("r3", "cancelled", ordinal = 3, completedAt = "2026-01-01T12:00:05Z")))
+        assertEquals("Worked for 8s", r2Label(r2Run, ConversationRun("r3", "cancelled", ordinal = 3, completedAt = "2026-01-01T12:00:05Z")))
         // Without ordinals the newest (last listed) run is the latest.
-        assertEquals("Worked for 9s", r2Label(ConversationRun("r1", "completed"), r2Run.copy(ordinal = null)))
-        assertEquals("Worked for 6.3s", r2Label(r2Run.copy(ordinal = null), ConversationRun("r3", "completed")))
+        assertEquals("Worked for 8s", r2Label(ConversationRun("r1", "completed"), r2Run.copy(ordinal = null)))
+        assertEquals("Worked for 6s", r2Label(r2Run.copy(ordinal = null), ConversationRun("r3", "completed")))
     }
 
     @Test fun trailingWorkJoinsTheLastPartOfARenderSplitTurn() {
