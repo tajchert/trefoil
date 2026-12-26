@@ -1,5 +1,6 @@
 package com.tajchert.trefoil.ui.htmlrender
 
+import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -31,6 +32,8 @@ import com.tajchert.trefoil.ui.LocalFileDownloadUi
 import com.tajchert.trefoil.ui.Tf
 import com.tajchert.trefoil.ui.TrefoilType
 import com.tajchert.trefoil.ui.adaptive.TfIconButton
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** What the inline card shows. [Ready] carries the page; its `toString` never prints content. */
 internal sealed interface HtmlRenderState {
@@ -161,6 +164,15 @@ internal fun HtmlRenderCardContent(
             BoxWithConstraints(Modifier.fillMaxWidth().background(c.bg)) {
                 // Measured at the card's own width (a pane or column, not the screen), so a resized pane never reuses a stale height.
                 var contentHeight by rememberHtmlRenderContentHeight(reference, maxWidth.value.toInt())
+                val width = maxWidth.value.toInt()
+                val scope = rememberCoroutineScope()
+                val follower = remember(reference) {
+                    HtmlRenderHeightFollower(SystemClock::uptimeMillis) { delayMs, action ->
+                        val job = scope.launch { delay(delayMs); action() }
+                        val cancel = { job.cancel() }
+                        cancel
+                    }
+                }
                 val fallback = htmlRenderFrameHeight(reference, maxWidth.value)
                 when (state) {
                     is HtmlRenderState.Ready -> {
@@ -178,7 +190,7 @@ internal fun HtmlRenderCardContent(
                                     theme = theme,
                                     network = network,
                                     fullScreen = false,
-                                    onContentHeight = { contentHeight = it },
+                                    onContentHeight = { follower.report(it, width) { height -> contentHeight = height } },
                                     onFailure = onPageFailure,
                                     modifier = Modifier.fillMaxSize().semantics { testTag = HTML_RENDER_WEBVIEW_TAG },
                                 )
