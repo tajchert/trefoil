@@ -43,12 +43,20 @@ class IncomingShareController(private val ioScope: CoroutineScope = CoroutineSco
         ioScope.launch {
             val share = runCatching {
                 parseIncomingShare(intent, app.packageName,
-                    typeOf = { uri -> app.contentResolver.getType(uri) },
+                    typeOf = { uri -> providerType(app, uri) },
                     sizeOf = { uri -> providerSize(app, uri) })
             }.getOrNull() ?: return@launch
             synchronized(this@IncomingShareController) { if (mine == request) offer(share) }
         }
         return true
+    }
+
+    internal fun providerType(context: Context, uri: Uri): String? = heicAwareMime(context.contentResolver.getType(uri)) {
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
+            }
+        }.getOrNull()
     }
 
     private fun providerSize(context: Context, uri: Uri): Long? = runCatching {

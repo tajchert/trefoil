@@ -30,6 +30,19 @@ data class IncomingShare(val text: String?, val images: List<Uri>, val skipped: 
 /** Image types the composer sends as they are, plus those it converts to JPEG first (see AndroidAttachmentReader). */
 private val CONVERTIBLE_IMAGE_MIMES = setOf("image/heic", "image/heif", "image/avif", "image/bmp")
 
+private val GENERIC_MIMES = setOf("application/octet-stream", "binary/octet-stream", "application/unknown", "video/mp2t", "video/vnd.dlna.mpeg-tts")
+private val HEIC_NAME = Regex("\\.hei[cf]$", RegexOption.IGNORE_CASE)
+
+/**
+ * [mime] as the provider reported it, or `image/heic` for a `.heic`/`.heif` file it gave no or only a generic type
+ * (T3 Code `isHeicImage`, MIT). [name] is only asked for in that case.
+ */
+internal fun heicAwareMime(mime: String?, name: () -> String?): String? {
+    val lower = mime?.substringBefore(';')?.trim()?.lowercase()
+    if (!lower.isNullOrEmpty() && lower !in GENERIC_MIMES) return mime
+    return if (name()?.let(HEIC_NAME::containsMatchIn) == true) "image/heic" else mime
+}
+
 internal fun isShareableImageMime(mime: String?): Boolean {
     val lower = mime?.lowercase()?.substringBefore(';')?.trim() ?: return false
     return AttachmentLimits.isSupportedImageMime(lower) || lower in CONVERTIBLE_IMAGE_MIMES

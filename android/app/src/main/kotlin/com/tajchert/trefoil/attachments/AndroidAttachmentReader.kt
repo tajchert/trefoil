@@ -61,7 +61,7 @@ class AndroidAttachmentReader(context: Context) {
     suspend fun picks(uris: List<Uri>, photos: Boolean, imagesOnly: Boolean = false): List<AttachmentPick> = withContext(Dispatchers.IO) {
         uris.mapNotNull { uri ->
             val (name, size) = describe(uri)
-            val mime = (resolver.getType(uri) ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())) ?: "application/octet-stream"
+            val mime = (com.tajchert.trefoil.share.heicAwareMime(resolver.getType(uri)) { name } ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())) ?: "application/octet-stream"
             val image = mime.startsWith("image/") && (photos || AttachmentLimits.isSupportedImageMime(mime))
             // A share was checked once when it arrived; a provider that now answers with another type is not sent as a file.
             if (imagesOnly && (!image || !com.tajchert.trefoil.share.isShareableImageMime(mime))) return@mapNotNull null
