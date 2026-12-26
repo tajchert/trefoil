@@ -88,6 +88,8 @@ class ChangesUi(
     val loadTurnDiff: suspend (turnCount: Int) -> DiffDocument = { error("Turn diffs are unavailable") },
     val hideTests: Boolean = false,
     val onHideTestsChange: (Boolean) -> Unit = {},
+    /** Where each turn's diff was left; the app passes the ViewModel's so it outlives the screen. */
+    val scrollMemory: ChangesScrollMemory = ChangesScrollMemory(),
 )
 
 /** Lets a conversation row open the Changes screen: provided only while the selected thread has checkpoints. */
@@ -123,6 +125,7 @@ internal fun ChangesScreen(
         diff = current?.let(loader::stateOf), offline = !live, onReload = { current?.let(loader::reload) },
         hideTests = ui.hideTests, onHideTestsChange = ui.onHideTestsChange, wrap = wrap, onWrapChange = { wrap = it },
         onClose = onClose, modifier = modifier, focus = focus,
+        scroll = current?.let { ui.scrollMemory.slot(state.environment?.id, state.selectedThreadId, it) },
     )
 }
 
@@ -134,16 +137,33 @@ internal fun ChangesContent(
     hideTests: Boolean, onHideTestsChange: (Boolean) -> Unit,
     wrap: Boolean, onWrapChange: (Boolean) -> Unit,
     onClose: (() -> Unit)?, modifier: Modifier = Modifier, twoPane: Boolean? = null, focus: ChangesFocus? = null,
+    scroll: DiffScrollSlot? = null,
 ) {
     val c = Tf.colors
     val selected = turns.firstOrNull { it.turnCount == selectedTurn }
     val document = (diff as? TurnDiffState.Loaded)?.document
     val request = focus?.takeIf { it.turnCount == selectedTurn }
     val arranged = remember(document, hideTests, request?.path) { document?.arrangedForReview(hideTests, request?.path) }
-    val listState = remember(arranged) { LazyListState() }
+    val listState = remember(arranged, selectedTurn) { LazyListState() }
     val collapse = rememberDiffCollapseState(arranged ?: DiffDocument.Empty)
     val scope = rememberCoroutineScope()
     val jump: (Int) -> Unit = { fileIndex -> arranged?.let { doc -> scope.launch { listState.scrollToFile(doc, fileIndex, collapse) } } }
+    // Reopening a turn's diff returns to where it was left, unless a file link asks for a file.
+    LaunchedEffect(listState, scroll) {
+        val anchor = scroll?.anchor ?: return@LaunchedEffect
+        val doc = arranged ?: return@LaunchedEffect
+        if (request != null && !request.scrolled && doc.files.any { it.path == request.path }) return@LaunchedEffect
+        val file = doc.files.firstOrNull { it.path == anchor.path } ?: return@LaunchedEffect
+        if (anchor.row > 0) collapse.setCollapsed(file.index, false)
+        val (index, offset) = doc.positionOf(anchor, collapse::isCollapsed) ?: return@LaunchedEffect
+        listState.scrollToItem(index, offset)
+    }
+    DisposableEffect(listState, scroll) {
+        onDispose {
+            val doc = arranged ?: return@onDispose
+            scroll?.anchor = doc.anchorAt(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, collapse::isCollapsed)
+        }
+    }
     LaunchedEffect(arranged, request?.requestId) {
         if (request == null || request.scrolled) return@LaunchedEffect
         val file = arranged?.files?.firstOrNull { it.path == request.path } ?: return@LaunchedEffect

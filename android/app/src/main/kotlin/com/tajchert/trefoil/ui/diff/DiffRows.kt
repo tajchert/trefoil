@@ -21,6 +21,9 @@ internal class VisibleDiffRows(private val document: DiffDocument, private val c
     /** [DiffFile.index] of the placeholder at [index], or -1 when it is a real row. */
     fun collapsedFileIndex(index: Int): Int = codes[index].let { if (it < 0) -(it + 1) else -1 }
 
+    /** The document row index at [index]; negative for a collapsed placeholder. */
+    fun rowIndex(index: Int): Int = codes[index]
+
     fun isFileHeader(index: Int): Boolean = row(index) is DiffRow.FileHeader
 
     /** Stable and unique within one list; saveable (Long or String). */

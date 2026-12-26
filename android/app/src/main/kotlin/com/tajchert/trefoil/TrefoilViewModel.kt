@@ -16,6 +16,7 @@ import com.tajchert.trefoil.ui.QueueOperationGuard
 import com.tajchert.trefoil.ui.StopGuard
 import com.tajchert.trefoil.ui.decodeLimitOrder
 import com.tajchert.trefoil.ui.encodeLimitOrder
+import com.tajchert.trefoil.ui.diff.ChangesScrollMemory
 import com.tajchert.trefoil.ui.pr.PullRequestCommentDrafts
 import com.tajchert.trefoil.ui.pr.PullRequestSender
 import com.tajchert.trefoil.ui.queueSignature
@@ -1461,6 +1462,8 @@ class TrefoilViewModel internal constructor(
         sendAction = { key, action, method -> client.runPullRequestAction(key, action, method) },
         sendComment = { key, body -> client.commentOnPullRequest(key, body) },
     )
+    /** Where each turn's diff was left, in memory: it outlives the Changes screen. */
+    val changesScrollMemory = ChangesScrollMemory()
     /** Unsent PR comments, in memory: they outlive the panel. */
     val pullRequestCommentDrafts = PullRequestCommentDrafts()
     val pullRequestBusy: StateFlow<Set<PullRequestKey>> get() = pullRequestSender.busy
