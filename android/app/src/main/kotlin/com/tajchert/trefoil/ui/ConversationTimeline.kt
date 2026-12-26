@@ -285,7 +285,7 @@ internal fun foldConversationTimeline(
     }
 }
 
-private val liveRunStatuses = setOf("preparing", "starting", "running", "waiting")
+internal val liveRunStatuses = setOf("preparing", "starting", "running", "waiting")
 private val steerIntents = setOf("steer", "promoted_queued_to_steer")
 
 /** T3 `latestUnheldRun` skips a run that a steer cancelled before it started. */

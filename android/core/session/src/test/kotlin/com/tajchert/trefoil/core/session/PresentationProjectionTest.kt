@@ -54,6 +54,13 @@ class PresentationProjectionTest {
         assertEquals(listOf("final_answer", "commentary", null), messages.map { it.phase })
     }
 
+    @Test fun asyncNotesAreMarkedSoTheyNeverCountAsTheAnswer() {
+        val messages = conversationMessages(fixture("""{"messages":[],"visibleTurnItems":[
+            {"position":0,"item":{"id":"i1","type":"assistant_message","messageId":"m1","text":"Note","delivery":"async"}},
+            {"position":1,"item":{"id":"i2","type":"assistant_message","messageId":"m2","text":"Answer"}}]}"""))
+        assertEquals(listOf(true, false), messages.map { it.asyncDelivery })
+    }
+
     @Test fun expiredOutputIsNotOfferedForLoadingButABodyReadEarlierStays() {
         val omitted = """{"id":"i","type":"dynamic_tool","status":"completed","input":"q","outputOmitted":true}"""
         val expired = fixture("""{"turnItems":[${omitted.replace("\"outputOmitted\"", "\"outputExpired\":true,\"outputOmitted\"")}]}""")

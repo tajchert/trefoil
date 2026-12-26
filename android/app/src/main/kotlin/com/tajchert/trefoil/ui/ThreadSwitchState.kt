@@ -61,17 +61,24 @@ internal fun timelineContentType(entry: ConversationEntry): Int = when (entry) {
 
 /**
  * Ids of the top-level message rows that show their metadata: a user message ending a run of user messages, and the last
- * settled assistant message of a run that is not the active one.
+ * settled assistant message of each response that is not still in progress. Replies with no run, as in imported threads,
+ * answer the user message above them (T3 `terminalAnswerIds`); async notes are not answers. [runlessWorkActive]: the
+ * thread works without a run, so those replies are still in progress.
  */
-internal fun messageMetadataIds(entries: List<ConversationEntry>, messages: List<ConversationMessage>, activeRunId: String?): Set<String> {
-    val lastAssistantByRun = HashMap<String?, String>()
-    messages.forEach { if (it.role == "assistant") lastAssistantByRun[it.runId] = it.id }
+internal fun messageMetadataIds(entries: List<ConversationEntry>, messages: List<ConversationMessage>, activeRunId: String?, runlessWorkActive: Boolean = false): Set<String> {
+    val lastByResponse = HashMap<String, String>()
+    var runlessKey = "runless"
+    messages.forEach {
+        if (it.role == "user") runlessKey = "runless:${it.id}"
+        else if (it.role == "assistant" && !it.asyncDelivery) lastByResponse[it.runId ?: runlessKey] = it.id
+    }
+    val answers = lastByResponse.values.toHashSet()
     return buildSet {
         entries.forEachIndexed { index, entry ->
             val message = (entry as? ConversationEntry.Message)?.message ?: return@forEachIndexed
             val show = if (message.role == "user") (entries.getOrNull(index + 1) as? ConversationEntry.Message)?.message?.role != "user"
-            else !message.streaming && (activeRunId == null || (message.runId != null && message.runId != activeRunId)) &&
-                message.id == lastAssistantByRun[message.runId]
+            else !message.streaming && (if (message.runId == null) !runlessWorkActive else message.runId != activeRunId) &&
+                message.id in answers
             if (show) add(message.id)
         }
     }

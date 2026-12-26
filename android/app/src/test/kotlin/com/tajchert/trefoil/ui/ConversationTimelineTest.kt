@@ -27,6 +27,16 @@ class ConversationTimelineTest {
         val folded = foldConversationTimeline(entries, runs = listOf(ConversationRun("r", "completed")))
         assertTrue(folded.any { it is ConversationEntry.Message && it.message.id == "artifact" })
     }
+    @Test fun repliesWithoutARunEachAnswerTheMessageAboveThem() {
+        val messages = listOf(ConversationMessage("u1", "user", "One"), ConversationMessage("a1", "assistant", "First"),
+            ConversationMessage("u2", "user", "Two"), ConversationMessage("a2", "assistant", "Second"),
+            ConversationMessage("note", "assistant", "By the way", asyncDelivery = true))
+        val entries = conversationTimeline(messages, emptyList())
+        assertEquals(setOf("u1", "a1", "u2", "a2"), messageMetadataIds(entries, messages, null))
+        // An unrelated active run does not hide imported replies; runless work still writing does.
+        assertEquals(setOf("u1", "a1", "u2", "a2"), messageMetadataIds(entries, messages, "r"))
+        assertEquals(setOf("u1", "u2"), messageMetadataIds(entries, messages, null, runlessWorkActive = true))
+    }
     @Test fun everyFinalAnswerStaysOutOfTheFoldWhileOtherPhasesFold() {
         fun message(id: String, phase: String?, ordinal: Int) = ConversationMessage(id, "assistant", id, runId = "r", ordinal = ordinal, phase = phase)
         val entries = conversationTimeline(listOf(message("note", "commentary", 0), message("first", "final_answer", 2), message("part", "partial_answer", 3),

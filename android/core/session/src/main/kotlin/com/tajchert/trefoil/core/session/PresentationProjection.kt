@@ -505,6 +505,7 @@ internal fun conversationMessages(projection: JsonObject, items: List<JsonObject
             runAttemptId = item?.let(resolveAttempt),
             inputIntent = message.optionalText("inputIntent") ?: item?.optionalText("inputIntent"),
             phase = item?.takeIf { it.string("type") == "assistant_message" }?.optionalText("phase"),
+            asyncDelivery = item?.takeIf { it.string("type") == "assistant_message" }?.optionalText("delivery") == "async",
             linkedSender = message["linkedSender"] is JsonObject || item?.get("linkedSender") is JsonObject,
             linkedSenderEnvironmentId = ((message["linkedSender"] ?: item?.get("linkedSender")) as? JsonObject)?.optionalText("environmentId"),
             attachments = ((message["attachments"] as? JsonArray) ?: (item?.get("attachments") as? JsonArray)).orEmpty().mapNotNull { element ->

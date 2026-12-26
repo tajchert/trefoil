@@ -119,6 +119,8 @@ data class ConversationMessage(
     val linkedSenderEnvironmentId: String? = null,
     /** Assistant messages only: T3 `phase` (`commentary`, `partial_answer`, `final_answer`), when the provider reports one. */
     val phase: String? = null,
+    /** Assistant messages only: T3 `delivery == "async"`, a note sent outside the response; never its answer. */
+    val asyncDelivery: Boolean = false,
 )
 data class ToolActivity(
     val id: String, val title: String, val detail: String = "",
