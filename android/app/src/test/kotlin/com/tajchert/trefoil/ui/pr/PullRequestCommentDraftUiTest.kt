@@ -17,7 +17,10 @@ import com.tajchert.trefoil.core.model.PrPanelState
 import com.tajchert.trefoil.core.model.PrState
 import com.tajchert.trefoil.core.model.PullRequestKey
 import com.tajchert.trefoil.core.model.ThreadPullRequest
+import com.tajchert.trefoil.core.session.PullRequestActions
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,6 +37,7 @@ class PullRequestCommentDraftUiTest {
     private var number by mutableStateOf(1)
     private var shown by mutableStateOf(true)
     private var pending by mutableStateOf<PendingPrAction?>(null)
+    private var sends = 0
 
     private fun key(number: Int) = PullRequestKey("p", "github.com", "o/r", number)
     private fun text(number: Int = 1, environment: String = "env") = drafts.of(environment, key(number)).text
@@ -45,7 +49,7 @@ class PullRequestCommentDraftUiTest {
             if (shown) PullRequestPanelContent(
                 link = link, panel = PrPanelState(detail = detail, pendingAction = pending, answered = true),
                 env = PrPanelEnv(true, 0, PrActionsModel(comment = true), PrFilesState()),
-                section = section, onSection = {}, handlers = PrActionHandlers({ _, _ -> }, {}), onLoadMore = {}, onRetryFiles = {},
+                section = section, onSection = {}, handlers = PrActionHandlers({ _, _ -> }, { sends++ }), onLoadMore = {}, onRetryFiles = {},
                 commentDraft = drafts.of("env", key(number)),
             )
         }
@@ -77,17 +81,44 @@ class PullRequestCommentDraftUiTest {
         assertEquals("", text(environment = "other"))
     }
 
-    @Test fun sentCommentClearsItsDraftOnceAndARejectedOneKeepsIt() {
+    private fun comment(startedAtMillis: Long, outcome: PrActionOutcome) =
+        change { pending = PendingPrAction(PrActionKind.Comment, startedAtMillis, outcome) }
+
+    @Test fun onlyAPostedCommentClearsItsDraftAndOnlyOnce() {
         setPanel()
         type("Refused")
-        change { pending = PendingPrAction(PrActionKind.Comment, 1, PrActionOutcome.Rejected("no")) }
+        comment(1, PrActionOutcome.Sending)
         assertEquals("Refused", text())
-        change { pending = PendingPrAction(PrActionKind.Comment, 2, PrActionOutcome.Done) }
+        comment(1, PrActionOutcome.Rejected("no"))
+        assertEquals("Refused", text())
+        comment(2, PrActionOutcome.Sending)
+        comment(2, PrActionOutcome.Rejected(PullRequestActions.COMMENT_MAY_HAVE_POSTED))
+        assertEquals("Refused", text())
+        change { pending = null } // not sent
+        assertEquals("Refused", text())
+        comment(3, PrActionOutcome.Sending)
+        comment(3, PrActionOutcome.Done)
         assertEquals("", text())
         type("Next one")
         // The sent comment's outcome stays in the panel; coming back to it must not clear the new text.
         change { section = PrSection.Checks }
         change { section = PrSection.Actions }
         assertEquals("Next one", text())
+        assertEquals("keeping a draft never sends it", 0, sends)
+    }
+
+    @Test fun onlyDraftsWithTextAreKeptAndAForgottenMachinesAreDropped() {
+        val empty = drafts.of("env", key(1))
+        assertNotSame(empty, drafts.of("env", key(1)))
+        empty.text = "a"
+        assertSame(empty, drafts.of("env", key(1)))
+        empty.text = ""
+        assertNotSame(empty, drafts.of("env", key(1)))
+        // The composer still holds the dropped draft: typing again keeps it.
+        empty.text = "b"
+        drafts.of("other", key(1)).text = "c"
+        drafts.forget("env")
+        assertEquals("", text())
+        assertEquals("c", text(environment = "other"))
     }
 }

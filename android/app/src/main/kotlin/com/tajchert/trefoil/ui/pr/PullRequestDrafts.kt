@@ -11,17 +11,24 @@ import com.tajchert.trefoil.core.model.PullRequestKey
 
 /** The unsent comment of one pull request. It is user content: kept in memory only and never logged. */
 @Stable
-internal class PrCommentDraft {
-    var text by mutableStateOf("")
+internal class PrCommentDraft(private val onText: (PrCommentDraft) -> Unit = {}) {
+    private var value by mutableStateOf("")
     private var takenAtMillis: Long? = null
 
+    var text: String
+        get() = value
+        set(new) {
+            value = new
+            onText(this)
+        }
+
     /**
-     * The draft leaves once the session has taken the comment (sending, done, or uncertain: a resend would double-post). A rejected or
-     * unsent comment keeps its text so it can be fixed and sent again by the user. One comment clears the draft once: its outcome stays in
-     * the panel, and must not clear what the user writes afterwards.
+     * The draft leaves only once the comment is known to be posted. While it is sending, and after a rejected, unsent or uncertain
+     * outcome, the text stays so the user can fix it or send it again; nothing here ever sends. One comment clears the draft once: its
+     * outcome stays in the panel, and must not clear what the user writes afterwards.
      */
     fun onPending(pending: PendingPrAction?) {
-        if (pending?.kind != PrActionKind.Comment || pending.outcome is PrActionOutcome.Rejected) return
+        if (pending?.kind != PrActionKind.Comment || pending.outcome != PrActionOutcome.Done) return
         if (pending.startedAtMillis == takenAtMillis) return
         takenAtMillis = pending.startedAtMillis
         text = ""
@@ -30,10 +37,18 @@ internal class PrCommentDraft {
 
 /**
  * Comment drafts by environment and pull request, so one survives a section switch, closing the panel and opening another pull request.
- * Held by the ViewModel; used from the main thread only.
+ * Only drafts with text are kept. Held by the ViewModel; used from the main thread only.
  */
 class PullRequestCommentDrafts {
     private val drafts = HashMap<Pair<String?, PullRequestKey>, PrCommentDraft>()
 
-    internal fun of(environmentId: String?, key: PullRequestKey): PrCommentDraft = drafts.getOrPut(environmentId to key) { PrCommentDraft() }
+    internal fun of(environmentId: String?, key: PullRequestKey): PrCommentDraft {
+        val id = environmentId to key
+        return drafts[id] ?: PrCommentDraft { if (it.text.isEmpty()) drafts.remove(id) else drafts[id] = it }
+    }
+
+    /** Drops a forgotten machine's drafts. */
+    internal fun forget(environmentId: String) {
+        drafts.keys.removeAll { it.first == environmentId }
+    }
 }

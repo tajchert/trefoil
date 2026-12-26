@@ -14,12 +14,25 @@ private const val COLLAPSED_ROW = -1
 
 internal class DiffScrollSlot(var anchor: DiffAnchor? = null)
 
-/** One [DiffScrollSlot] per environment, thread and turn. Held by the ViewModel; used from the main thread only. */
+private const val MAX_SCROLL_SLOTS = 32
+
+/**
+ * One [DiffScrollSlot] per environment, thread and turn, for the last [MAX_SCROLL_SLOTS] used. Held by the ViewModel; used from the
+ * main thread only.
+ */
 class ChangesScrollMemory {
-    private val slots = HashMap<Triple<String?, String?, Int>, DiffScrollSlot>()
+    private val slots = object : LinkedHashMap<Triple<String?, String?, Int>, DiffScrollSlot>(16, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Triple<String?, String?, Int>, DiffScrollSlot>?) =
+            size > MAX_SCROLL_SLOTS
+    }
 
     internal fun slot(environmentId: String?, threadId: String?, turnCount: Int): DiffScrollSlot =
         slots.getOrPut(Triple(environmentId, threadId, turnCount)) { DiffScrollSlot() }
+
+    /** Drops a forgotten machine's places. */
+    internal fun forget(environmentId: String) {
+        slots.keys.removeAll { it.first == environmentId }
+    }
 }
 
 /** The anchor of the viewer's list item [itemIndex]; null above the first file and below the last one. */

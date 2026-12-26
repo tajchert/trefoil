@@ -77,6 +77,11 @@ class AgentAwarenessTest {
         assertEquals(AwarenessPhase.Failed, phase(thread(status = "failed").copy(latestRunStopRequested = true)))
     }
 
+    @Test fun aQuietScheduledCheckIsSilentButItsFailureIsNot() {
+        assertNull(phase(thread(status = "completed").copy(latestRunQuiet = true)))
+        assertEquals(AwarenessPhase.Failed, phase(thread(status = "failed").copy(latestRunQuiet = true)))
+    }
+
     @Test fun settledOverrideHidesTerminalAndMonitorHeldWorkButNotBackgroundHeldOrLiveWork() {
         fun settled(row: ThreadSummary) = phase(row.copy(settledOverride = "settled"))
         assertNull(settled(thread(status = "completed")))

@@ -1522,6 +1522,8 @@ class TrefoilViewModel internal constructor(
         attachments.forget(environment.id)
         composerDraftStore.clearEnvironment(environment.id)
         pastedKeys.clear(environment.id)
+        pullRequestCommentDrafts.forget(environment.id)
+        changesScrollMemory.forget(environment.id)
         RecentSearchStore.get(getApplication()).clear(environment.id)
         if (drafts.environmentId == environment.id || state.value.environment?.id == environment.id) clearDraft()
         if (selectedEnvironment?.id == environment.id || state.value.environment?.id == environment.id) { cancelSsh(); keepAliveLatched = true; agentAlerts.cancelAll() }

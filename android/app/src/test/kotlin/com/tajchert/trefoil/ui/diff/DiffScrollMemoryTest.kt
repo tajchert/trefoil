@@ -15,6 +15,8 @@ import com.tajchert.trefoil.core.model.DiffRow
 import com.tajchert.trefoil.core.model.ThreadCheckpoint
 import com.tajchert.trefoil.ui.TrefoilTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
@@ -78,6 +80,23 @@ class DiffScrollMemoryTest {
         compose.runOnIdle { shown = false }
         compose.waitForIdle()
         assertEquals(DiffAnchor("src/b.ts", 101, 0), slot.anchor)
+    }
+
+    @Test fun onlyRecentPlacesAreKeptAndAForgottenMachinesAreDropped() {
+        val memory = ChangesScrollMemory()
+        val used = memory.slot("env", "t", 1)
+        val idle = memory.slot("env", "t", 2)
+        val other = memory.slot("other", "t", 1)
+        repeat(30) {
+            memory.slot("env", "t", 100 + it)
+            memory.slot("env", "t", 1)
+            memory.slot("other", "t", 1)
+        }
+        assertSame(used, memory.slot("env", "t", 1))
+        assertNotSame(idle, memory.slot("env", "t", 2))
+        memory.forget("env")
+        assertNotSame(used, memory.slot("env", "t", 1))
+        assertSame(other, memory.slot("other", "t", 1))
     }
 
     private companion object { const val LINES = 200 }

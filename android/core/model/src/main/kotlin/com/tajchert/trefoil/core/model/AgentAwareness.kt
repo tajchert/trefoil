@@ -425,7 +425,8 @@ private fun awarenessOf(thread: ThreadSummary, childKind: String?, includeSideCh
     } ?: return null
     // Like a local subagent's, a linked environment's delegated task reports its outcome through its parent (T3 49c42d9467).
     if (thread.delegatedFrom != null && (phase == AwarenessPhase.Completed || phase == AwarenessPhase.Failed)) return null
-    if (phase == AwarenessPhase.Completed && thread.latestRunStopRequested) return null
+    // A stopped run, or a scheduled check that said nothing, has no result to announce.
+    if (phase == AwarenessPhase.Completed && (thread.latestRunStopRequested || thread.latestRunQuiet)) return null
     if (thread.settledOverride == "settled" && !thread.completionHeldBackgroundWork &&
         (phase == AwarenessPhase.Completed || phase == AwarenessPhase.Failed || (phase == AwarenessPhase.Running && runStatus == "completed"))
     ) return null
