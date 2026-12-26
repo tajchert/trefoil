@@ -334,6 +334,7 @@ Follows T3 Code `1cb8aa630f83` (nightly `0.1.19-nightly.20261226.6820`); the pre
 
 - **Sync and connection:** the thread list resumes only against the event log it came from. A thread the server cannot read fails alone, with the server's reason and Retry, instead of dropping the connection. A silent remote socket is given up after a limit that follows the link's round trip. A machine that answers with an error is no longer called unreachable. A quiet scheduled check keeps an unread report unread.
 - **Transcript:** actions on every imported reply; Steer, Cancelled and Not sent labels; turn times that hold with paged history; pending secret cards stay last; structured file reads show text; an HTML render that keeps growing is held.
+- **Commands:** an expanded running command shows its live output on servers with `commandOutputStreaming` (the last 16k characters, plain text; tested against fixtures only). Truncated output says so and copies its log path. Provider retries show their attempt and wait.
 - **Pull requests and diffs:** comment drafts and the Changes scroll position survive leaving the screen, in memory only. Unresolved threads block a GitLab merge.
 - **Notifications:** a finished side chat notifies.
 - **Providers and rules:** GitHub Copilot, current changed-file kinds, command wrappers, model versions, overage limits, HEIC with a generic MIME type.
