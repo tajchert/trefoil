@@ -3148,13 +3148,14 @@ class T3Client(
     private val commandOutputStreams: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /**
      * Follows the connection and the open conversation: while [target] shows there is one subscription per connection, and
-     * none otherwise. A stream the server ends or rejects is not retried on that connection, and touches nothing else.
+     * none otherwise. A stream the server ends or rejects touches nothing else and is not retried until the flow is
+     * collected again. Off the caller's thread: opening and closing it wait for [lifecycleLock].
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun commandOutput(target: CommandOutputTarget): Flow<CommandOutput> =
         state.map { if (it.showsCommandOutput(target)) generation else null }.distinctUntilChanged()
             .flatMapLatest { epoch -> if (epoch == null) emptyFlow() else commandOutputStream(target, epoch) }
-            .transformWhile { emit(it); it.running }
+            .transformWhile { emit(it); it.running }.buffer(Channel.CONFLATED).flowOn(Dispatchers.Default)
     private fun commandOutputStream(target: CommandOutputTarget, epoch: Long): Flow<CommandOutput> = callbackFlow<CommandOutput> {
         fun current() = epoch == generation && socket != null && state.value.showsCommandOutput(target)
         val id = serial.incrementAndGet().toString()
