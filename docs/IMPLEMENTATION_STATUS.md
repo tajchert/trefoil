@@ -327,3 +327,15 @@ A paste into a thread's composer that holds a known API key shape is kept out of
 - `PastedKeysController` holds the keys in memory only and stores each once, as a counted mutation. A refusal or an unknown outcome keeps the card; nothing is resent or put in the draft without a tap. Sending, dictation and the `/` and `$` menus wait for the choice. The keys belong to the machine and thread they were pasted in: leaving it stops the keys not yet saved. "Remove" drops them and leaves the draft as it is. If the app's process ends first, the key has to be pasted again; the other words stay.
 - As on T3 mobile, not offered in a new thread's first message or in typed answers. Not supported: secret provider references and adding a secret by hand.
 - Tests: `PastedSecretsTest`, `PastedSecretSessionTest`, `PastedKeysControllerTest`, `PastedKeysUiTest`; previews `PastedKeysScreenshots`.
+
+## Catch-up with T3 Code 0.1.19 nightly (unreleased)
+
+Follows T3 Code `1cb8aa630f83` (nightly `0.1.19-nightly.20261226.6820`); the previous pin was `513119bf6`. No RPC was removed or renamed in between, so older servers keep working.
+
+- **Sync and connection:** the thread list resumes only against the event log it came from. A thread the server cannot read fails alone, with the server's reason and Retry, instead of dropping the connection. A silent remote socket is given up after a limit that follows the link's round trip. A machine that answers with an error is no longer called unreachable. A quiet scheduled check keeps an unread report unread.
+- **Transcript:** actions on every imported reply; Steer, Cancelled and Not sent labels; turn times that hold with paged history; pending secret cards stay last; structured file reads show text; an HTML render that keeps growing is held.
+- **Pull requests and diffs:** comment drafts and the Changes scroll position survive leaving the screen, in memory only. Unresolved threads block a GitLab merge.
+- **Notifications:** a finished side chat notifies.
+- **Providers and rules:** GitHub Copilot, current changed-file kinds, command wrappers, model versions, overage limits, HEIC with a generic MIME type.
+
+Not ported: pairing links and connected clients, provider management, adding or editing MCP servers, editing model lists, new thread in a group.
