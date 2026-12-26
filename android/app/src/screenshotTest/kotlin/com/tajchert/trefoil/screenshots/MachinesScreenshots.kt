@@ -100,6 +100,11 @@ private fun PairShot(dark: Boolean = false, privateHttp: Boolean = true) =
 @PreviewTest @Preview(showBackground = true, widthDp = 1280, heightDp = 800)
 @Composable fun Machines_Chooser_Full() = MachinesShot(ShellFixtures.saved, ShellFixtures.nothingConnected(), probes = chooserProbes)
 
+/** The laptop's server answered with an internal error; the home lab does not answer at all. */
+@PreviewTest @Preview(showBackground = true, widthDp = 411, heightDp = 720)
+@Composable fun Machines_ServerError_Phone() = MachinesShot(listOf(ScreenshotFixtures.laptop, ShellFixtures.homeLab), ShellFixtures.nothingConnected(), back = true,
+    probes = mapOf(ScreenshotFixtures.laptop.id to MachineProbe.ServerError, ShellFixtures.homeLab.id to MachineProbe.Unreachable))
+
 @PreviewTest @Preview(showBackground = true, widthDp = 1280, heightDp = 800)
 @Composable fun Machines_FirstRun_Full() = MachinesShot(emptyList(), ShellFixtures.nothingConnected())
 

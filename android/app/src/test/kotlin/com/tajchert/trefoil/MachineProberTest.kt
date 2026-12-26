@@ -47,6 +47,10 @@ class MachineProberTest {
         assertEquals(MachineProbe.NeedsAttention to listOf(RouteKind.Lan, RouteKind.Public, RouteKind.Tunnel), probe(mapOf(RouteKind.Lan to MachineProbe.NeedsAttention)))
         assertEquals(MachineProbe.Online, probe(mapOf(RouteKind.Lan to MachineProbe.NeedsAttention, RouteKind.Tunnel to MachineProbe.Online)).first)
         assertEquals(MachineProbe.Unreachable, probe(emptyMap()).first)
+        // A server that answered with an error is not "unreachable", but anything that needs the user or works still wins.
+        assertEquals(MachineProbe.ServerError to listOf(RouteKind.Lan, RouteKind.Public, RouteKind.Tunnel), probe(mapOf(RouteKind.Lan to MachineProbe.ServerError)))
+        assertEquals(MachineProbe.Online, probe(mapOf(RouteKind.Lan to MachineProbe.ServerError, RouteKind.Tunnel to MachineProbe.Online)).first)
+        assertEquals(MachineProbe.NeedsAttention, probe(mapOf(RouteKind.Lan to MachineProbe.ServerError, RouteKind.Tunnel to MachineProbe.NeedsAttention)).first)
         // A dead LAN address only gets its short budget before the tunnel is asked.
         assertEquals(MachineProbe.Online, probeRoutes(listOf(lan, tunnel)) { if (it.kind == RouteKind.Lan) awaitCancellation() else MachineProbe.Online })
     }
@@ -81,6 +85,7 @@ class MachineProberTest {
         assertEquals(MachineProbe.Online, MachineProber({ _, _ -> MachineProbe.Online }, { _, _ -> opened = true; FakeTunnel() }).probe(machine, emptyList()))
         assertFalse(opened)
         assertEquals(MachineProbe.Unknown, MachineProber({ _, _ -> MachineProbe.Unreachable }, { _, _ -> error("unused") }).probe(machine, emptyList()))
+        assertEquals(MachineProbe.ServerError, MachineProber({ _, _ -> MachineProbe.ServerError }, { _, _ -> error("unused") }).probe(machine, emptyList()))
     }
 
     @Test fun sshLoginFailureFallsBackToTheTunnelButATokenRejectionIsDecisive() = runBlocking {

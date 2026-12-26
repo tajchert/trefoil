@@ -119,7 +119,7 @@ class MachinesRenderTest {
         assertEquals(MachineStatus.Reachable, machineStatus(laptop, connected, probes))
         assertEquals(MachineStatus.Unknown, machineStatus(server, connected, probes))
         mapOf(MachineProbe.Unknown to MachineStatus.Unknown, MachineProbe.Checking to MachineStatus.Checking, MachineProbe.Online to MachineStatus.Reachable,
-            MachineProbe.Unreachable to MachineStatus.Unreachable, MachineProbe.AuthFailed to MachineStatus.AuthFailed,
+            MachineProbe.Unreachable to MachineStatus.Unreachable, MachineProbe.ServerError to MachineStatus.ServerError, MachineProbe.AuthFailed to MachineStatus.AuthFailed,
             MachineProbe.NeedsAttention to MachineStatus.NeedsAttention).forEach { (probe, status) -> assertEquals(status, probe.status()) }
         val c = TrefoilDark
         assertEquals(c.green, MachineStatus.Reachable.color(c)); assertEquals(c.amber, MachineStatus.Checking.color(c))

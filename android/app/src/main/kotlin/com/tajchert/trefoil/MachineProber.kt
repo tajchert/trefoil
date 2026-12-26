@@ -11,13 +11,15 @@ interface ProbeTunnel { val baseUrl: String; fun close() }
 /**
  * Tries [routes] in order with [single] (a one-address probe): the first [MachineProbe.Online] wins, an
  * [MachineProbe.AuthFailed] is decisive (the token is the same on every route) and stops, and an identity mismatch or
- * blocked address ([MachineProbe.NeedsAttention]) moves on but is reported if no route ends up online. Each route gets
+ * blocked address ([MachineProbe.NeedsAttention]) moves on but is reported if no route ends up online, then a server that
+ * answered with an error ([MachineProbe.ServerError]). Each route gets
  * [preflightTimeoutMillis]-sized budget (Lan/Tailnet 3 s, others [publicTimeoutMillis]) so a dead LAN address cannot
  * starve the tunnel ([probeRouteTimeoutMillis]). Adapter over the single-route `EnvironmentProbe.probe`; the session's multi-route probe has the
  * same contract and may replace it.
  */
 suspend fun probeRoutes(routes: List<EnvironmentRoute>, publicTimeoutMillis: Long = PROBE_PUBLIC_TIMEOUT_MS, single: suspend (EnvironmentRoute) -> MachineProbe): MachineProbe {
     var attention = false
+    var serverError = false
     for (route in routes) {
         val timeout = probeRouteTimeoutMillis(route.kind, publicTimeoutMillis)
         val result = try { withTimeoutOrNull(timeout) { single(route) } ?: MachineProbe.Unreachable }
@@ -26,10 +28,11 @@ suspend fun probeRoutes(routes: List<EnvironmentRoute>, publicTimeoutMillis: Lon
         when (result) {
             MachineProbe.Online, MachineProbe.AuthFailed -> return result
             MachineProbe.NeedsAttention -> attention = true
+            MachineProbe.ServerError -> serverError = true
             else -> {}
         }
     }
-    return if (attention) MachineProbe.NeedsAttention else MachineProbe.Unreachable
+    return if (attention) MachineProbe.NeedsAttention else if (serverError) MachineProbe.ServerError else MachineProbe.Unreachable
 }
 
 internal const val PROBE_PUBLIC_TIMEOUT_MS = 8_000L
@@ -87,8 +90,8 @@ class MachineProber(
             if (result == MachineProbe.Online || result == MachineProbe.AuthFailed) return result
             results += result
         }
-        // Nothing online: report what needs the user first (SSH login, then identity/trust, then missing credentials).
-        return listOf(MachineProbe.AuthFailed, MachineProbe.NeedsAttention, MachineProbe.Unknown).firstOrNull { it in results } ?: MachineProbe.Unreachable
+        // Nothing online: report what needs the user first (SSH login, then identity/trust), then a server error, then missing credentials.
+        return listOf(MachineProbe.AuthFailed, MachineProbe.NeedsAttention, MachineProbe.ServerError, MachineProbe.Unknown).firstOrNull { it in results } ?: MachineProbe.Unreachable
     }
 
     /** Second: true when the T3 server itself rejected the token (decisive for every route), not the SSH login. */

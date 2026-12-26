@@ -50,11 +50,12 @@ class EnvironmentProbe(
     /**
      * Probes [routes] in order (`Ssh` placeholders are skipped; the caller opens SSH itself). The first `Online`
      * wins and `AuthFailed` stops, since the token belongs to the host. An identity mismatch or blocked address
-     * moves on but is reported as `NeedsAttention` when no route is online. Local and Tailnet routes get at most
-     * 3 s each; an empty plan is `Unknown`.
+     * moves on but is reported as `NeedsAttention` when no route is online; failing that, a route whose server answered
+     * with an error is reported as `ServerError`. Local and Tailnet routes get at most 3 s each; an empty plan is `Unknown`.
      */
     suspend fun probe(environment: SavedEnvironment, routes: List<EnvironmentRoute>): RouteProbe {
         var attention: EnvironmentRoute? = null
+        var serverError: EnvironmentRoute? = null
         var tried = false
         for (route in routes) {
             if (route.kind == RouteKind.Ssh) continue
@@ -64,11 +65,13 @@ class EnvironmentProbe(
                 MachineProbe.Online -> return RouteProbe(MachineProbe.Online, route)
                 MachineProbe.AuthFailed -> return RouteProbe(MachineProbe.AuthFailed, route)
                 MachineProbe.NeedsAttention -> if (attention == null) attention = route
+                MachineProbe.ServerError -> if (serverError == null) serverError = route
                 else -> Unit
             }
         }
         return when {
             attention != null -> RouteProbe(MachineProbe.NeedsAttention, attention)
+            serverError != null -> RouteProbe(MachineProbe.ServerError, serverError)
             tried -> RouteProbe(MachineProbe.Unreachable, null)
             else -> RouteProbe(MachineProbe.Unknown, null)
         }
@@ -80,6 +83,7 @@ class EnvironmentProbe(
             try {
                 val (info, descriptorStatus) = get(Request.Builder().url(base.resolve("/.well-known/t3/environment")!!).build())
                     ?: return@withTimeoutOrNull MachineProbe.Unreachable
+                if (descriptorStatus == 500) return@withTimeoutOrNull MachineProbe.ServerError
                 if (descriptorStatus != 200 || info == null) return@withTimeoutOrNull MachineProbe.Unreachable
                 if (info["orchestrationProtocolVersion"]?.jsonPrimitive?.intOrNull != 2 ||
                     info["environmentId"]?.jsonPrimitive?.contentOrNull != environment.id) return@withTimeoutOrNull MachineProbe.NeedsAttention
@@ -109,6 +113,7 @@ class EnvironmentProbe(
                     ?: return@withTimeoutOrNull MachineProbe.Unreachable
                 when {
                     status == 401 || status == 403 -> MachineProbe.AuthFailed
+                    status == 500 -> MachineProbe.ServerError
                     status != 200 -> MachineProbe.Unreachable
                     session?.get("authenticated")?.jsonPrimitive?.booleanOrNull == true -> MachineProbe.Online
                     else -> MachineProbe.AuthFailed

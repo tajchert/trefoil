@@ -73,6 +73,22 @@ class EnvironmentProbeTest {
         assertEquals(MachineProbe.Unreachable, EnvironmentProbe(timeoutMillis = 2_000).probe(closed))
     }
 
+    @Test fun aHostThatAnswersWithAnInternalErrorIsNotUnreachable() = runBlocking {
+        server.enqueue(json("oops", 500))
+        assertEquals(MachineProbe.ServerError, EnvironmentProbe().probe(environment()))
+        server.enqueue(json(descriptor)); server.enqueue(json("oops", 500))
+        assertEquals("the session check failed inside the server", MachineProbe.ServerError, EnvironmentProbe().probe(environment()))
+        // A proxy answers these for a server that is not running.
+        for (status in listOf(502, 503, 504, 530)) {
+            server.enqueue(json("oops", status))
+            assertEquals("$status", MachineProbe.Unreachable, EnvironmentProbe().probe(environment()))
+        }
+        val route = EnvironmentRoute(RouteKind.Public, server.url("/").toString(), RouteSource.Paired)
+        val dead = EnvironmentRoute(RouteKind.Lan, "http://127.0.0.1:1/", RouteSource.Learned)
+        server.enqueue(json("oops", 500))
+        assertEquals("a dead route after it does not hide the error", EnvironmentProbe.RouteProbe(MachineProbe.ServerError, route), EnvironmentProbe(timeoutMillis = 2_000).probe(environment(), listOf(route, dead)))
+    }
+
     @Test fun identityChangeNeedsAttentionWithoutSendingToken() = runBlocking {
         server.enqueue(json(descriptor.replace("env-1", "someone-else")))
         assertEquals(MachineProbe.NeedsAttention, EnvironmentProbe().probe(environment()))

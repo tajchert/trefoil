@@ -967,8 +967,10 @@ enum class MachineProbe {
     Checking,
     /** The saved credentials were accepted. */
     Online,
-    /** No answer in time, network failure, or an unexpected server error. */
+    /** No answer in time, network failure, or an unexpected status, such as a proxy's 502 for a server that is not running. */
     Unreachable,
+    /** The server is running and answered with an internal error (HTTP 500; T3 `server_error`). */
+    ServerError,
     /** The server answered and rejected the saved credentials. */
     AuthFailed,
     /** Blocked locally or needs a user decision: URL policy, untrusted or changed SSH host key, identity change. */
