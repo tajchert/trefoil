@@ -74,7 +74,13 @@ private fun isPathWord(text: String, wordStart: Int, cursor: Int): Boolean {
 
 private fun isCurrencySymbol(codePoint: Int) = Character.getType(codePoint) == Character.CURRENCY_SYMBOL.toInt()
 
-private val CURRENCY_AMOUNT = Regex("""^\.?[0-9][0-9,._]*(?:[kKmMbBtT]|[eE][0-9]+)?[.,;:!?)]*$""")
+// T3 `CURRENCY_AMOUNT_QUERY`: any script's digits, ranges, `mn`/`bn`/`tn`, rates and the punctuation around them.
+// The lookahead stops a long run of separators from being retried at every length.
+private const val AMOUNT = """\p{Nd}[\p{Nd},._٫٬]*(?![\p{Nd},._٫٬])(?:[kK]|[mMbBtT]n?|[eE]\p{Nd}+)?"""
+private val CURRENCY_AMOUNT = Regex(
+    """^[.٫]?$AMOUNT(?:[-–]\p{Sc}?(?:$AMOUNT)?)?(?:\+[A-Za-z]*|%)?(?:/(?:\p{Nd}+(?:[.٫]\p{Nd}+)?)?[A-Za-z]*)*""" +
+        """[.,;:!?\p{Pe}*~"'«“‘‹’”»›…]*$""",
+)
 
 /** `$5`, `€9.99` and `$10k` are money, not skills, including the punctuation prose puts after one (`$10k.`, `($5)`). */
 internal fun isCurrencyAmountQuery(query: String): Boolean = CURRENCY_AMOUNT.matches(query)

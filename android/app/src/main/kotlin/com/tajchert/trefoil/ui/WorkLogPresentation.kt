@@ -194,8 +194,16 @@ internal fun commandProgramName(command: String): String? {
     for (segment in shellSegments(withoutShellWrapper(command)) ?: return null) {
         val tokens = shellTokens(segment) ?: return null
         var index = 0
-        while (index < tokens.size && (envAssignment.matches(tokens[index]) || tokens[index] in commandPrefixes ||
-                (tokens[index].startsWith("-") && index > 0 && tokens[index - 1] in commandPrefixes))) index++
+        var prefix: String? = null
+        while (index < tokens.size) {
+            val word = tokens[index]
+            index += when {
+                envAssignment.matches(word) -> 1
+                word in commandPrefixes -> { prefix = word; 1 }
+                prefix != null && word.startsWith("-") -> if (prefixValueOptions[prefix]?.matches(word) == true) 2 else 1
+                else -> break
+            }
+        }
         val token = tokens.getOrNull(index) ?: continue
         if (token in navigationCommands) continue
         val program = token.split('/', '\\').last().removeSuffix(".exe").removeSuffix(".EXE")
@@ -285,6 +293,11 @@ private val t3Tools: Map<String, T3Tool> = buildMap {
     tool("device_open", WorkAction.Device, "Open|Opening|Opened|a device in the Device panel")
     tool("device_screenshot", WorkAction.Device, "Take a screenshot of|Taking a screenshot of|Took a screenshot of|the device")
     tool("device_close", WorkAction.Device, "Close|Closing|Closed|a device")
+    tool("schedule_task", WorkAction.Other, "Schedule|Scheduling|Scheduled|a task")
+    tool("list_scheduled_tasks", WorkAction.Other, "List|Listing|Listed|scheduled tasks")
+    tool("update_scheduled_task", WorkAction.Other, "Update|Updating|Updated|a scheduled task")
+    tool("delete_scheduled_task", WorkAction.Other, "Delete|Deleting|Requested deletion of|a scheduled task")
+    tool("run_scheduled_task_now", WorkAction.Other, "Run|Running|Requested a run of|a scheduled task")
 }
 
 private val t3ServerAliases = setOf("t3-code", "t3_code", "t3code", "t3-code-direct", "t3_code_direct")
@@ -300,7 +313,14 @@ private val ToolActivity.t3Tool: T3Tool? get() {
     val name = mcpToolName.find(label)?.let { match -> match.groupValues[2].takeIf { match.groupValues[1].lowercase() in t3ServerAliases } }
         ?: namespacedToolName.find(label)?.groupValues?.get(1)
         ?: label.lowercase().replace(toolNameSeparators, "_")
-    return t3Tools[name]
+    // T3: a `schedule_task` call that names a task updates it.
+    return t3Tools[if (name == "schedule_task" && namesScheduledTask(input)) "update_scheduled_task" else name]
+}
+
+private fun namesScheduledTask(input: String?): Boolean {
+    val fields = input?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() } as? JsonObject ?: return false
+    val id = fields["scheduledTaskId"] ?: (fields["args"] as? JsonObject)?.get("scheduledTaskId")
+    return id != null && id !is JsonNull
 }
 
 /** T3 `resolveT3McpToolPresentation` display name for a status; unknown statuses read as settled. */
@@ -474,7 +494,13 @@ private val sentenceEnd = Regex("""[.?!]["'”’)]?(?=\s)""")
 // region Shell parsing
 
 private val shellPrograms = setOf("bash", "sh", "zsh", "dash", "ksh", "fish")
-private val commandPrefixes = setOf("sudo", "env", "time", "exec", "command", "nohup", "nice", "builtin", "xargs")
+private val commandPrefixes = setOf("sudo", "env", "time", "exec", "command", "nohup", "nice", "builtin", "xargs",
+    "stdbuf", "setsid", "caffeinate", "ionice")
+/** T3 `OPTION_WRAPPERS`: the options of a prefix that take the next word as their value. */
+private val prefixValueOptions = mapOf(
+    "nice" to Regex("""-n|--adjustment"""), "stdbuf" to Regex("""-[ioe]|--(?:input|output|error)"""),
+    "caffeinate" to Regex("""-[dimsu]*[tw]"""), "ionice" to Regex("""-t?[cn]|--class(?:data)?"""),
+)
 private val navigationCommands = setOf("cd", "pushd", "popd", "export", "set", "unset", "source", ".", "true", ":", "wait")
 private val envAssignment = Regex("""^[A-Za-z_][A-Za-z0-9_]*=.*""")
 private val controlCharacters = Regex("""[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]""")

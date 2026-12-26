@@ -42,6 +42,10 @@ class ComposerCommandsTest {
             assertNull(amount, trigger(amount))
         }
         assertTrue(isCurrencyAmountQuery("10k"))
+        for (amount in listOf("40mn", "1.2bn", "3tn", "١٠٠", "١٫٥", "５0", "5-10", "5–$10", "20/mo", "5+", "15%", "10k…", "9’")) {
+            assertTrue(amount, isCurrencyAmountQuery(amount))
+        }
+        assertFalse(isCurrencyAmountQuery("1password"))
         assertFalse(isCurrencyAmountQuery("10kb"))
         assertFalse(isCurrencyAmountQuery(""))
     }

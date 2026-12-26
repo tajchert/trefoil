@@ -9,6 +9,7 @@ private val SCHEME = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
 private val DRIVE = Regex("^[A-Za-z]:/")
 private val PERCENT_ESCAPES = Regex("(?:%[0-9A-Fa-f]{2})+")
 private val EXTENSION = Regex("\\.[A-Za-z0-9_-]+$")
+private val VERSION_SUFFIX = Regex("\\d\\.\\d[^.]*$")
 private val HOSTNAME_TLDS = setOf(
     "com", "net", "org", "io", "dev", "app", "ai", "co", "edu", "gov", "mil", "info", "biz", "xyz", "me", "tv", "gg", "chat",
     "cloud", "site", "online", "tech", "store", "link",
@@ -68,6 +69,8 @@ private fun looksLikeRelativeFile(path: String): Boolean {
     val segments = path.split('/')
     val first = segments.first()
     if (!first.startsWith(".") && first.substringAfterLast('.', "").lowercase() in HOSTNAME_TLDS) return false
+    // T3: a relative name ending in a version (`anthropic/claude-3.5-sonnet`, `bin/python3.12`) is not a file.
+    if (first != "." && first != ".." && VERSION_SUFFIX.containsMatchIn(segments.last())) return false
     if (segments.size > 1) return true
     return first in EXTENSIONLESS_FILES || (EXTENSION.containsMatchIn(first) && first.any { it != '.' })
 }

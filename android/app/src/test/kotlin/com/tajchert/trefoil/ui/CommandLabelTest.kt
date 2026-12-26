@@ -224,6 +224,11 @@ class CommandLabelTest {
         assertRead("a=(one two); cat f", "Read f")
     }
 
+    @Test fun setsidAndIoniceAreSeenThrough() {
+        assertEquals(commandLabel("cat a.kt"), commandLabel("setsid -w cat a.kt"))
+        assertEquals(commandLabel("cat a.kt"), commandLabel("ionice -c 3 -t cat a.kt"))
+    }
+
     @Test fun labelsStayOneBoundedLine() {
         assertSearch("grep 'a\n  b' f", "Searched “a b” in f")
         val long = commandLabel("rg '${"word ".repeat(100)}'")!!.text

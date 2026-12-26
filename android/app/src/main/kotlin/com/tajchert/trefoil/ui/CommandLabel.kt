@@ -688,6 +688,8 @@ private val prefixes = mapOf(
     "timeout" to timeoutPrefix,
     "gtimeout" to timeoutPrefix,
     "caffeinate" to Prefix(Options("dimsu", "tw")),
+    "setsid" to Prefix(Options("cfw", "", "ctty fork wait")),
+    "ionice" to Prefix(Options("t", "cn", "ignore", "class classdata")),
     "stdbuf" to Prefix(Options("", "ioe", "", "input output error")),
     "xargs" to Prefix(Options("0rtx", "nIPLdsE", "null no-run-if-empty verbose", "max-args max-procs max-lines delimiter replace")),
 )

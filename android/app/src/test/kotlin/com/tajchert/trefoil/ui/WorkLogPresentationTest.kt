@@ -100,6 +100,21 @@ class WorkLogPresentationTest {
         assertFalse(preview(output = """{"content":[{"type":"text","text":"$filler \"isError\":true"}],"isError":false}""").displayFailure)
     }
 
+    @Test fun commandProgramNameSkipsProcessWrappersAndTheirValues() {
+        for (command in listOf("stdbuf -o L rg x", "stdbuf -oL rg x", "setsid -f rg x", "caffeinate -i -t 60 rg x", "ionice -c 3 -n 7 rg x", "nice -n 10 rg x")) {
+            assertEquals(command, "rg", commandProgramName(command))
+        }
+    }
+
+    @Test fun scheduledTaskCallsSayWhetherTheyCreateOrUpdate() {
+        fun schedule(input: String?) = ToolActivity("t", "mcp__t3-code__schedule_task", kind = "dynamic_tool", status = "completed", input = input)
+        assertEquals("Scheduled a task", workEntryLabel(schedule("""{"prompt":"x"}""")))
+        assertEquals("Scheduled a task", workEntryLabel(schedule(null)))
+        assertEquals("Updated a scheduled task", workEntryLabel(schedule("""{"scheduledTaskId":"s1"}""")))
+        assertEquals("Updated a scheduled task", workEntryLabel(schedule("""{"args":{"scheduledTaskId":"s1"}}""")))
+        assertEquals("Listed scheduled tasks", workEntryLabel(ToolActivity("l", "mcp__t3-code__list_scheduled_tasks", kind = "dynamic_tool", status = "completed")))
+    }
+
     @Test fun commandProgramNameSkipsNavigationEnvAndWrappers() {
         assertEquals("gradlew", commandProgramName("cd /x; FOO=1 ./gradlew test"))
         assertEquals("npm", commandProgramName("cd app && npm test"))
