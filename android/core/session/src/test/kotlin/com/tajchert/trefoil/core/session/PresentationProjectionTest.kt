@@ -24,6 +24,32 @@ class PresentationProjectionTest {
         assertTrue(threadSummary(fixture("""{"id":"t"}""")).modelOptions.isEmpty())
     }
 
+    @Test fun structuredFileReadsShowTheFileTextInsteadOfJson() {
+        fun read(output: String, extra: String = "") = toolActivities(fixture(
+            """{"turnItems":[{"id":"i","type":"dynamic_tool","status":"completed","toolName":"Read","input":{"path":"/a.kt"},"output":$output$extra}]}""",
+        )).single()
+        val body = "val a = 1\n\n\tval b"
+        val escaped = """val a = 1\n\n\tval b"""
+        listOf(
+            """{"type":"ReadFile","FileContent":{"absolute_path":"/a.kt","raw_output":"$escaped\n","offset":1,"total_lines":4}}""",
+            """{"type":"text","file":{"filePath":"/a.kt","content":"$escaped","startLine":1,"numLines":3,"totalLines":3}}""",
+            """{"content":"$escaped\n","totalLines":4,"fileSize":22}""",
+            """{"message":"<file name=\"/a.kt\" language=\"kotlin\" >\n<content>\n$escaped\n</content>\n</file>"}""",
+        ).forEach { output ->
+            val activity = read(output)
+            assertEquals(output, body, activity.output)
+            assertEquals(body, activity.detail.substringAfter("\n\n"))
+        }
+        assertEquals("plain\ntext", read(""""plain\ntext"""").output)
+        // Unknown shapes, a line count that does not match and unfinished reads stay as they were.
+        listOf(
+            """{"other":1}""",
+            """{"type":"text","file":{"filePath":"/a.kt","content":"x","startLine":1,"numLines":3}}""",
+        ).forEach { assertEquals(it, read(it).output) }
+        val failed = toolActivities(fixture("""{"turnItems":[{"id":"i","type":"dynamic_tool","status":"failed","output":{"content":"x","totalLines":1,"fileSize":1},"input":{"path":"/a"}}]}""")).single()
+        assertTrue(failed.output!!.startsWith("{"))
+    }
+
     @Test fun toolImagesProjectReferencesWithoutBase64AndNormalizeViewedFileUrls() {
         val projection = fixture("""{"visibleTurnItems":[{"position":3,"sourceThreadId":"parent","sourceItemId":"source","item":{"id":"local","type":"dynamic_tool","viewedImagePath":"file:///tmp/a%20b.png","output":[{"type":"image","source":{"type":"base64","media_type":"IMAGE/PNG","data":"SECRET"}},{"type":"image","source":{"type":"url","url":"x"}},{"type":"image","mimeType":"image/svg+xml","data":"svg"}]}}]}""")
         val activity = toolActivities(projection).single()
