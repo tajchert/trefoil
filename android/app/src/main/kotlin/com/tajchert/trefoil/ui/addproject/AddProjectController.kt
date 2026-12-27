@@ -411,36 +411,42 @@ class AddProjectController(
 
     /** Sent once per tap. The server finds the existing scratch project first, so another tap after an unknown outcome adds nothing twice. */
     override fun openScratch() {
-        val before = _state.value
         val snapshot = client.state.value
         val environmentId = snapshot.environment?.id ?: return
-        if (before.scratch[environmentId]?.busy == true) return
-        val refusal = when {
-            environmentId in before.writing -> ADD_PROJECT_BUSY
-            !snapshot.canOpenScratchProject -> ADD_PROJECT_NOT_SENT
-            else -> null
+        var request: ScratchOpenState
+        while (true) {
+            val before = _state.value
+            if (before.scratch[environmentId]?.busy == true) return
+            val refusal = when {
+                environmentId in before.writing -> ADD_PROJECT_BUSY
+                !snapshot.canOpenScratchProject -> ADD_PROJECT_NOT_SENT
+                else -> null
+            }
+            request = ScratchOpenState(busy = refusal == null, error = refusal)
+            val writing = if (refusal == null) before.writing + environmentId else before.writing
+            // Another action may change the state in between; the tap must not get lost.
+            if (_state.compareAndSet(before, before.copy(scratch = before.scratch + (environmentId to request), writing = writing))) break
         }
-        val request = ScratchOpenState(busy = refusal == null, error = refusal)
-        val writing = if (refusal == null) before.writing + environmentId else before.writing
-        if (!_state.compareAndSet(before, before.copy(scratch = before.scratch + (environmentId to request), writing = writing)) || refusal != null) return
+        if (!request.busy) return
+        val sending = request
         fun report(next: ScratchOpenState) = _state.update { it.copy(scratch = it.scratch + (environmentId to next)) }
         val job = scope.launch {
             var projectId: String? = null
             val error = try {
                 track { projectId = client.ensureScratchProject(environmentId) }
                 val id = projectId!!
-                report(request.copy(projectId = id))
+                report(sending.copy(projectId = id))
                 if (client.awaitProject(environmentId, id)) null else ADD_PROJECT_NOT_ARRIVED
             }
             catch (e: CancellationException) { throw e }
             catch (e: ProjectCreationRefused) { e.message ?: SCRATCH_FAILED }
             catch (_: ProjectCreationNotSent) { ADD_PROJECT_NOT_SENT }
             catch (_: Exception) { if (projectId != null) ADD_PROJECT_NOT_ARRIVED else SCRATCH_UNKNOWN }
-            report(request.copy(busy = false, projectId = projectId, error = error))
+            report(sending.copy(busy = false, projectId = projectId, error = error))
         }
         job.invokeOnCompletion { cause ->
             _state.update { it.copy(writing = it.writing - environmentId) }
-            if (cause != null) report(request.copy(busy = false, error = SCRATCH_UNKNOWN))
+            if (cause != null) report(sending.copy(busy = false, error = SCRATCH_UNKNOWN))
         }
     }
 

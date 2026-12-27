@@ -6,6 +6,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.tajchert.trefoil.core.model.*
+import com.tajchert.trefoil.core.session.ComposerDraftKey
 import com.tajchert.trefoil.ui.addproject.*
 import org.junit.Assert.*
 import org.junit.Rule
@@ -480,9 +481,38 @@ class NewThreadFlowTest {
         compose.runOnIdle { add.value = ProjectAddUi(AddProjectState(scratch = mapOf("env" to ScratchOpenState(busy = false, error = "No folder"))), actions) }
         compose.onNodeWithText("No folder").assertExists()
         compose.onNodeWithContentDescription("Start").assertIsEnabled()
-        compose.runOnIdle { add.value = ProjectAddUi(AddProjectState(scratch = mapOf("env" to ScratchOpenState(busy = false, projectId = "ps"))), actions); shown.value = offering.copy(projects = offering.projects + scratch) }
+        compose.onNodeWithTag("no-project-row").performClick()
+        compose.runOnIdle { assertEquals(2, opened); add.value = ProjectAddUi(AddProjectState(scratch = mapOf("env" to ScratchOpenState(busy = false, projectId = "ps"))), actions); shown.value = offering.copy(projects = offering.projects + scratch) }
         compose.onNodeWithContentDescription("Project: No project").assertExists()
         compose.onNodeWithText("Hello").assertExists()
+    }
+
+    @Test fun aFailedOpenDoesNotSwitchProjectWhenTheScratchProjectIsListedLater() {
+        val actions = object : AddProjectActions {}
+        val shown = mutableStateOf(offering)
+        val add = mutableStateOf(ProjectAddUi(actions = actions))
+        compose.setContent { TrefoilTheme { NewThreadSheetContent(shown.value, {}, { _, _ -> }, openProjectId = "p2", projectAdd = add.value) } }
+        compose.onNodeWithTag("no-project-row").performClick()
+        compose.runOnIdle { add.value = ProjectAddUi(AddProjectState(scratch = mapOf("env" to ScratchOpenState(busy = false, projectId = "ps", error = "Late"))), actions) }
+        compose.runOnIdle { shown.value = offering.copy(projects = offering.projects + scratch) }
+        compose.onNodeWithTag("no-project-row").assertIsNotSelected()
+        compose.onNodeWithText("Late").assertDoesNotExist()
+    }
+
+    @Test fun withoutAnyProjectTheTypedPromptIsSavedOnceTheScratchProjectArrives() {
+        val saved = mutableListOf<Triple<ComposerDraftKey, String, String?>>()
+        val drafts = ComposerDraftUi(emptyMap(), update = { key, text, _, _, _, _, _, env -> saved += Triple(key, text, env) })
+        val actions = object : AddProjectActions {}
+        val shown = mutableStateOf(offering.copy(projects = emptyList()))
+        val add = mutableStateOf(ProjectAddUi(actions = actions))
+        compose.setContent { TrefoilTheme { NewThreadSheetContent(shown.value, {}, { _, _ -> }, composerDrafts = drafts, projectAdd = add.value) } }
+        compose.onNodeWithText("No projects reported by this environment.").assertDoesNotExist()
+        compose.onNodeWithText("What should the agent do?").performTextInput("Hello")
+        compose.onNodeWithTag("no-project-row").performClick()
+        compose.runOnIdle { assertTrue(saved.isEmpty()); add.value = ProjectAddUi(AddProjectState(scratch = mapOf("env" to ScratchOpenState(projectId = "ps"))), actions) }
+        compose.runOnIdle { shown.value = offering.copy(projects = listOf(scratch)) }
+        compose.onNodeWithContentDescription("Project: No project").assertExists()
+        compose.runOnIdle { assertEquals(Triple(ComposerDraftKey.NewThread("env", "ps"), "Hello", null), saved.last()) }
     }
 
     @Test fun aScratchProjectOpenedByAnEarlierSheetIsNotSelected() {

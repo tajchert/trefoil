@@ -206,13 +206,13 @@ internal fun NewThreadSheetContent(
     val loaded = composerDrafts.loaded
     var query by rememberSaveable { mutableStateOf("") }
     var expanded by rememberSaveable { mutableStateOf(false) }
-    var pickerCollapsed by rememberSaveable { mutableStateOf(initiallyCollapsed ?: (state.projects.size == 1)) }
+    var pickerCollapsed by rememberSaveable { mutableStateOf(initiallyCollapsed ?: onlyOneProject(state.projects)) }
     val selectedProject = state.projects.firstOrNull { it.id == projectId }
     val collapsed = pickerCollapsed && selectedProject != null
     var userExpanded by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(state.projects) {
         if (state.projects.none { it.id == projectId }) { projectId = projectsByRecentActivity(state.projects, projectActivity(state.threads)).firstOrNull()?.id.orEmpty(); pickerCollapsed = false }
-        if (state.projects.size == 1 && !userExpanded && initiallyCollapsed == null) pickerCollapsed = true
+        if (onlyOneProject(state.projects) && !userExpanded && initiallyCollapsed == null) pickerCollapsed = true
     }
     fun collapsePicker() { pickerCollapsed = true; expanded = false; query = "" }
     var chosenEffort by rememberSaveable { mutableStateOf<String?>(null) }
@@ -324,9 +324,10 @@ internal fun NewThreadSheetContent(
     LaunchedEffect(openedScratch?.id, loaded) {
         if (openedScratch == null || !loaded) return@LaunchedEffect
         awaitingScratch = null
-        pickProject(openedScratch.id)
         // With no project before, the list update already selected it and the typed prompt had no draft to go to.
-        if (prompt.isNotBlank()) persist()
+        val unsaved = projectId == openedScratch.id && prompt.isNotBlank() && composerDrafts.get(ComposerDraftKey.NewThread(environmentId.orEmpty(), projectId))?.hasContent() != true
+        pickProject(openedScratch.id)
+        if (unsaved) persist(envWire = chosenEnv)
         collapsePicker()
     }
     // A failure is said on the row, so the list has to show.
@@ -443,7 +444,7 @@ internal fun NewThreadSheetContent(
                     leadingIcon = { Icon(TfIcons.Search, null, Modifier.size(18.dp), tint = c.muted) },
                     trailingIcon = { if (query.isNotEmpty()) TfIconButton(TfIcons.Close, "Clear search", { query = "" }, iconSize = 18.dp, tint = c.muted) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { filtered.firstOrNull()?.takeIf { searching }?.let { chooseProject(it.id) } }),
+                    keyboardActions = KeyboardActions(onSearch = { if (searching) filtered.firstOrNull()?.let { chooseProject(it.id) } ?: run { if (noProjectShown) chooseNoProject() } }),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp).semantics { contentDescription = "Search projects" })
                 if (state.projects.isEmpty() && !noProjectShown) Text("No projects reported by this environment.", style = TrefoilType.preview, color = c.muted, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
                 else if (filtered.isEmpty() && !noProjectShown) Text("No projects match \"${query.trim()}\".", style = TrefoilType.preview, color = c.muted, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
@@ -475,7 +476,7 @@ internal fun NewThreadSheetContent(
                 leadingIcon = { Icon(TfIcons.Search, null, Modifier.size(18.dp), tint = c.muted) },
                 trailingIcon = { if (query.isNotEmpty()) TfIconButton(TfIcons.Close, "Clear search", { query = "" }, iconSize = 18.dp, tint = c.muted) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { filtered.firstOrNull()?.takeIf { searching }?.let { awaitingScratch = null; pickProject(it.id) } }),
+                keyboardActions = KeyboardActions(onSearch = { if (searching) filtered.firstOrNull()?.let { awaitingScratch = null; pickProject(it.id) } ?: run { if (noProjectShown) chooseNoProject() } }),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).semantics { contentDescription = "Search projects" })
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (state.projects.isEmpty() && !noProjectShown) Text("No projects reported by this environment.", style = TrefoilType.preview, color = c.muted, modifier = Modifier.padding(start = 12.dp, top = 6.dp))
@@ -697,6 +698,9 @@ private fun ProjectRow(project: Project, selected: Boolean, lastActive: String?,
 }
 
 private const val NO_PROJECT = "No project"
+
+/** Nothing to choose between: one project, not counting the scratch project beside it. */
+private fun onlyOneProject(projects: List<Project>): Boolean = projects.isNotEmpty() && projects.count { !it.isScratch } <= 1
 
 @Composable
 private fun NoProjectTile(size: Dp) {

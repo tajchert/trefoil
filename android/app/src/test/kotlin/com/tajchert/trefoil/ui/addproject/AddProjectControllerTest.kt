@@ -276,4 +276,20 @@ class AddProjectControllerTest {
         assertEquals(ADD_PROJECT_NOT_SENT, c.state.value.scratch["env"]?.error)
         assertEquals(2, fake.scratchCalls.get())
     }
+
+    @Test fun openScratchKeepsMachinesApart() = run { fake, c, _ ->
+        fake.offerScratch()
+        val first = CompletableDeferred<String>()
+        fake.scratchAnswer = { first.await() }
+        c.openScratch()
+        while (fake.scratchCalls.get() == 0) yield()
+        fake.scratchAnswer = { throw ProjectCreationRefused("No folder") }
+        fake.state.update { it.copy(environment = it.environment!!.copy(id = "other")) }
+        c.openScratch()
+        c.until { it.scratch["other"]?.error == "No folder" }
+        assertEquals("The first machine is still opening", true, c.state.value.scratch["env"]?.busy)
+        fake.arrival.complete(true); first.complete("p-scratch")
+        assertEquals("p-scratch", c.until { it.scratch["env"]?.busy == false }.scratch["env"]?.projectId)
+        assertEquals("No folder", c.state.value.scratch["other"]?.error)
+    }
 }
