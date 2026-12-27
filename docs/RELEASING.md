@@ -1,5 +1,12 @@
 # Android releases
 
+Release `0.43.0` (`versionCode = 68`) starts a thread without a project. Where the server has a scratch folder
+(`scratchWorkspaceRoot`) and the session may operate it, the project picker in New thread offers "No project", also on a
+machine with no projects yet. Picking it opens the server's one scratch project through `projects.ensureScratch`, which
+creates it on first use. Such threads always run in the scratch folder itself, never in a worktree, so the workspace choice is
+hidden. Older servers do not show the entry. Checked with unit tests, lint, screenshot tests and a launch of the signed build
+on an emulator, not against a live T3 server; check a "No project" thread on a device.
+
 Release `0.42.0` (`versionCode = 67`) follows T3 Code nightly `1cb8aa630f83`. An expanded running command shows its live output
 on servers with `commandOutputStreaming`, truncated output offers its log path, and provider retries show their progress.
 GitHub Copilot is a known provider. A thread the server cannot read fails alone with a Retry instead of dropping the

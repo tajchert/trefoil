@@ -340,3 +340,7 @@ Follows T3 Code `1cb8aa630f83` (nightly `0.1.19-nightly.20261226.6820`); the pre
 - **Providers and rules:** GitHub Copilot, current changed-file kinds, command wrappers, model versions, overage limits, HEIC with a generic MIME type.
 
 Not ported: pairing links and connected clients, provider management, adding or editing MCP servers, editing model lists, new thread in a group.
+
+## Threads without a project (0.43.0)
+
+New thread offers "No project" on servers that report `scratchWorkspaceRoot`, when the session has `orchestration:operate`. It calls `projects.ensureScratch` and selects the scratch project it returns; see [protocol notes](../protocol/PROJECTS.md). Scratch threads always run locally, without a worktree. The share sheet does not offer it on a machine with no projects.
