@@ -55,7 +55,7 @@ class NewThreadFlowTest {
         when (tag) {
           "server.getConfig" -> webSocket.send(success(id, config))
           "subscribeServerConfig" -> webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"version":1,"type":"snapshot","config":$config}]}""")
-          "orchestration.subscribeShell" -> webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","snapshot":{"projects":[{"id":"p","title":"Project","workspaceRoot":"/fixture/p"}],"threads":[${shellThreads()}],"archivedThreads":[]}},{"kind":"synchronized"}]}""")
+          "orchestration.subscribeShell" -> webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","snapshot":{"projects":[{"id":"p","title":"Project","workspaceRoot":"/fixture/p"},{"id":"ps","title":"No project","workspaceRoot":"/fixture/scratch","isScratch":true}],"threads":[${shellThreads()}],"archivedThreads":[]}},{"kind":"synchronized"}]}""")
           "orchestration.subscribeThread" -> webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","projection":${projections[payload.string("threadId")]}},{"kind":"synchronized"}]}""")
           "orchestration.getThreadProjection" -> webSocket.send(success(id, projections.getValue(payload.string("threadId"))))
           "orchestration.dispatchCommand" -> {
@@ -204,6 +204,11 @@ class NewThreadFlowTest {
       assertTrue(strategy.string("branch"), Regex("^t3/[0-9a-f]{8}$").matches(strategy.string("branch")))
     }
     assertNotEquals("Each launch gets its own branch", strategies[0].string("branch"), strategies[1].string("branch"))
+  }
+
+  @Test fun launchThreadWithoutAProjectNeverAsksForAWorktree() = withServer { f ->
+    f.client.launchThread(ThreadDraft("ps", ModelOption("codex", "gpt-5"), commandId = "s-1", envMode = ThreadEnvMode.Worktree), "hello")
+    assertEquals("root", f.payloads("orchestration.launchThread").single().obj("workspaceStrategy").string("type"))
   }
 
   @Test fun temporaryWorktreeBranchNamesMatchT3() {

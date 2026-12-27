@@ -32,6 +32,10 @@ class AddProjectControllerTest {
             clones += remoteUrl
             return cloneAnswer()
         }
+        val scratchCalls = java.util.concurrent.atomic.AtomicInteger()
+        var scratchAnswer: suspend () -> String = { "p-scratch" }
+        fun offerScratch() = state.update { it.copy(addProjectConfig = it.addProjectConfig!!.copy(scratchSupported = true)) }
+        override suspend fun ensureScratchProject(environmentId: String): String { scratchCalls.incrementAndGet(); return scratchAnswer() }
         override suspend fun addLocalProject(environmentId: String, path: String): CreatedProject = folderAnswer()
         override suspend fun cancelProjectClone(environmentId: String, projectId: String): Boolean = cancelAnswer()
         override suspend fun awaitProject(environmentId: String, projectId: String, timeoutMillis: Long): Boolean {
@@ -242,5 +246,34 @@ class AddProjectControllerTest {
         c.cancelClone("env", "p-demo")
         assertTrue(c.state.value.clones.isEmpty())
         assertFalse(called)
+    }
+
+    @Test fun openScratchIsSentOnceAndHandsOutTheListedProject() = run { fake, c, _ ->
+        fake.offerScratch()
+        val answer = CompletableDeferred<String>()
+        fake.scratchAnswer = { answer.await() }
+        c.openScratch(); c.openScratch()
+        assertEquals(ScratchOpenState(), c.state.value.scratch["env"])
+        answer.complete("p-scratch")
+        c.until { it.scratch["env"]?.projectId == "p-scratch" }
+        fake.arrival.complete(true)
+        assertEquals(ScratchOpenState(busy = false, projectId = "p-scratch"), c.until { it.scratch["env"]?.busy == false && it.writing.isEmpty() }.scratch["env"])
+        assertEquals(1, fake.scratchCalls.get())
+        assertNull("The sheet selects it; a closed sheet is not reopened", c.state.value.added)
+    }
+
+    @Test fun openScratchSaysWhyItFailedAndCanBeTappedAgain() = run { fake, c, _ ->
+        fake.offerScratch()
+        fake.scratchAnswer = { throw ProjectCreationRefused("No folder") }
+        c.openScratch()
+        assertEquals("No folder", c.until { it.scratch["env"]?.busy == false && it.writing.isEmpty() }.scratch["env"]?.error)
+        fake.scratchAnswer = { throw ProjectCreationUncertain(null, "?") }
+        c.openScratch()
+        assertEquals(SCRATCH_UNKNOWN, c.until { it.scratch["env"]?.error == SCRATCH_UNKNOWN && it.writing.isEmpty() }.scratch["env"]?.error)
+        assertEquals(2, fake.scratchCalls.get())
+        fake.state.update { it.copy(canWriteThreads = false) }
+        c.openScratch()
+        assertEquals(ADD_PROJECT_NOT_SENT, c.state.value.scratch["env"]?.error)
+        assertEquals(2, fake.scratchCalls.get())
     }
 }

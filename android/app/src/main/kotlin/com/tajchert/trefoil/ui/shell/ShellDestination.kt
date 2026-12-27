@@ -4,7 +4,7 @@ import com.tajchert.trefoil.core.model.ClientState
 import com.tajchert.trefoil.core.model.ConnectionStatus
 import com.tajchert.trefoil.ui.ShellActions
 import com.tajchert.trefoil.ui.ShellStart
-import com.tajchert.trefoil.ui.canLaunchThreads
+import com.tajchert.trefoil.ui.canStartNewThread
 
 /**
  * Top-level destinations of the shell. Exactly one is current; it is saved across configuration changes.
@@ -86,7 +86,7 @@ internal fun navEntries(state: ClientState, actions: ShellActions): NavEntries {
 }
 
 /** Same rule as the thread list's New button. */
-internal fun canCreateThread(state: ClientState): Boolean = state.canLaunchThreads && state.projects.isNotEmpty() && state.models.isNotEmpty()
+internal fun canCreateThread(state: ClientState): Boolean = state.canStartNewThread
 
 /** Forwards of the current environment, for the Servers badge (client state only, no server call). */
 internal fun forwardCount(state: ClientState): Int = state.environment?.id?.let { id -> state.portForwards.count { it.environmentId == id } } ?: 0

@@ -1419,8 +1419,8 @@ private fun ComposerPickers(state: ClientState, draft: ThreadDraft?, onSetRuntim
                 }
             }
         }
-        // Only an unlaunched draft chooses where the thread runs; a launched thread keeps its workspace.
-        if (draft != null) Box {
+        // Only an unlaunched draft chooses where the thread runs; a launched thread keeps its workspace, and without a project there is no choice.
+        if (draft != null && !state.isScratchProject(draft.projectId)) Box {
             TfIconPill(draft.envMode.icon, { envOpen = true }, enabled = enabled, contentDescription = "Workspace: ${draft.envMode.label}")
             DropdownMenu(envOpen, { envOpen = false }) {
                 ThreadEnvMode.entries.forEach { option ->
@@ -1513,3 +1513,5 @@ internal fun LoadEarlierHistoryRow(state: HistoryRowState, message: String?, onC
 
 /** Launching a thread needs the shell (projects, models), not a fresh projection of whichever thread is open. `canWrite` implies it. */
 internal val ClientState.canLaunchThreads: Boolean get() = canWrite || (canWriteThreads && connection == ConnectionStatus.Connected)
+/** A new thread has a model and somewhere to run: a listed project, or the scratch project the server can create. */
+internal val ClientState.canStartNewThread: Boolean get() = canLaunchThreads && models.isNotEmpty() && (projects.isNotEmpty() || canOpenScratchProject)

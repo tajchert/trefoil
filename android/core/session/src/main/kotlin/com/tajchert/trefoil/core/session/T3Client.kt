@@ -1144,7 +1144,7 @@ class T3Client(
         streamProviders(event, configProviders)?.let(::applyConfigProviders)
         when (event.string("type")) {
             "settingsUpdated" -> ((event["payload"] as? JsonObject)?.get("settings") as? JsonObject)?.let { applyAddProjectSource(addProjectSourceWithSettings(addProjectSource, it)); applyTunnelConfig(tunnelConfig.withSettings(it)); applyModelPreferences(it); applyPromptSuggestionsSetting(promptSuggestionsSetting(it)); applyThreadGroupsSetting(threadGroupsSetting(it)) }
-            "snapshot" -> (event["config"] as? JsonObject)?.let { applyServerMaintenance(environmentId, it); applyAddProjectSource(it); applyTunnelConfig(tunnelConfig.withConfig(it)); applyModelPreferences(it["settings"] as? JsonObject); applyPromptSuggestionsSetting(promptSuggestionsSetting(it["settings"] as? JsonObject)); applyThreadGroupsConfig(it); applyPastedSecretFiles(it); parseHostPressure(it["hostPressure"])?.let(::applyHostPressure) }
+            "snapshot" -> (event["config"] as? JsonObject)?.let { applyServerMaintenance(environmentId, it); scratchWorkspaceRoot(it)?.let(::applyScratchRoot); applyAddProjectSource(it); applyTunnelConfig(tunnelConfig.withConfig(it)); applyModelPreferences(it["settings"] as? JsonObject); applyPromptSuggestionsSetting(promptSuggestionsSetting(it["settings"] as? JsonObject)); applyThreadGroupsConfig(it); applyPastedSecretFiles(it); parseHostPressure(it["hostPressure"])?.let(::applyHostPressure) }
             "hostPressureUpdated" -> parseHostPressure(event["payload"])?.let(::applyHostPressure)
         }
         if (event.string("type") != "snapshot") return
@@ -3926,6 +3926,14 @@ class T3Client(
             throw ProjectCreationUncertain(null, "T3 answered without the new project. Check the project list before trying again.")
         }
     }
+    override suspend fun ensureScratchProject(environmentId: String): String {
+        val reply = projectWrite(environmentId, "project creation", PROJECTS_ENSURE_SCRATCH_TAG, JsonObject(emptyMap()), null,
+            "T3 could not open the folder for threads without a project.") {
+            if (!state.value.canOpenScratchProject) throw ProjectCreationRefused("This server cannot start threads without a project")
+        }
+        return (reply as? JsonObject)?.string("projectId")?.takeIf { it.isNotBlank() }
+            ?: throw ProjectCreationUncertain(null, "T3 answered without the project.")
+    }
     override suspend fun startProjectClone(environmentId: String, remoteUrl: String, destinationPath: String, title: String, repository: RepositoryInfo?): CreatedProject {
         val url = remoteUrl.trim()
         val requested = destinationPath.trim()
@@ -4466,7 +4474,7 @@ class T3Client(
                     if (options.isNotEmpty()) put("options", modelOptionsJson(options))
                 })
                 put("runtimeMode", draft.runtimeMode.wire); put("interactionMode", "default")
-                put("workspaceStrategy", workspaceStrategyJson(draft.envMode))
+                put("workspaceStrategy", workspaceStrategyJson(if (state.value.isScratchProject(draft.projectId)) ThreadEnvMode.Local else draft.envMode))
                 put("initialMessage", buildJsonObject {
                     put("messageId", initialMessageId(draft.commandId)); put("text", firstMessage); put("attachments", references)
                 })

@@ -263,10 +263,12 @@ internal fun NewThreadSheetContent(
     }
     val allowedModes = allowedRuntimeModes(model)
     val mode = resolveRuntimeMode(RuntimeMode.fromWire(chosenMode) ?: defaults.runtimeMode, allowedModes)
-    val envMode = ThreadEnvMode.fromWire(chosenEnv) ?: defaults.envMode
+    // Without a project there is no Git checkout, so a workspace picked for another project does not apply (it stays with the draft).
+    val withoutProject = selectedProject?.isScratch == true
+    val envMode = if (withoutProject) ThreadEnvMode.Local else ThreadEnvMode.fromWire(chosenEnv) ?: defaults.envMode
     // Write-through: every user change goes to the store (it debounces); initial composition never writes, so it cannot
     // overwrite a draft that has not loaded yet.
-    fun persist(text: String = prompt, index: Int = modelIndex, modeWire: String = chosenMode ?: mode.wire, effort: String? = chosenEffort, fast: Boolean? = chosenFast, envWire: String = chosenEnv ?: envMode.wire, id: String = projectId) {
+    fun persist(text: String = prompt, index: Int = modelIndex, modeWire: String = chosenMode ?: mode.wire, effort: String? = chosenEffort, fast: Boolean? = chosenFast, envWire: String? = chosenEnv ?: envMode.wire.takeUnless { withoutProject }, id: String = projectId) {
         val env = environmentId ?: return
         if (id.isEmpty() || !loaded) return
         val chosen = state.models.getOrNull(index) ?: state.newThreadSettings(id).model
@@ -304,13 +306,35 @@ internal fun NewThreadSheetContent(
             projectId = id
         }
     }
+    // "No project" was tapped before the server had its scratch project: selected once listed, unless that
+    // failed or another project is picked first.
+    var awaitingScratch by rememberSaveable { mutableStateOf<String?>(null) }
     // A project just added: select it, carrying the typed prompt over like any other pick.
     val added = projectAdd.state.added?.takeIf { it.environmentId == environmentId }
     LaunchedEffect(added, loaded, state.projects) {
         if (added == null || !loaded || state.projects.none { it.id == added.projectId }) return@LaunchedEffect
+        awaitingScratch = null
         pickProject(added.projectId)
         collapsePicker()
         projectAdd.actions?.consumeAdded()
+    }
+    val scratchProject = state.projects.firstOrNull { it.isScratch }
+    val scratchOpen = awaitingScratch?.takeIf { it == environmentId }?.let { projectAdd.state.scratch[it] }
+    val openedScratch = scratchOpen?.takeIf { it.error == null }?.let { open -> state.projects.firstOrNull { it.id == open.projectId } ?: scratchProject }
+    LaunchedEffect(openedScratch?.id, loaded) {
+        if (openedScratch == null || !loaded) return@LaunchedEffect
+        awaitingScratch = null
+        pickProject(openedScratch.id)
+        // With no project before, the list update already selected it and the typed prompt had no draft to go to.
+        if (prompt.isNotBlank()) persist()
+        collapsePicker()
+    }
+    // A failure is said on the row, so the list has to show.
+    LaunchedEffect(scratchOpen?.error) { if (scratchOpen?.error != null) pickerCollapsed = false }
+    fun chooseProject(id: String) { awaitingScratch = null; pickProject(id); collapsePicker() }
+    fun chooseNoProject() {
+        if (scratchProject != null) chooseProject(scratchProject.id)
+        else if (loaded) { awaitingScratch = environmentId; projectAdd.actions?.openScratch() }
     }
     // Attachments live on the project's NewThread draft, like the prompt; uploads still running (or failed) hold Start.
     val attachments = LocalComposerAttachments.current
@@ -319,7 +343,7 @@ internal fun NewThreadSheetContent(
     val clone = selectedProject?.let { state.unfinishedClone(it.id) }
     // Until the clone stream has answered on this connection, an unfinished clone of the project is unknown: hold Start.
     val cloneStatusLoading = selectedProject != null && state.addProjectConfig?.cloneSupported == true && !state.projectClonesLoaded
-    val canStart = state.canLaunchThreads && !state.busy && selectedProject != null && model != null && attachmentHold == null && clone == null && !cloneStatusLoading
+    val canStart = state.canLaunchThreads && !state.busy && selectedProject != null && model != null && attachmentHold == null && clone == null && !cloneStatusLoading && scratchOpen?.busy != true
     // Ctrl/Meta+Enter starts the thread exactly as the Start button does, under the same rule, once: a held key or a second press does nothing.
     var startedByKey by remember { mutableStateOf(false) }
     // `/fork` forks an existing thread; here there is none, and the command must not become the first prompt.
@@ -369,8 +393,9 @@ internal fun NewThreadSheetContent(
     }
 
     val activity = remember(state.threads) { projectActivity(state.threads) }
-    val ordered = remember(state.projects, activity) { projectsByRecentActivity(state.projects, activity) }
-    val searchable = state.projects.size > RECENT_PROJECT_LIMIT
+    // The scratch project has a row of its own ("No project") above the list.
+    val ordered = remember(state.projects, activity) { projectsByRecentActivity(state.projects.filter { !it.isScratch }, activity) }
+    val searchable = ordered.size > RECENT_PROJECT_LIMIT
     val searching = query.isNotBlank()
     val filtered = remember(ordered, query) { searchProjects(ordered, query) }
     val shown = when {
@@ -384,6 +409,9 @@ internal fun NewThreadSheetContent(
     val hidden = filtered.size - shown.size
     val fixedClock = LocalFixedClock.current
     val now = remember { fixedClock ?: System.currentTimeMillis() }
+    fun lastActive(id: String) = activity[id]?.let { relativeThreadTime(java.time.Instant.ofEpochMilli(it).toString(), now) }
+    val noProjectShown = (scratchProject != null || (projectAdd.actions != null && state.addProjectConfig?.scratchSupported == true)) &&
+        (!searching || NO_PROJECT.contains(query.trim(), ignoreCase = true))
 
     // The layout pieces are shared by the one-column body (phone sheet, 520dp dialog) and the two-pane body (640dp dialog).
     val titleRow: @Composable () -> Unit = {
@@ -394,6 +422,12 @@ internal fun NewThreadSheetContent(
     }
     val addProjectEntry: @Composable () -> Unit = {
         projectAdd.actions?.let { actions -> AddProjectEntry(state, actions::open) }
+    }
+    val noProjectRow: @Composable () -> Unit = {
+        if (noProjectShown) NoProjectRow(
+            selected = withoutProject, enabled = scratchProject != null || state.canOpenScratchProject, busy = scratchOpen?.busy == true,
+            detail = scratchProject?.let { lastActive(it.id) }, error = scratchOpen?.error.takeIf { scratchProject == null }, onClick = ::chooseNoProject,
+        )
     }
     val projectPicker: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().padding(start = 4.dp).heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -409,13 +443,14 @@ internal fun NewThreadSheetContent(
                     leadingIcon = { Icon(TfIcons.Search, null, Modifier.size(18.dp), tint = c.muted) },
                     trailingIcon = { if (query.isNotEmpty()) TfIconButton(TfIcons.Close, "Clear search", { query = "" }, iconSize = 18.dp, tint = c.muted) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { filtered.firstOrNull()?.takeIf { searching }?.let { pickProject(it.id); collapsePicker() } }),
+                    keyboardActions = KeyboardActions(onSearch = { filtered.firstOrNull()?.takeIf { searching }?.let { chooseProject(it.id) } }),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp).semantics { contentDescription = "Search projects" })
-                if (state.projects.isEmpty()) Text("No projects reported by this environment.", style = TrefoilType.preview, color = c.muted, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
-                else if (filtered.isEmpty()) Text("No projects match \"${query.trim()}\".", style = TrefoilType.preview, color = c.muted, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
+                if (state.projects.isEmpty() && !noProjectShown) Text("No projects reported by this environment.", style = TrefoilType.preview, color = c.muted, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
+                else if (filtered.isEmpty() && !noProjectShown) Text("No projects match \"${query.trim()}\".", style = TrefoilType.preview, color = c.muted, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
                 Column(Modifier.padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    noProjectRow()
                     shown.forEach { project ->
-                        ProjectRow(project, project.id == projectId, activity[project.id]?.let { relativeThreadTime(java.time.Instant.ofEpochMilli(it).toString(), now) }) { pickProject(project.id); collapsePicker() }
+                        ProjectRow(project, project.id == projectId, lastActive(project.id)) { chooseProject(project.id) }
                     }
                     if (hidden > 0) Row(
                         Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(12.dp)).focusRing().handPointer().clickable(role = Role.Button, onClickLabel = "Show all projects", onClick = { expanded = true })
@@ -436,16 +471,17 @@ internal fun NewThreadSheetContent(
         Column(Modifier.width(NEW_THREAD_PROJECT_COLUMN_WIDTH).fillMaxHeight().background(c.rail)) {
             Text("PROJECT", style = TrefoilType.section, color = c.muted, modifier = Modifier.padding(start = 20.dp, end = 16.dp, top = 20.dp, bottom = 8.dp))
             // The 216dp column is too narrow for "Search projects" next to the icon: the shorter hint stays on one line (the accessible name is unchanged).
-            if (state.projects.size > 1) OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("Search", maxLines = 1) }, shape = TfFieldShape, colors = tfFieldColors(),
+            if (ordered.size > 1) OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("Search", maxLines = 1) }, shape = TfFieldShape, colors = tfFieldColors(),
                 leadingIcon = { Icon(TfIcons.Search, null, Modifier.size(18.dp), tint = c.muted) },
                 trailingIcon = { if (query.isNotEmpty()) TfIconButton(TfIcons.Close, "Clear search", { query = "" }, iconSize = 18.dp, tint = c.muted) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { filtered.firstOrNull()?.takeIf { searching }?.let { pickProject(it.id) } }),
+                keyboardActions = KeyboardActions(onSearch = { filtered.firstOrNull()?.takeIf { searching }?.let { awaitingScratch = null; pickProject(it.id) } }),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).semantics { contentDescription = "Search projects" })
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                if (state.projects.isEmpty()) Text("No projects reported by this environment.", style = TrefoilType.preview, color = c.muted, modifier = Modifier.padding(start = 12.dp, top = 6.dp))
-                else if (filtered.isEmpty()) Text("No projects match \"${query.trim()}\".", style = TrefoilType.preview, color = c.muted, modifier = Modifier.padding(start = 12.dp, top = 6.dp))
-                filtered.forEach { project -> ProjectRow(project, project.id == projectId, activity[project.id]?.let { relativeThreadTime(java.time.Instant.ofEpochMilli(it).toString(), now) }) { pickProject(project.id) } }
+                if (state.projects.isEmpty() && !noProjectShown) Text("No projects reported by this environment.", style = TrefoilType.preview, color = c.muted, modifier = Modifier.padding(start = 12.dp, top = 6.dp))
+                else if (filtered.isEmpty() && !noProjectShown) Text("No projects match \"${query.trim()}\".", style = TrefoilType.preview, color = c.muted, modifier = Modifier.padding(start = 12.dp, top = 6.dp))
+                noProjectRow()
+                filtered.forEach { project -> ProjectRow(project, project.id == projectId, lastActive(project.id)) { awaitingScratch = null; pickProject(project.id) } }
                 addProjectEntry()
             }
         }
@@ -541,7 +577,7 @@ internal fun NewThreadSheetContent(
                     }
                 }
             }
-            Box {
+            if (!withoutProject) Box {
                 SheetPill(null, envMode.icon, "Workspace: ${envMode.label}") { envMenu = true }
                 DropdownMenu(envMenu, { envMenu = false }, containerColor = c.sheet, shape = RoundedCornerShape(16.dp)) {
                     ThreadEnvMode.entries.forEach { option ->
@@ -601,15 +637,16 @@ internal fun NewThreadSheetContent(
 @Composable
 private fun SelectedProjectPill(project: Project, onClick: () -> Unit) {
     val c = Tf.colors
+    val title = if (project.isScratch) NO_PROJECT else project.title
     val shape = RoundedCornerShape(14.dp)
     Row(
         Modifier.padding(top = 6.dp).height(40.dp).widthIn(max = 320.dp).clip(shape).border(1.dp, c.line, shape)
-            .focusRing().handPointer().clickable(onClickLabel = "Change project", role = Role.Button, onClick = onClick).semantics(mergeDescendants = true) { contentDescription = "Project: ${project.title}" }
+            .focusRing().handPointer().clickable(onClickLabel = "Change project", role = Role.Button, onClick = onClick).semantics(mergeDescendants = true) { contentDescription = "Project: $title" }
             .padding(start = 8.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        ProjectTile(project.title, size = 24.dp, key = project.id)
-        Text(project.title, style = TrefoilType.meta.copy(fontSize = 14.sp), color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        if (project.isScratch) NoProjectTile(24.dp) else ProjectTile(project.title, size = 24.dp, key = project.id)
+        Text(title, style = TrefoilType.meta.copy(fontSize = 14.sp), color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         Icon(TfIcons.ChevronDown, null, Modifier.size(14.dp), tint = c.muted)
     }
 }
@@ -656,6 +693,36 @@ private fun ProjectRow(project: Project, selected: Boolean, lastActive: String?,
             if (detail.isNotEmpty()) Text(detail, style = TrefoilType.meta, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (selected) Icon(TfIcons.Check, null, Modifier.size(18.dp), tint = c.accent)
+    }
+}
+
+private const val NO_PROJECT = "No project"
+
+@Composable
+private fun NoProjectTile(size: Dp) {
+    val c = Tf.colors
+    Box(Modifier.size(size).background(c.s2, RoundedCornerShape(7.dp)), contentAlignment = Alignment.Center) { Icon(TfIcons.Threads, null, Modifier.size(size / 2), tint = c.muted) }
+}
+
+/** Starts the thread in the server's scratch folder. [busy] while the server finds or creates it. */
+@Composable
+private fun NoProjectRow(selected: Boolean, enabled: Boolean, busy: Boolean, detail: String?, error: String?, onClick: () -> Unit) {
+    val c = Tf.colors
+    val shape = RoundedCornerShape(12.dp)
+    val clickable = enabled && !busy
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(shape).background(if (selected) c.accentSoft else Color.Transparent)
+            .focusRing().handPointer(clickable).clickable(enabled = clickable, role = Role.RadioButton, onClick = onClick).semantics(mergeDescendants = true) { this.selected = selected }
+            .testTag("no-project-row").padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        NoProjectTile(32.dp)
+        Column(Modifier.weight(1f)) {
+            Text(NO_PROJECT, style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp), color = if (enabled) c.text else c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (error != null) Text(error, style = TrefoilType.meta, color = c.red)
+            else if (!detail.isNullOrEmpty()) Text(detail, style = TrefoilType.meta, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (busy) WorkingSpinner(size = 18.dp) else if (selected) Icon(TfIcons.Check, null, Modifier.size(18.dp), tint = c.accent)
     }
 }
 

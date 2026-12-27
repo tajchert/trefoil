@@ -57,12 +57,17 @@ data class AddedProject(val environmentId: String, val projectId: String)
 /** A clone banner action. [error] belongs to the clone while it is still in [phase]. */
 data class CloneActionState(val busy: Boolean = false, val error: String? = null, val phase: ClonePhase? = null)
 
+/** Opening the scratch project, for a thread without a project. [projectId] is set once the server returned it. */
+data class ScratchOpenState(val busy: Boolean = true, val projectId: String? = null, val error: String? = null)
+
 /** [writing] holds the environments with a project write in flight; a second one is refused until it ends. */
 data class AddProjectState(
     val flow: AddProjectFlow? = null,
     val added: AddedProject? = null,
     val clones: Map<String, CloneActionState> = emptyMap(),
     val writing: Set<String> = emptySet(),
+    /** By environment id. */
+    val scratch: Map<String, ScratchOpenState> = emptyMap(),
 )
 
 /** Key of a clone's action state: project ids are only unique within an environment. */
@@ -90,6 +95,8 @@ interface AddProjectActions {
     fun addFolder(flowId: String, path: String) {}
     fun createProject(flowId: String, name: String) {}
     fun consumeAdded() {}
+    /** Finds or creates the scratch project; the new-thread sheet selects it once it is listed ([AddProjectState.scratch]). */
+    fun openScratch() {}
     fun cancelClone(environmentId: String, projectId: String) {}
     fun retryClone(environmentId: String, projectId: String) {}
     fun removeProject(environmentId: String, projectId: String) {}
@@ -104,6 +111,8 @@ internal const val ADD_PROJECT_UNAVAILABLE = "Adding a project is unavailable ri
 internal const val ADD_PROJECT_BUSY = "Another project is still being added."
 internal const val ADD_PROJECT_NOT_ARRIVED =
     "The project was created but has not reached this device yet. It will appear in the project list once the connection catches up."
+internal const val SCRATCH_UNKNOWN = "Could not confirm this. Try again."
+internal const val SCRATCH_FAILED = "Could not start without a project."
 internal const val CLONE_ACTION_UNKNOWN = "That may or may not have happened. Check the project before trying again."
 internal const val CLONE_ACTION_IGNORED = "Nothing changed. The clone may have already moved on."
 /** How long an uncertain create keeps watching (read-only, across reconnects) for the project id it sent. */
@@ -399,6 +408,41 @@ class AddProjectController(
     }
 
     override fun consumeAdded() = _state.update { it.copy(added = null) }
+
+    /** Sent once per tap. The server finds the existing scratch project first, so another tap after an unknown outcome adds nothing twice. */
+    override fun openScratch() {
+        val before = _state.value
+        val snapshot = client.state.value
+        val environmentId = snapshot.environment?.id ?: return
+        if (before.scratch[environmentId]?.busy == true) return
+        val refusal = when {
+            environmentId in before.writing -> ADD_PROJECT_BUSY
+            !snapshot.canOpenScratchProject -> ADD_PROJECT_NOT_SENT
+            else -> null
+        }
+        val request = ScratchOpenState(busy = refusal == null, error = refusal)
+        val writing = if (refusal == null) before.writing + environmentId else before.writing
+        if (!_state.compareAndSet(before, before.copy(scratch = before.scratch + (environmentId to request), writing = writing)) || refusal != null) return
+        fun report(next: ScratchOpenState) = _state.update { it.copy(scratch = it.scratch + (environmentId to next)) }
+        val job = scope.launch {
+            var projectId: String? = null
+            val error = try {
+                track { projectId = client.ensureScratchProject(environmentId) }
+                val id = projectId!!
+                report(request.copy(projectId = id))
+                if (client.awaitProject(environmentId, id)) null else ADD_PROJECT_NOT_ARRIVED
+            }
+            catch (e: CancellationException) { throw e }
+            catch (e: ProjectCreationRefused) { e.message ?: SCRATCH_FAILED }
+            catch (_: ProjectCreationNotSent) { ADD_PROJECT_NOT_SENT }
+            catch (_: Exception) { if (projectId != null) ADD_PROJECT_NOT_ARRIVED else SCRATCH_UNKNOWN }
+            report(request.copy(busy = false, projectId = projectId, error = error))
+        }
+        job.invokeOnCompletion { cause ->
+            _state.update { it.copy(writing = it.writing - environmentId) }
+            if (cause != null) report(request.copy(busy = false, error = SCRATCH_UNKNOWN))
+        }
+    }
 
     override fun cancelClone(environmentId: String, projectId: String) =
         cloneAction(environmentId, projectId, { it.canCloneProjects }) { client.cancelProjectClone(environmentId, projectId) }

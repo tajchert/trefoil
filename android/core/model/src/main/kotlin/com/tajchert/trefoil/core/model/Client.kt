@@ -298,8 +298,10 @@ fun ClientState.newThreadSettings(projectId: String?): NewThreadSettings {
     fun offered(selection: ModelDefault?) = selection?.let { s -> defaultable.firstOrNull { it.instanceId == s.instanceId && it.model == s.model }?.let { it to s } }
     val (model, selection) = offered(project?.model) ?: offered(defaultModelSelection) ?: (defaultable.firstOrNull() to null)
     return NewThreadSettings(model, selection?.let { model?.validOptions(it.options) }.orEmpty(), project?.runtimeMode ?: defaultRuntimeMode ?: RuntimeMode.ApprovalRequired,
-        project?.envMode ?: defaultThreadEnvMode ?: ThreadEnvMode.Local)
+        if (isScratchProject(projectId)) ThreadEnvMode.Local else project?.envMode ?: defaultThreadEnvMode ?: ThreadEnvMode.Local)
 }
+/** The scratch project is a plain folder, not a Git checkout: its threads never start in a worktree. */
+fun ClientState.isScratchProject(projectId: String?): Boolean = projects.any { it.id == projectId && it.isScratch }
 /** Resolved defaults a new thread starts with; see [newThreadSettings]. */
 data class NewThreadSettings(
     val model: ModelOption?, val options: ModelOptionValues, val runtimeMode: RuntimeMode,
@@ -496,6 +498,8 @@ data class ClientState(
 ) {
     /** Projects can be added: connected, fresh, `orchestration:operate` (same as [canWriteThreads]). */
     val canCreateProjects: Boolean get() = canWriteThreads
+    /** The server can find or create its scratch project, so a thread can start without choosing one. */
+    val canOpenScratchProject: Boolean get() = canCreateProjects && addProjectConfig?.scratchSupported == true
     /** Repositories can be cloned into new projects: [canCreateProjects], `source-control:write` and `projectCloneTracking`. */
     val canCloneProjects: Boolean get() = canCreateProjects && canWriteSourceControl && addProjectConfig?.cloneSupported == true
 }
@@ -845,6 +849,8 @@ interface TrefoilClient {
     suspend fun addLocalProject(environmentId: String, path: String): CreatedProject = throw ProjectCreationRefused("Adding projects is unavailable")
     /** `projects.createNew`: a new Git repository named [name] under `newProjectsRoot`. */
     suspend fun createNewProject(environmentId: String, name: String): CreatedProject = throw ProjectCreationRefused("Creating projects is unavailable")
+    /** `projects.ensureScratch`: finds or creates the scratch project that threads without a project run in; returns its id. */
+    suspend fun ensureScratchProject(environmentId: String): String = throw ProjectCreationRefused("Starting without a project is unavailable")
     /** `projectClone.start`: creates the project and clones [remoteUrl] into [destinationPath] in the background. */
     suspend fun startProjectClone(environmentId: String, remoteUrl: String, destinationPath: String, title: String, repository: RepositoryInfo?): CreatedProject =
         throw ProjectCreationRefused("Cloning repositories is unavailable")

@@ -19,6 +19,8 @@ data class AddProjectConfig(
     val windowsHost: Boolean,
     /** `environment.capabilities.projectCloneTracking`; false hides every clone row. */
     val cloneSupported: Boolean,
+    /** `ServerConfig.scratchWorkspaceRoot` is set: threads can start without a project (`projects.ensureScratch`). */
+    val scratchSupported: Boolean = false,
 )
 
 enum class ProviderAuth { Authenticated, Unauthenticated, Unknown }

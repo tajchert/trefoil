@@ -18,6 +18,7 @@ All calls are Effect-RPC requests on the existing WebSocket (see [SPEC](SPEC.md)
 | `environment.capabilities.projectCloneTracking` | optional boolean | the clone RPCs and `subscribeProjectClones` exist | Required for clone rows. Absent or false: hide clone rows. |
 | `ServerConfig.newProjectsRoot` | optional, trimmed, non-empty | where new projects are created on the host | Required for "New project". Absent: hide the row. Path preview is `newProjectsRoot/<newProjectFolderName(name)>`. |
 | (none) `filesystem.browse`, `server.discoverSourceControl`, `sourceControl.lookupRepository` | no flag | | Treat a method-not-found or unknown-tag error as "feature unavailable": hide the folder browser (typed path only) and the provider rows. |
+| `ServerConfig.scratchWorkspaceRoot` | optional string | "No project" on the New thread sheet | Absent hides it, unless a scratch project is already listed. |
 | Settings: `addProjectBaseDirectory` | string, default `""` | base for default clone destinations | Empty means `~/`. |
 | Settings: `ghqCloneLayout` | bool, default `false` | clone to `base/<host>/<owner>/<repo>` | |
 | Settings: `offeredSourceControlProviders` | `Record<string, bool>` | which provider rows to show | Unset host is off, except GitHub, which defaults on. |
@@ -32,6 +33,7 @@ The scopes that gate the calls below are `filesystem:read`, `orchestration:opera
 | `projects.mutate` (member `project.create`) | `{type:"project.create", commandId, projectId, title, workspaceRoot, createWorkspaceRootIfMissing?: bool, defaultModelSelection?: ModelSelection\|null, scripts?, trackedFolders?}` | `Project {id, title, workspaceRoot, repositoryIdentity?, …, createdAt, updatedAt, deletedAt}` | `ProjectMutationError {_tag, commandId, message}` | `orchestration:operate` | original |
 | `projects.mutate` (member `project.delete`) | `{type:"project.delete", commandId, projectId, force?}` | Project | `ProjectMutationError` | `orchestration:operate` | older |
 | `projects.createNew` | `{name: string ≤200}` | `{projectId, workspaceRoot, commitError?: string}` | `OrchestrationDispatchCommandError {_tag, message, bootstrapThreadDisposition?}` | `orchestration:operate` | 148e6deea04 (2026-10-01) |
+| `projects.ensureScratch` | `{}` | `{projectId}` | `OrchestrationDispatchCommandError`, `EnvironmentAuthorizationError` | `orchestration:operate` | 6b286ae8a20 (2026-09-30) |
 | `filesystem.browse` | `{partialPath: trimmed ≤512, cwd?}` | `{parentPath, entries:[{name, fullPath}]}` (directories only) | `FilesystemBrowseError {_tag, partialPath?, cwd?, failure?, parentPath?, platform?, pathMissing?: bool, message}` | `filesystem:read` | 44afe784a3b (2026-04-15) |
 | `server.discoverSourceControl` | `{}` | `{versionControlSystems:[…], sourceControlProviders:[ProviderDiscovery]}` | auth only | `orchestration:read` | d7969264de6 (2026-05-03) |
 | `sourceControl.lookupRepository` | `{provider, repository, cwd?}` | `SourceControlRepositoryInfo {provider, nameWithOwner, url, sshUrl}` | `SourceControlRepositoryError {_tag, provider, operation, detail}` | `orchestration:read` | d7969264de6 |
@@ -40,7 +42,7 @@ The scopes that gate the calls below are `filesystem:read`, `orchestration:opera
 | `projectClone.retry` | `{projectId}` | `{applied: bool}` | `SourceControlRepositoryError` | `source-control:write` | 8d7c700c178 |
 | `subscribeProjectClones` (stream) | `{}` | each event is the full `ProjectCloneSnapshot[]` | auth | `orchestration:read` | 8d7c700c178 |
 
-Not used in v1: `sourceControl.cloneRepository` (clone without a project), `projects.ensureScratch`,
+Not used in v1: `sourceControl.cloneRepository` (clone without a project),
 `sourceControl.publishRepository`, `sourceControl.appAccess`, `sourceControl.signInStart` / `signInWait` /
 `signInCancel` (device flow), and `sourceControl.starred` / `star`.
 
@@ -88,6 +90,8 @@ Clone-specific server messages worth matching on the UI side:
   resend.
 - `projects.createNew` has no client id. On an uncertain outcome, say it may have been created and to check the list.
   Do not retry.
+- `projects.ensureScratch` finds the scratch project or creates it, so the user may tap again after an uncertain outcome;
+  the client itself never resends. The scratch folder is not a Git checkout: its threads always launch with the `root` workspace.
 - `projectClone.start` returns once the project row exists. The clone then runs in the background and is reported
   through `subscribeProjectClones`. On `done` the server resolves the repository identity and refreshes git status.
 - `projects.createNew` with `commitError` set means the project exists. Show "Created without a first commit" as a

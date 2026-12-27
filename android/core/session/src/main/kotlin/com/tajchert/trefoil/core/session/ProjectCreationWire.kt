@@ -29,6 +29,7 @@ import kotlinx.serialization.json.put
 
 internal const val PROJECTS_MUTATE_TAG = "projects.mutate"
 internal const val PROJECTS_CREATE_NEW_TAG = "projects.createNew"
+internal const val PROJECTS_ENSURE_SCRATCH_TAG = "projects.ensureScratch"
 internal const val PROJECT_CLONE_START_TAG = "projectClone.start"
 internal const val PROJECT_CLONE_CANCEL_TAG = "projectClone.cancel"
 internal const val PROJECT_CLONE_RETRY_TAG = "projectClone.retry"
@@ -71,6 +72,7 @@ internal fun addProjectConfig(config: JsonObject, settings: JsonObject? = config
         offeredProviders = offered,
         windowsHost = os == "windows" || os == "win32",
         cloneSupported = (environment?.get("capabilities") as? JsonObject)?.wireTrue("projectCloneTracking") == true,
+        scratchSupported = scratchWorkspaceRoot(config) != null,
     )
 }
 

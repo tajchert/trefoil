@@ -530,7 +530,7 @@ internal fun ThreadList(
         }
     }
     // Creating a thread depends on the shell, not on the open thread's refresh state.
-    val canCreate = state.canLaunchThreads && state.projects.isNotEmpty() && state.models.isNotEmpty()
+    val canCreate = state.canStartNewThread
     val c = Tf.colors
     // A rail beside the list already has the New action, so the list shows neither a FAB nor a button.
     val railBeside = chrome.railPresent

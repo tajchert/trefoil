@@ -6,6 +6,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.tajchert.trefoil.core.model.*
+import com.tajchert.trefoil.ui.addproject.*
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -446,5 +447,54 @@ class NewThreadFlowTest {
         compose.onNodeWithContentDescription("Model: Opus · Fast").assertExists()
         compose.onNodeWithContentDescription("Start").performClick()
         compose.runOnIdle { assertEquals(mapOf<String, Any>("fastMode" to true), started!!.modelOptions) }
+    }
+
+    private val scratch = Project("ps", "No project", "/scratch", isScratch = true)
+    private val offering = state.copy(environment = SavedEnvironment("env", "Here", "https://here.example", "unused"), connection = ConnectionStatus.Connected,
+        shellLive = true, canWriteThreads = true, projectClonesLoaded = true, defaultThreadEnvMode = ThreadEnvMode.Worktree,
+        addProjectConfig = AddProjectConfig(null, "", false, emptyMap(), windowsHost = false, cloneSupported = false, scratchSupported = true))
+
+    @Test fun noProjectStartsInTheScratchProjectWithoutAWorktree() {
+        var started: ThreadDraft? = null
+        sheet(offering.copy(projects = offering.projects + scratch)) { draft, _ -> started = draft }
+        compose.onNodeWithContentDescription("Workspace: New worktree").assertExists()
+        compose.onAllNodesWithText("No project").assertCountEquals(1)
+        compose.onNodeWithTag("no-project-row").performClick()
+        compose.onNodeWithContentDescription("Project: No project").assertExists()
+        compose.onNodeWithContentDescription("Workspace: New worktree").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Start").performClick()
+        compose.runOnIdle { assertEquals("ps" to ThreadEnvMode.Local, started?.let { it.projectId to it.envMode }) }
+    }
+
+    @Test fun noProjectAsksTheServerOnceAndIsSelectedWhenListed() {
+        var opened = 0
+        val actions = object : AddProjectActions { override fun openScratch() { opened++ } }
+        val shown = mutableStateOf(offering)
+        val add = mutableStateOf(ProjectAddUi(actions = actions))
+        compose.setContent { TrefoilTheme { NewThreadSheetContent(shown.value, {}, { _, _ -> }, projectAdd = add.value) } }
+        compose.onNodeWithText("What should the agent do?").performTextInput("Hello")
+        compose.onNodeWithContentDescription("Project: Alpha").performClick()
+        compose.onNodeWithTag("no-project-row").performClick()
+        compose.runOnIdle { assertEquals(1, opened); add.value = ProjectAddUi(AddProjectState(scratch = mapOf("env" to ScratchOpenState())), actions) }
+        compose.onNodeWithContentDescription("Start").assertIsNotEnabled()
+        compose.runOnIdle { add.value = ProjectAddUi(AddProjectState(scratch = mapOf("env" to ScratchOpenState(busy = false, error = "No folder"))), actions) }
+        compose.onNodeWithText("No folder").assertExists()
+        compose.onNodeWithContentDescription("Start").assertIsEnabled()
+        compose.runOnIdle { add.value = ProjectAddUi(AddProjectState(scratch = mapOf("env" to ScratchOpenState(busy = false, projectId = "ps"))), actions); shown.value = offering.copy(projects = offering.projects + scratch) }
+        compose.onNodeWithContentDescription("Project: No project").assertExists()
+        compose.onNodeWithText("Hello").assertExists()
+    }
+
+    @Test fun aScratchProjectOpenedByAnEarlierSheetIsNotSelected() {
+        val done = ProjectAddUi(AddProjectState(scratch = mapOf("env" to ScratchOpenState(busy = false, projectId = "ps"))), object : AddProjectActions {})
+        compose.setContent { TrefoilTheme { NewThreadSheetContent(offering.copy(projects = offering.projects + scratch), {}, { _, _ -> }, openProjectId = "p2", projectAdd = done) } }
+        compose.onNodeWithContentDescription("Workspace: New worktree").assertExists()
+        compose.onNodeWithTag("no-project-row").assertIsNotSelected()
+    }
+
+    @Test fun newThreadIsOfferedWithoutProjectsOnlyWhenTheServerHasAScratchFolder() {
+        assertTrue(offering.copy(projects = emptyList()).canStartNewThread)
+        assertFalse(offering.copy(projects = emptyList(), addProjectConfig = null).canStartNewThread)
+        assertTrue(offering.copy(addProjectConfig = null).canStartNewThread)
     }
 }

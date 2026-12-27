@@ -21,6 +21,7 @@ import com.tajchert.trefoil.core.model.BrowseResult
 import com.tajchert.trefoil.core.model.ClientState
 import com.tajchert.trefoil.core.model.ClonePhase
 import com.tajchert.trefoil.core.model.CloneStage
+import com.tajchert.trefoil.core.model.Project
 import com.tajchert.trefoil.core.model.ProjectCloneProgress
 import com.tajchert.trefoil.core.model.ProviderAuth
 import com.tajchert.trefoil.core.model.RepositoryInfo
@@ -198,3 +199,28 @@ private fun NewThread(state: ClientState, dark: Boolean = false, collapsed: Bool
 
 @PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 600)
 @Composable fun AddProject_NewThreadCloneStatusHold_Light() = NewThread(state().copy(projectClonesLoaded = false), collapsed = true)
+
+private val scratchConfig = config.copy(scratchSupported = true)
+private val scratchProject = Project("p-scratch", "No project", "/home/dev/.t3/scratch", isScratch = true)
+
+/** "No project" above the projects; the server has no scratch project yet. */
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 800)
+@Composable fun NewThread_NoProjectOffered_Light() = NewThread(state(scratchConfig))
+
+@Composable
+private fun NoProjectPicked(dark: Boolean = false, collapsed: Boolean? = null) = Window(dark) {
+    val base = state(scratchConfig)
+    Column(Modifier.fillMaxWidth()) {
+        NewThreadSheetContent(base.copy(projects = base.projects + scratchProject), dismiss = {}, start = { _, _ -> }, initiallyCollapsed = collapsed, openProjectId = scratchProject.id,
+            projectAdd = ProjectAddUi(actions = actions))
+    }
+}
+
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 800)
+@Composable fun NewThread_NoProjectPicked_Light() = NoProjectPicked()
+
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 800, uiMode = DARK)
+@Composable fun NewThread_NoProjectPicked_Dark() = NoProjectPicked(dark = true)
+
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 500)
+@Composable fun NewThread_NoProjectCollapsed_Light() = NoProjectPicked(collapsed = true)

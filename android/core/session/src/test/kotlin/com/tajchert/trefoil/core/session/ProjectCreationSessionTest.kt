@@ -107,6 +107,7 @@ class ProjectCreationSessionTest {
         val permissions: String = """"orchestration:read","orchestration:operate","source-control:write","filesystem:read"""",
         requestTimeoutMillis: Long = 30_000,
         newProjectsRoot: String? = "/home/dev/projects",
+        scratchRoot: String? = null,
         val shellProjects: String = """[{"id":"p","title":"P","workspaceRoot":"/w"}]""",
     ) : AutoCloseable {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -120,6 +121,7 @@ class ProjectCreationSessionTest {
                 "projectClone.start" -> """{"projectId":"PID","cwd":"/home/dev/code/demo","remoteUrl":"u","repository":null}"""
                 "projectClone.cancel", "projectClone.retry" -> """{"applied":true}"""
                 "projects.createNew" -> """{"projectId":"p-new","workspaceRoot":"/home/dev/projects/demo"}"""
+                "projects.ensureScratch" -> """{"projectId":"p-scratch"}"""
                 "server.discoverSourceControl" -> ProjectCreationSessionTest().fixture().getValue("discoverSourceControl").toString()
                 "sourceControl.lookupRepository" -> ProjectCreationSessionTest().fixture().getValue("lookupRepository").toString()
                 "filesystem.browse" -> """{"parentPath":"/home/dev","entries":[]}"""
@@ -128,7 +130,7 @@ class ProjectCreationSessionTest {
         }
         @Volatile var cloneSocket: Pair<WebSocket, String>? = null
         init {
-            val config = """{"providers":[],${newProjectsRoot?.let { "\"newProjectsRoot\":\"$it\"," }.orEmpty()}"environment":{"platform":{"os":"linux"},"capabilities":{$capabilities}},"settings":{"addProjectBaseDirectory":"~/code"}}"""
+            val config = """{"providers":[],${newProjectsRoot?.let { "\"newProjectsRoot\":\"$it\"," }.orEmpty()}${scratchRoot?.let { "\"scratchWorkspaceRoot\":\"$it\"," }.orEmpty()}"environment":{"platform":{"os":"linux"},"capabilities":{$capabilities}},"settings":{"addProjectBaseDirectory":"~/code"}}"""
             server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse = when {
                     request.path == "/.well-known/t3/environment" -> json("""{"environmentId":"env","orchestrationProtocolVersion":2}""")
@@ -149,7 +151,7 @@ class ProjectCreationSessionTest {
                                     cloneSocket = webSocket to id
                                     chunk(webSocket, id, """[{"projectId":"p","remoteUrl":"u","destinationPath":"/w","repository":null,"phase":"running","stage":"counting","percent":null,"detail":null,"error":null,"startedAt":"t","endedAt":null,"sequence":1}]""")
                                 }
-                                "projects.mutate", "projects.createNew", "projectClone.start", "projectClone.cancel", "projectClone.retry",
+                                "projects.mutate", "projects.createNew", "projects.ensureScratch", "projectClone.start", "projectClone.cancel", "projectClone.retry",
                                 "server.discoverSourceControl", "sourceControl.lookupRepository", "filesystem.browse" -> {
                                     calls += tag to frame.obj("payload")
                                     val answer = reply(tag)
@@ -406,6 +408,37 @@ class ProjectCreationSessionTest {
             assertTrue(f.client.discoverSourceControl("env").isEmpty())
             assertEquals("Missing scope", runCatching { f.client.browseDirectories("env", "/etc") }.exceptionOrNull()?.message)
             assertEquals(ConnectionStatus.Connected, f.client.state.value.connection)
+        }
+    }
+
+    @Test fun ensureScratchProjectSendsOneEmptyRequestAndReturnsItsId() = runBlocking<Unit> {
+        Fixture(scratchRoot = "/home/dev/scratch").use { f ->
+            f.connect()
+            assertTrue(f.client.state.value.canOpenScratchProject)
+            assertEquals("p-scratch", f.client.ensureScratchProject("env"))
+            assertEquals(json("{}"), f.calls("projects.ensureScratch").single())
+            f.reply = { null }
+            f.failure = """[{"_tag":"Fail","error":{"_tag":"OrchestrationDispatchCommandError","message":"No folder"}}]"""
+            val refused = runCatching { f.client.ensureScratchProject("env") }.exceptionOrNull()
+            assertTrue("$refused", refused is ProjectCreationRefused); assertEquals("No folder", refused?.message)
+        }
+    }
+
+    @Test fun ensureScratchProjectNeedsAScratchRootAndTheOperateScope() = runBlocking<Unit> {
+        Fixture().use { f ->
+            f.connect()
+            assertFalse(f.client.state.value.canOpenScratchProject)
+            assertTrue(runCatching { f.client.ensureScratchProject("env") }.exceptionOrNull() is ProjectCreationRefused)
+            assertTrue(f.calls("projects.ensureScratch").isEmpty())
+        }
+    }
+
+    @Test fun ensureScratchProjectWithoutAReplyIsUncertainAndNotResent() = runBlocking<Unit> {
+        Fixture(scratchRoot = "/home/dev/scratch", requestTimeoutMillis = 500).use { f ->
+            f.connect()
+            f.reply = { Fixture.SILENT }
+            assertTrue(runCatching { f.client.ensureScratchProject("env") }.exceptionOrNull() is ProjectCreationUncertain)
+            assertEquals(1, f.calls("projects.ensureScratch").size)
         }
     }
 }
