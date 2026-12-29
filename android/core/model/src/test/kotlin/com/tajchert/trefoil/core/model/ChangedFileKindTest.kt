@@ -1,4 +1,4 @@
-// Adapted from T3 Code (MIT), packages/shared/src/changedFileKind.test.ts @ 1cb8aa630f
+// Adapted from T3 Code (MIT), packages/shared/src/changedFileKind.test.ts @ 33d3f5594d
 package com.tajchert.trefoil.core.model
 
 import com.tajchert.trefoil.core.model.ChangedFileKind.*
@@ -99,6 +99,15 @@ class ChangedFileKindTest {
         ".storybook/main.ts" to Code,
         "README.md" to Docs,
         "tests/README.md" to Tests,
+        "Forms/MainForm.Designer.vb" to Generated,
+        "persistence-tck/src/main/scala/akka/persistence/journal/JournalSpec.scala" to Tests,
+        "operator-api/src/main/java/org/apache/flink/api/spec/JobSpec.java" to Code,
+        "exercises/practice/bob/BobTests.fs" to Tests,
+        ".kiro/specs/login/requirements.md" to Docs,
+        "spec/models/user_spec_helper.rb" to Tests,
+        "db/schema.rb" to Generated,
+        "db/queue_structure.sql" to Generated,
+        "app/models/schema.rb" to Code,
     )
 
     @Test fun `classifyChangedFile matches the upstream table`() {
@@ -124,6 +133,31 @@ class ChangedFileKindTest {
             ),
             Docs to listOf("docs/API_SPEC.md"),
             Code to listOf("Models/Order.Approved.cs", "src/speedTest/index.ts", "web/meta/snapshot.json", "cmd/my_wire_gen.go"),
+        )
+        for ((kind, paths) in expected) for (path in paths) assertEquals(path, kind, classifyChangedFile(path))
+    }
+
+    @Test fun `lockfiles, tool output and test folders of the newer rules`() {
+        val expected = mapOf(
+            Generated to listOf(
+                ".pnp.cjs", "gradlew", "app/lint-baseline.xml", "gradle/verification-metadata.xml", "pylock.dev.toml",
+                "tsconfig.tsbuildinfo", "models_gen.go", ".yarn/releases/yarn-4.0.cjs", ".yarn/sdks/typescript/package.json",
+                "sorbet/rbi/gems/rails.rbi", "vendor/modules.txt", "vendor/github.com/spf13/cobra/command.go",
+                "schemas/com.shop.AppDatabase/3.json", ".sqlx/query-0a1f.json", "Assets/Scenes/Main.unity.meta",
+            ),
+            Mocks to listOf(
+                "src/user.testkit.ts", "src/user-test-fixtures.ts", "src/userTestFixtures.ts", "e2e/home.spec.ts-snapshots/a.png",
+                "src/__screenshots__/a.png",
+            ),
+            Tests to listOf(
+                "src/setupTests.ts", "lib/t/basic.t", "xt/author/pod.t", "integration-tests/run.sh", "crates/e2e-tests/main.rs",
+                "src/commonTest/kotlin/A.kt",
+            ),
+            Docs to listOf("integration-tests/README.md"),
+            Code to listOf(
+                ".yarn/patches/a.patch", "vendor/acme.ui/button.ts", "src/contestFixtures.ts", "generators/rails/integration_test/usage.rb",
+                "src/commonMain/kotlin/spec/PodSpec.kt", "notes.meta",
+            ),
         )
         for ((kind, paths) in expected) for (path in paths) assertEquals(path, kind, classifyChangedFile(path))
     }

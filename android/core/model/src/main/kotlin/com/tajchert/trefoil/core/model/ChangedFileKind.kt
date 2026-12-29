@@ -1,50 +1,80 @@
-// Adapted from T3 Code (MIT), packages/shared/src/changedFileKind.ts @ 1cb8aa630f
+// Adapted from T3 Code (MIT), packages/shared/src/changedFileKind.ts @ 33d3f5594d
 package com.tajchert.trefoil.core.model
 
 /** How a changed file is sorted for review, decided from its path alone. */
 enum class ChangedFileKind { Code, Tests, Mocks, Generated, Docs }
 
 private val GENERATED_FILES = setOf(
-    ".terraform.lock.hcl", "bun.lock", "bun.lockb", "cargo.lock", "composer.lock", "deno.lock", "flake.lock", "gemfile.lock",
-    "go.sum", "go.work.sum", "gradle.lockfile", "mix.lock", "module.bazel.lock", "npm-shrinkwrap.json", "package-lock.json",
-    "package.resolved", "packages.lock.json", "pdm.lock", "pipfile.lock", "pixi.lock", "pnpm-lock.yaml", "podfile.lock",
-    "poetry.lock", "pubspec.lock", "uv.lock", "yarn.lock",
+    // Yarn's Plug'n'Play loader, rewritten with yarn.lock.
+    ".pnp.cjs", ".pnp.js", ".pnp.loader.mjs",
+    ".terraform.lock.hcl", "buf.lock", "bun.lock", "bun.lockb", "cargo.lock", "cartfile.resolved", "chart.lock", "composer.lock",
+    "conan.lock", "deno.lock", "flake.lock", "gemfile.lock", "gems.locked", "generated-uniwind-default-theme-variables.json",
+    "generated-uniwind-theme-names.json", "generated-uniwind-themes.css", "go.sum", "go.work.sum", "gradle.lockfile", "gradlew",
+    "gradlew.bat", "lint-baseline.xml", "mise.lock", "mix.lock", "module.bazel.lock", "mvnw", "mvnw.cmd", "next-env.d.ts",
+    "npm-shrinkwrap.json", "package-lock.json", "package.resolved", "packages.lock.json", "paket.lock", "pdm.lock", "pipfile.lock",
+    "pixi.lock", "pnpm-lock.yaml", "podfile.lock", "poetry.lock", "pubspec.lock", "rebar.lock", "renv.lock", "symfony.lock",
+    "uniwind-types.d.ts", "uv.lock", "verification-metadata.xml", "worker-configuration.d.ts", "yarn.lock",
 )
+
+// Unity writes a `.meta` file beside every asset. Other tools use that suffix for files people edit.
+private val UNITY_META_PATH = Regex("""(^|/)(Assets|Packages)/.+\.meta$""")
+
+// Yarn downloads itself and its plugins here, and writes the editor SDKs. `.yarn/patches` holds edits people make.
+private val YARN_DOWNLOAD_PATH = Regex("""(^|/)\.yarn/(?:(?:releases|plugins)/.+\.[cm]?js|sdks/.+)$""")
+private val PYLOCK_NAME = Regex("""^pylock(?:\.[^.]+)?\.toml$""")
 private val GENERATED_NAME = Regex(
-    """(^zz_generated\.|\.generated\.|\.gen\.|\.(g|freezed)\.dart$|\.designer\.cs$|\.g(\.i)?\.cs$|\.pb\.((gw|validate)\.)?go$|""" +
-        """\.connect\.go$|_easyjson\.go$|\.sql\.go$|_templ\.go$|\.twirp\.go$|_generated\.(go|h|rs|swift|dart)$|""" +
-        """\.(pb|grpc)\.swift$|\.pb(grpc|enum|json|server)?\.dart$|_pb2(_grpc)?\.pyi?$|_pb\.(js|ts|d\.ts|rb)$|\.pb-c\.[ch]$|""" +
-        """\.pb\.(cc|h)$|\.min\.(js|css)$|\.([cm]?js|jsx|d\.[cm]?ts|css)\.map$)""",
+    """(^zz_generated\.|^models_gen\.go$|\.generated\.|\.gen\.|\.(g|freezed)\.dart$|\.designer\.(cs|vb)$|\.g(\.i)?\.cs$|""" +
+        """\.pb\.((gw|validate)\.)?go$|\.connect\.go$|_easyjson\.go$|\.sql\.go$|_templ\.go$|\.twirp\.go$|""" +
+        """_generated\.(go|h|rs|swift|dart)$|\.(pb|grpc)\.swift$|\.pb(grpc|enum|json|server)?\.dart$|_pb2(_grpc)?\.pyi?$|""" +
+        """_pb\.(js|ts|d\.ts|rb)$|\.pb-c\.[ch]$|\.pb\.(cc|h)$|\.tsbuildinfo$|\.min\.([cm]?js|css)$|\.([cm]?js|jsx|d\.[cm]?ts|css)\.map$)""",
     RegexOption.IGNORE_CASE,
 )
 private val GENERATED_DIRS = setOf("__generated__", "_generated", "generated")
 
-// The schema state Entity Framework and Drizzle Kit write beside each migration.
-private val MIGRATION_SNAPSHOT_PATH =
-    Regex("""ContextModelSnapshot\.cs$|(^|/)meta/(?:\d{4,}_snapshot|_journal)\.json$|(^|/)\d{14}_[^/]+/snapshot\.json$""")
+// The schema state Entity Framework and Drizzle Kit write beside each migration, and the dump Rails rewrites after one
+// (`db/queue_schema.rb` for an extra database).
+private val MIGRATION_SNAPSHOT_PATH = Regex(
+    """ContextModelSnapshot\.cs$|(^|/)meta/(?:\d{4,}_snapshot|_journal)\.json$|(^|/)\d{14}_[^/]+/snapshot\.json$|""" +
+        """(^|/)db/(?:\w+_)?(?:schema\.rb|structure\.sql)$""",
+)
+
+// Android's Room exports each database version, such as `schemas/com.shop.AppDatabase/3.json`.
+private val ROOM_SCHEMA_PATH = Regex("""(^|/)schemas/\w+(?:\.\w+)+/\d+\.json$""")
+
+// `cargo sqlx prepare` saves one file per query for offline builds.
+private val SQLX_QUERY_PATH = Regex("""(^|/)\.sqlx/query-[\da-f]+\.json$""")
 
 private val MOCK_NAME = Regex("""(\.snap$|\.(mocks?|fixtures?|stubs?|fakes?)\.[^.]+$|_(mocks?|fakes?)\.go$)""", RegexOption.IGNORE_CASE)
 
 // Verify and ApprovalTests snapshots. Case-sensitive: `Order.Approved.cs` is a C# partial class.
 private val DOTNET_SNAPSHOT_NAME = Regex("""\.(approved|verified)\.(cs|csv|html|json|md|sql|txt|xml|ya?ml)$""")
-private val JS_TEST_FIXTURE = Regex("""^test[-_]?fixtures?\.(?:[cm]?[jt]s|[jt]sx)$""", RegexOption.IGNORE_CASE)
 
 // Case-sensitive after the prefix: `MockClock.ts` is a mock, `Mockup.ts` is not.
 private val MOCK_PREFIX = Regex("""^([Mm]ocks?|[Ff]ixtures?|[Ss]tubs?|[Ff]akes?)([-_.A-Z]|$)""")
+private val JS_TEST_SUPPORT = Regex("""(?:(?:^|[._-])test[-_]?fixtures?|\.testkit)\.(?:[cm]?[jt]s|[jt]sx)$""", RegexOption.IGNORE_CASE)
+
+// Without a separator the capital T matters: userTestFixtures.ts, but not contestFixtures.ts.
+private val JS_CAMEL_TEST_FIXTURE = Regex("""TestFixtures?\.(?:[cm]?[jt]s|[jt]sx)$""")
+
+// Playwright keeps a test file's snapshots in a folder beside it, such as `home.spec.ts-snapshots/`.
+private val PLAYWRIGHT_SNAPSHOT_DIR = Regex("""\.(?:test|spec)\.[cm]?[jt]sx?-snapshots$""")
 private val MOCK_DIRS = setOf(
-    "__fixtures__", "__mocks__", "__snapshots__", "fakes", "fixture", "fixtures", "mock", "mocks", "stubs", "testdata", "testfixtures",
+    "__fixtures__", "__image_snapshots__", "__mocks__", "__screenshots__", "__snapshots__", "fakes", "fixture", "fixtures", "mock",
+    "mocks", "stubs", "testdata", "testfixtures",
 )
 
 // `API_SPEC.md` is a specification, `user_spec.rb` is a test.
 private val TEST_NAME = Regex(
-    """(\.(test|spec|e2e|eval|stories)\.[^.]+$|\.(test|spec)-d\.[cm]?[jt]sx?$|\.(cy|story)\.[cm]?[jt]sx?$|_tests?\.[^.]+$|_spec\.(?!(mdx?|markdown|rst|adoc|txt)$)[^.]+$|""" +
-        """^test_.+\.py$|^tests\.(py|rs)$|\.tftest\.(hcl|json)$|^conftest\.py$|^(vitest|jest)\.setup\.[^.]+$|\.bats$|\.feature$|\.robot$|\.tests\.ps1$)""",
+    """(\.(test|spec|e2e|eval|stories)\.[^.]+$|\.(test|spec)-d\.[cm]?[jt]sx?$|\.(cy|story)\.[cm]?[jt]sx?$|_tests?\.[^.]+$|""" +
+        """_spec\.(?!(mdx?|markdown|rst|adoc|txt)$)[^.]+$|^test_.+\.py$|^tests\.(py|rs)$|\.tftest\.(hcl|json)$|^conftest\.py$|""" +
+        """^(vitest|jest)\.setup\.[^.]+$|^setupTests\.[cm]?[jt]sx?$|\.bats$|\.feature$|\.robot$|\.tests\.ps1$)""",
     RegexOption.IGNORE_CASE,
 )
 
 // Case-sensitive: `FooTest.java` is a test class, `Latest.java` is not. `NativeFooSpec.mm` is a module interface, so only
 // `Test` counts there.
-private val CLASS_TEST_NAME = Regex("""((Tests?|Spec)\.(java|kt|kts|scala|groovy|cs|vb|php|swift|m)|Tests?\.mm)$""")
+private val CLASS_TEST_NAME = Regex("""Tests?\.(java|kt|kts|scala|groovy|cs|fs|vb|php|swift|mm?)$""")
+private val CLASS_SPEC_NAME = Regex("""Spec\.(java|kt|kts|scala|groovy|cs|fs|vb|php|swift|m)$""")
 private val CPP_FILE = Regex("""\.(cc|cpp|cxx|mm|h|hpp)$""", RegexOption.IGNORE_CASE)
 private val CPP_UNITTEST_NAME = Regex("""_unittests?\.[^.]+$""", RegexOption.IGNORE_CASE)
 
@@ -52,16 +82,31 @@ private val CPP_UNITTEST_NAME = Regex("""_unittests?\.[^.]+$""", RegexOption.IGN
 private val CPP_CLASS_TEST_NAME = Regex("""Tests?\.(cc|cpp|cxx)$""")
 private val CPP_CLASS_TEST_DIR = Regex("""^(ut|ft|unittests|localtests)_""")
 private val STANDALONE_JS_TEST = Regex("""^(test|spec)\.([cm]?[jt]s|[jt]sx)$""", RegexOption.IGNORE_CASE)
+
+// Perl keeps its tests in `t/`, and tests only the author runs in `xt/`.
+private val PERL_TEST_PATH = Regex("""(^|/)x?t/(?:.+/)?[^/]+\.t$""")
+
 // Gradle source sets such as `src/androidTest/kotlin`. `src/speedTest/index.ts` can be product code.
 private val GRADLE_TEST_PATH =
     Regex("""(^|/)src/[a-z]\w*Test/(?:(?:assets|groovy|java|kotlin|res|resources|scala)/|AndroidManifest\.xml$)""")
+private val TEST_DIRS = setOf("__tests__", "__test__", "cypress", "e2e", "evals", "test", "tests")
+
+// Rails keeps the code that writes integration tests in `generators/rails/integration_test/`.
+private val INTEGRATION_TEST_PATH = Regex("""^(?:(?!generators/)[^/]+/)*(?:e2e-tests|integration[-_]tests?)/""", RegexOption.IGNORE_CASE)
+
+// Test folders in Ruby and JS projects, but `.kiro/specs/login/requirements.md` is a specification.
+private val SPEC_DIRS = setOf("spec", "specs")
+private val SPEC_DOC_NAME = Regex("""\.(mdx?|markdown|rst|adoc)$""", RegexOption.IGNORE_CASE)
+
+// Product code in Maven, Gradle and Kotlin Multiplatform projects, where `PodSpec.java` or a `spec` package is a
+// specification. Groovy and Scala test kits do keep `FooSpec` tests in `src/main`.
+private val JVM_MAIN_SOURCE = Regex("""(^|/)src/(?:main|[a-z]\w*Main)/(?:java|kotlin)/.+\.(?:java|kts?)$""")
 
 // .NET keeps tests in a project beside the code, such as `Shop.Tests/` or `Shop.Api.IntegrationTests/`.
 private val DOTNET_TEST_DIR = Regex("""\.(?:[A-Z][A-Za-z0-9]*)?Tests?$""")
 
 // Xcode names a test target's folder after its app, such as `ShopTests/` or `ShopUITests/`.
 private val XCODE_TEST_PATH = Regex("""[^/]Tests/.*\.(?:swift|mm?|h|plist)$""")
-private val TEST_DIRS = setOf("__tests__", "__test__", "cypress", "e2e", "evals", "spec", "specs", "test", "tests")
 
 private val DOCS_NAME = Regex(
     """^(?:readme|changelog|contributing|authors|contributors|license|licence|copying|notice)$|\.(md|mdx|markdown|rst|adoc|txt)$""",
@@ -73,10 +118,17 @@ private val LICENSE_VARIANT_NAME = Regex("""^(?:LICEN[SC]E|Licen[sc]e|COPYING)[-
 
 // Plain-text files that tools read as config or input, not prose.
 private val NOT_DOCS_NAME = Regex(
-    """^(requirements.*|(dev|test)-requirements|constraints.*|CMakeLists|robots|llms)\.txt$""",
+    """^(requirements.*|(dev|test)-requirements|constraints.*|CMakeLists|meson_options|conanfile|baseline-prof|robots|llms)\.txt$""",
     RegexOption.IGNORE_CASE,
 )
 private val REQUIREMENTS_PATH = Regex("""(^|/)requirements/[^/]+\.txt$""", RegexOption.IGNORE_CASE)
+
+// Tapioca writes these Ruby type files. People write the ones in `sorbet/rbi/shims`.
+private val TAPIOCA_RBI_PATH = Regex("""(^|/)sorbet/rbi/(?:gems|dsl|annotations)/.+\.rbi$""")
+
+// `go mod vendor` copies modules under their host, such as `vendor/github.com/spf13/cobra/`. Only `.go` files count: a
+// folder such as `vendor/acme.ui/` can hold product code in another language.
+private val GO_VENDOR_PATH = Regex("""(^|/)vendor/(?:modules\.txt$|[a-z\d.-]+\.[a-z]+/.+\.go$)""")
 
 /**
  * Sorts a changed file by its path alone, using common naming conventions. Lockfiles and build output count as
@@ -90,18 +142,28 @@ fun classifyChangedFile(path: String): ChangedFileKind {
     val dirs = segments.subList(0, segments.size - 1).map { it.lowercase() }
     fun inDir(set: Set<String>) = dirs.any { it in set }
     return when {
-        name.lowercase() in GENERATED_FILES || GENERATED_NAME.containsMatchIn(name) || name == "wire_gen.go" ||
-            inDir(GENERATED_DIRS) ->
-            ChangedFileKind.Generated
+        name.lowercase() in GENERATED_FILES || PYLOCK_NAME.containsMatchIn(name) || GENERATED_NAME.containsMatchIn(name) ||
+            name == "wire_gen.go" || YARN_DOWNLOAD_PATH.containsMatchIn(path) || inDir(GENERATED_DIRS) ||
+            TAPIOCA_RBI_PATH.containsMatchIn(path) -> ChangedFileKind.Generated
         MOCK_NAME.containsMatchIn(name) || DOTNET_SNAPSHOT_NAME.containsMatchIn(name) || MOCK_PREFIX.containsMatchIn(name) ||
-            JS_TEST_FIXTURE.containsMatchIn(name) || inDir(MOCK_DIRS) -> ChangedFileKind.Mocks
+            JS_TEST_SUPPORT.containsMatchIn(name) || JS_CAMEL_TEST_FIXTURE.containsMatchIn(name) ||
+            dirs.any { PLAYWRIGHT_SNAPSHOT_DIR.containsMatchIn(it) } || inDir(MOCK_DIRS) -> ChangedFileKind.Mocks
         TEST_NAME.containsMatchIn(name) || CLASS_TEST_NAME.containsMatchIn(name) || STANDALONE_JS_TEST.containsMatchIn(name) ||
-            inDir(TEST_DIRS) || segments.dropLast(1).any { DOTNET_TEST_DIR.containsMatchIn(it) } || GRADLE_TEST_PATH.containsMatchIn(path) ||
-            XCODE_TEST_PATH.containsMatchIn(path) || isCppTest(name, dirs) -> ChangedFileKind.Tests
+            inDir(TEST_DIRS) ||
+            (!JVM_MAIN_SOURCE.containsMatchIn(path) &&
+                (CLASS_SPEC_NAME.containsMatchIn(name) || (inDir(SPEC_DIRS) && !SPEC_DOC_NAME.containsMatchIn(name)))) ||
+            segments.dropLast(1).any { DOTNET_TEST_DIR.containsMatchIn(it) } || PERL_TEST_PATH.containsMatchIn(path) ||
+            GRADLE_TEST_PATH.containsMatchIn(path) || XCODE_TEST_PATH.containsMatchIn(path) || isCppTest(name, dirs) ->
+            ChangedFileKind.Tests
+        GO_VENDOR_PATH.containsMatchIn(path) -> ChangedFileKind.Generated
         // After mocks and tests, so a snapshot in a fixture folder stays test support.
-        MIGRATION_SNAPSHOT_PATH.containsMatchIn(path) -> ChangedFileKind.Generated
+        MIGRATION_SNAPSHOT_PATH.containsMatchIn(path) || ROOM_SCHEMA_PATH.containsMatchIn(path) ||
+            SQLX_QUERY_PATH.containsMatchIn(path) -> ChangedFileKind.Generated
         (DOCS_NAME.containsMatchIn(name) || LICENSE_VARIANT_NAME.containsMatchIn(name)) && !NOT_DOCS_NAME.matches(name) &&
             !REQUIREMENTS_PATH.containsMatchIn(path) -> ChangedFileKind.Docs
+        UNITY_META_PATH.containsMatchIn(path) -> ChangedFileKind.Generated
+        // After docs, so prose in these folders stays visible when tests are hidden.
+        INTEGRATION_TEST_PATH.containsMatchIn(path) -> ChangedFileKind.Tests
         else -> ChangedFileKind.Code
     }
 }
