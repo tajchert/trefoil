@@ -102,7 +102,7 @@ internal class WorkspaceFilesController(
     private val images: InlineImageLoader,
     val environmentId: String,
     val threadId: String,
-    private val cwd: String,
+    val cwd: String,
 ) {
     private val _tree = MutableStateFlow(FilesTreeState())
     val tree: StateFlow<FilesTreeState> = _tree.asStateFlow()
@@ -273,8 +273,7 @@ internal class WorkspaceFilesController(
             val next: FilePreviewState = try {
                 if (kind == WorkspaceFileKind.Image) {
                     // Images go through the signed `workspace-file` download of the existing loader (upstream's kind for a workspace file), never the text read.
-                    val reference = RemoteFileReference(path = absolutePath(path), fileName = path.substringAfterLast('/'), revision = generation.toString(), workspaceFile = true)
-                    val bitmap = images.load(reference, environmentId, threadId)
+                    val bitmap = loadImage(path)
                     if (bitmap != null) FilePreviewState.Image(path, bitmap) else FilePreviewState.Failed(path, WorkspaceFilesFailure.Unavailable)
                 } else {
                     FilePreviewState.Text(path, kind, client.readWorkspaceFile(environmentId, cwd, path))
@@ -318,6 +317,14 @@ internal class WorkspaceFilesController(
         previewJob?.cancel()
         _preview.value = null
     }
+
+    fun cachedImage(path: String): Bitmap? = images.cached(imageReference(path), environmentId, threadId)
+
+    /** A workspace image, through the signed `workspace-file` download of the existing loader; null when it cannot be read. */
+    suspend fun loadImage(path: String): Bitmap? = images.load(imageReference(path), environmentId, threadId)
+
+    private fun imageReference(path: String) =
+        RemoteFileReference(path = absolutePath(path), fileName = path.substringAfterLast('/'), revision = generation.toString(), workspaceFile = true)
 
     /** The absolute host path of a workspace-relative [path]: the asset service resolves host paths only. */
     private fun absolutePath(path: String): String = cwd.trimEnd('/', '\\') + "/" + path

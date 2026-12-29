@@ -525,7 +525,16 @@ private fun MdImage(node: MdNode.Image, modifier: Modifier) {
     val c = Tf.colors
     val ui = LocalFileDownloadUi.current
     val path = remember(node.destination) { markdownImageHostPath(node.destination) }
-    if (path != null && drawsImageInline(node, ui.imageLoader != null)) {
+    val documentImages = LocalDocumentImages.current
+    val document = remember(node.destination, documentImages) { documentImages?.invoke(node.destination) }
+    if (document != null) {
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            DocumentImageContent(document, Modifier.widthIn(max = MaxInlineImage)) {
+                Text(imageLabelLine(node), style = TrefoilType.message.copy(fontStyle = FontStyle.Italic), color = c.muted)
+            }
+            if (node.alt.isNotBlank()) Text(node.alt, Modifier.widthIn(max = MaxInlineImage), style = TrefoilType.meta.copy(fontSize = 12.sp), color = c.muted)
+        }
+    } else if (path != null && drawsImageInline(node, ui.imageLoader != null)) {
         Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val reference = remember(path) { RemoteFileReference(path = path, fileName = path.substringAfterLast('/')) }
             InlineOrCard(reference, Modifier.widthIn(max = MaxInlineImage))

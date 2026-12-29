@@ -13,6 +13,7 @@ import com.tajchert.trefoil.core.model.WorkspaceFileContent
 import com.tajchert.trefoil.core.model.WorkspaceFileKind
 import com.tajchert.trefoil.core.model.WorkspaceFilesFailure
 import com.tajchert.trefoil.ui.Tf
+import com.tajchert.trefoil.ui.files.DocumentFolder
 import com.tajchert.trefoil.ui.files.FilePreviewScreen
 import com.tajchert.trefoil.ui.files.FilePreviewState
 import com.tajchert.trefoil.ui.files.FilesTreeScreen
@@ -115,3 +116,17 @@ fun Files_Binary_Light() { FilesShot { PreviewShot(FilePreviewState.Failed("src/
 @Preview(showBackground = true, widthDp = 400, heightDp = 720)
 @Composable
 fun Files_Offline_Light() { FilesShot { PreviewShot(FilePreviewState.Failed("src/Main.kt", WorkspaceFilesFailure.Unanswered), connected = false) } }
+
+private val documentMarkdown = "# Guide\n\nSee [the API notes](../api.md) and [the build](../../build.gradle.kts).\n\n![Flow](img/flow.png)"
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 720)
+@Composable
+fun Files_MarkdownDocument_Light() {
+    val image = android.graphics.Bitmap.createBitmap(320, 160, android.graphics.Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF5B7F6E.toInt()) }
+    FilesShot {
+        DocumentFolder("/repo", "docs/guide/README.md", true, {}, { image }, { image }) {
+            PreviewShot(FilesFixtures.text("docs/guide/README.md", WorkspaceFileKind.Markdown, documentMarkdown))
+        }
+    }
+}

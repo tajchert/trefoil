@@ -38,6 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -99,11 +100,13 @@ internal fun WorkspaceFilesHost(
                         onToggle = controller::toggle, onRetry = controller::retry, onOpenFile = controller::openFile,
                     )
                 } else {
-                    FilePreviewScreen(
-                        preview = open, connected = connected,
-                        onBack = controller::closeFile, onRetry = controller::retryPreview,
-                        onAddToDraft = { workspaceFileMention(open.path)?.let(onAddToDraft) },
-                    )
+                    DocumentFolder(controller.cwd, open.path, connected, controller::openFile, controller::cachedImage, controller::loadImage) {
+                        FilePreviewScreen(
+                            preview = open, connected = connected,
+                            onBack = controller::closeFile, onRetry = controller::retryPreview,
+                            onAddToDraft = { workspaceFileMention(open.path)?.let(onAddToDraft) },
+                        )
+                    }
                 }
             }
         }
@@ -314,7 +317,8 @@ private fun TextPreview(preview: FilePreviewState.Text, source: Boolean, onRende
     val contents = preview.content.contents
     when {
         !source && preview.kind == WorkspaceFileKind.Markdown ->
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) { MarkdownContent(contents) }
+            // Keyed by file: following a link to another document starts it at the top.
+            key(preview.path) { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) { MarkdownContent(contents) } }
         !source && preview.kind == WorkspaceFileKind.Html ->
             if (LocalInspectionMode.current) {
                 CenteredMessage("HTML preview")

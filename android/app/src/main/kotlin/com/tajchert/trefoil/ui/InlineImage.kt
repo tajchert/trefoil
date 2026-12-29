@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -71,6 +72,37 @@ internal fun InlineOrCard(reference: RemoteFileReference, modifier: Modifier = M
         ImageLoad.Failed -> DownloadFileCard(reference, modifier)
         ImageLoad.Loading -> InlineImageLoading(ui.canDownload, modifier)
         is ImageLoad.Ready -> LoadedImageContent(reference, remember(current.bitmap) { current.bitmap.asImageBitmap() }, modifier)
+    }
+}
+
+/** A workspace image a previewed Markdown file names: [path] is workspace-relative, [load] fetches it. */
+internal class DocumentImage(val path: String, val connected: Boolean, val cached: () -> Bitmap?, val load: suspend () -> Bitmap?)
+
+/** How the previewed Markdown file draws the image at a destination; null (no document, or not a workspace image) keeps the label line. */
+internal val LocalDocumentImages = staticCompositionLocalOf<((destination: String) -> DocumentImage?)?> { null }
+
+/** The image once loaded, tappable full screen; [failed] when it cannot be read. */
+@Composable
+internal fun DocumentImageContent(source: DocumentImage, modifier: Modifier, failed: @Composable () -> Unit) {
+    var load by remember(source.path) { mutableStateOf(source.cached()?.let { ImageLoad.Ready(it) } ?: ImageLoad.Loading) }
+    LaunchedEffect(source.path, source.connected) {
+        if (load is ImageLoad.Ready || !source.connected) return@LaunchedEffect
+        val bitmap = source.load()
+        load = if (bitmap != null) ImageLoad.Ready(bitmap) else ImageLoad.Failed
+    }
+    when (val current = load) {
+        ImageLoad.Failed -> failed()
+        ImageLoad.Loading -> InlineImageLoading(source.connected, modifier)
+        is ImageLoad.Ready -> {
+            val image = remember(current.bitmap) { current.bitmap.asImageBitmap() }
+            val name = source.path.substringAfterLast('/')
+            var fullScreen by rememberSaveable(source.path) { mutableStateOf(false) }
+            val shape = RoundedCornerShape(14.dp)
+            Image(image, name, modifier.fillMaxWidth().aspectRatio((image.width.toFloat() / image.height).coerceIn(0.5f, 3f))
+                .clip(shape).background(Tf.colors.s1).border(1.dp, Tf.colors.line, shape)
+                .clickable(onClickLabel = "Open image full screen") { fullScreen = true }.focusRing().handPointer(), contentScale = ContentScale.Fit)
+            if (fullScreen) FullScreenImage(name, image) { fullScreen = false }
+        }
     }
 }
 
