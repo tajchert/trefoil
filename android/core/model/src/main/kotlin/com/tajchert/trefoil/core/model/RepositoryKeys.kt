@@ -14,6 +14,7 @@ object RepositoryKeys {
     private val URL_SCHEME = Regex("^(?:ssh|https?|git)://", RegexOption.IGNORE_CASE)
     private val URL_PARTS = Regex("^[a-z][a-z0-9+.-]*://(?:[^/?#]*@)?(\\[[^\\]/?#]*\\]|[^:/?#]*)(?::[0-9]*)?([^?#]*)")
     private val SCP = Regex("^(?:[^-@/\\\\:\\s][^/\\\\:\\s]*@)?(\\[[0-9a-f:.]+\\]|[^@:/\\\\\\s\\[\\]]+):/?((?:[^/\\s]| )+(?:/+(?:[^/\\s]| )+)+)$")
+    private val STRAY_PERCENT = Regex("%(?![0-9a-fA-F]{2})")
     private val ANY_URL = Regex("^([a-z][a-z0-9+.-]*)://(?:([^/?#]*)@)?([^?#]*)")
     private val TRAILING_IPV4 = Regex("^(.*:)([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)$")
     private val IPV6_PIECE = Regex("[0-9a-f]{1,4}")
@@ -36,21 +37,22 @@ object RepositoryKeys {
     /** T3 `normalizeGitRemoteUrl`: `host/path` for a remote that names a host, else the remote itself without credentials. */
     fun normalize(value: String): String {
         parse(value)?.let { (host, path) -> return "$host/$path" }
-        val remote = lowerCaseRemote(value)
-        val match = ANY_URL.find(remote) ?: return remote
+        val remote = normalizeForParsing(value)
+        val match = ANY_URL.find(remote) ?: return stripGitSuffix(remote)
         val scheme = match.groupValues[1]
         val userinfo = match.groupValues[2]
         val rest = match.groupValues[3]
         val user = userinfo.substringBefore(':')
-        return lowerCaseRemote("$scheme://${if (scheme == "ssh" && user.isNotEmpty()) "$user@" else ""}$rest")
+        // `.git` comes off once: a repository may itself be named `repo.git`, or live in an `app/.git` folder.
+        return stripGitSuffix(normalizeForParsing("$scheme://${if (scheme == "ssh" && user.isNotEmpty()) "$user@" else ""}$rest")).trimEnd('/')
     }
 
     /** T3 `parseGitRemoteRepository`: (host, path) lower case without a port, or null for a remote that names no host. */
     fun parse(value: String, keepGitSuffix: Boolean = false): Pair<String, String>? {
         val drop: (String) -> String = if (keepGitSuffix) { p -> p } else ::stripGitSuffix
-        val normalized = lowerCaseRemote(value, keepSuffix = true)
+        val normalized = normalizeForParsing(value)
         if (URL_SCHEME.containsMatchIn(normalized)) {
-            val match = URL_PARTS.find(value.trim().lowercase()) ?: return null
+            val match = URL_PARTS.find(normalized) ?: return null
             val host = canonicalHost(match.groupValues[1]) ?: return null
             val path = canonicalPath(match.groupValues[2].trimEnd('/'))
             val segments = path.split('/').filter { it.isNotEmpty() }
@@ -60,7 +62,7 @@ object RepositoryKeys {
         if (Regex("^[a-z]:", RegexOption.IGNORE_CASE).containsMatchIn(normalized)) return null
         val match = SCP.find(normalized) ?: return null
         val host = canonicalHost(match.groupValues[1]) ?: return null
-        val path = drop(canonicalPath(match.groupValues[2].replace(Regex("/+"), "/"))).trimEnd('/')
+        val path = drop(canonicalScpPath(match.groupValues[1], match.groupValues[2].replace(Regex("/+"), "/"))).trimEnd('/')
         return host to path
     }
 
@@ -93,8 +95,15 @@ object RepositoryKeys {
 
     /** T3 `canonicalRepositoryPath`: each segment decoded, lower-cased and re-escaped like `encodeURIComponent`. */
     fun canonicalPath(path: String): String = path.split('/').joinToString("/") { segment ->
-        val decoded = percentDecode(segment) ?: return@joinToString segment.lowercase()
+        // Git keeps a `%` that starts no escape as typed, so it names the same path as `%25`.
+        val decoded = percentDecode(segment.replace(STRAY_PERCENT, "%25")) ?: return@joinToString segment.lowercase()
         encodeUriComponent(decoded.lowercase()).lowercase()
+    }
+
+    /** Git sends SCP paths literally, but Azure's v3 clone addresses use URL escapes for names. */
+    private fun canonicalScpPath(host: String, path: String): String {
+        val azureV3 = (host == "ssh.dev.azure.com" || host == "vs-ssh.visualstudio.com") && path.startsWith("v3/")
+        return canonicalPath(if (azureV3) path else path.replace("%", "%25"))
     }
 
     /** Hosts that spell a repository differently over SSH (GitLab alt-SSH, Bitbucket Cloud SSH, Azure DevOps). */
@@ -113,9 +122,10 @@ object RepositoryKeys {
     }
 
     private fun stripGitSuffix(path: String) = path.replace(GIT_SUFFIX, "")
-    private fun lowerCaseRemote(value: String, keepSuffix: Boolean = false): String {
-        val trimmed = value.trim().trimEnd('/')
-        return (if (keepSuffix) trimmed else stripGitSuffix(trimmed)).lowercase()
+    private fun normalizeForParsing(value: String): String {
+        val remote = value.trim().trimEnd('/').lowercase()
+        // Git sends a literal # in ssh:// and git:// paths; a URL reading would drop the rest of the name.
+        return if (remote.startsWith("ssh://") || remote.startsWith("git://")) remote.replace("#", "%23") else remote
     }
 
     private fun percentDecode(value: String): String? {

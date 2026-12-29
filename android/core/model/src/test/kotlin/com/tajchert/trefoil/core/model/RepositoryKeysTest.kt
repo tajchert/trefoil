@@ -86,6 +86,18 @@ class RepositoryKeysTest {
         assertEquals("ftp://host/x", K.normalize("ftp://user:pw@host/x"))
     }
 
+    @Test fun gitSuffixComesOffOnce() {
+        assertEquals("https://git.example.com/repo.git", K.normalize("https://git.example.com/repo.git.git"))
+        assertEquals("git+ssh://git.example.com/srv/app", K.normalize("git+ssh://git@git.example.com/srv/app/.git"))
+    }
+
+    @Test fun hashAndPercentAreLiteralInGitPaths() {
+        val key = "code.example.test/team/spec%232026"
+        listOf("ssh://git@code.example.test/team/spec#2026.git", "git@code.example.test:/team/spec#2026.git", "git://code.example.test/team/spec#2026.git")
+            .forEach { assertEquals(it, key, K.normalize(it)) }
+        assertEquals("code.example.test/team/spec%25232026", K.normalize("git@code.example.test:/team/spec%232026.git"))
+    }
+
     @Test fun sameRepositoryComparesStoredKey() {
         assertTrue(K.sameRepository("github.com/octo/demo", "git@github.com:Octo/demo.git"))
         assertTrue(K.sameRepository("GitHub.com/Octo/Demo", "https://github.com/octo/demo"))
