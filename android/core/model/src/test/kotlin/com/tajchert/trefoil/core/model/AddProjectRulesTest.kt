@@ -48,6 +48,25 @@ class AddProjectRulesTest {
         assertEquals("ssh://git@host:2222/o/r.git", R.normalizePastedCloneUrl("ssh://git@host:2222/o/r.git"))
     }
 
+    @Test fun pastedCloneCommandsNormalize() {
+        val url = "https://github.com/o/r.git"
+        assertEquals(url, R.normalizePastedCloneUrl("git clone $url"))
+        assertEquals(url, R.normalizePastedCloneUrl("gh repo clone $url"))
+        assertEquals("git@github.com:o/r.git", R.normalizePastedCloneUrl("git  clone git@github.com:o/r.git"))
+        assertEquals("https://github.com/octocat/Hello-World.git", R.normalizePastedCloneUrl("gh repo clone octocat/Hello-World"))
+        assertEquals("https://github.com/octocat_acme/notes.git", R.normalizePastedCloneUrl("gh repo clone octocat_acme/notes"))
+        listOf("git clone --depth 1 $url", "gh repo clone $url folder", "git clone demo.git", "gh repo clone _org/repo")
+            .forEach { assertEquals(it, R.normalizePastedCloneUrl(it)) }
+    }
+
+    @Test fun gitFoldersNameTheirCheckout() {
+        assertEquals("repo", R.cloneDirectoryName("/srv/repo/.git"))
+        assertEquals("repo", R.cloneDirectoryName("C:\\code\\repo\\.git\\"))
+        assertEquals("repo", R.cloneDirectoryName("https://host/o/repo/.git"))
+        assertEquals("", R.cloneDirectoryName("git@host:~/.git"))
+        assertEquals("github.com/o/repo", R.cloneRepositoryPath("https://github.com/o/repo/.git"))
+    }
+
     @Test fun repositoryInputChecks() {
         assertEquals("Enter the full owner/repository name.", R.repositoryInputError("github", "owner/"))
         assertNull("A bare repository name is looked up as the user's own", R.repositoryInputError("github", "repo"))

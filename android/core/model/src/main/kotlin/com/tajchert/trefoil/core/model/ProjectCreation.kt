@@ -73,7 +73,11 @@ object AddProjectRules {
     /** T3 default source control host: offered unless switched off. */
     const val DEFAULT_PROVIDER = "github"
     private const val UNAVAILABLE_HINT = "Provider status unavailable. Open Source Control settings and rescan."
-    private val REPOSITORY_SHORTHAND = Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]+(?:\\.git)?$")
+    private val REPOSITORY_SHORTHAND = Regex("^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,37}[A-Za-z0-9-])?/[A-Za-z0-9._-]+(?:\\.git)?$")
+    /** `git clone` or `gh repo clone` in front of a single URL, as copied from a README; anything with arguments stays. */
+    private val CLONE_COMMAND = Regex("^(?:git|gh\\s+repo)\\s+clone\\s+(?=(?:https?://|ssh://|git@)[^\\s\"'&;|]+$)")
+    private val GH_CLONE_ARGUMENT = Regex("^gh\\s+repo\\s+clone\\s+(\\S+)$")
+    private val CHECKOUT_GIT_FOLDER = Regex("(?:^|[/\\\\:])([^/\\\\:]+)[/\\\\]+\\.git[/\\\\]*$")
     private val INCOMPLETE_GITHUB_OWNER_PATH = Regex("^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})/+$")
     private val WINDOWS_DRIVE = Regex("^[a-zA-Z]:([/\\\\]|$)")
     private val SCP_LIKE_URL = Regex("^(?:[^@/\\s]+@)?(\\[[^\\]@/\\s]+\\]|[^:/\\s\\[\\]]+):(?!//)(.+)$")
@@ -110,8 +114,9 @@ object AddProjectRules {
 
     /** T3 `normalizePastedCloneUrl`: `owner/repo` becomes its GitHub https URL, a GitHub or GitLab page its repository URL. */
     fun normalizePastedCloneUrl(input: String): String {
-        val trimmed = input.trim()
-        if (REPOSITORY_SHORTHAND.matches(trimmed)) return "https://github.com/${if (trimmed.endsWith(".git")) trimmed else "$trimmed.git"}"
+        val trimmed = input.trim().replace(CLONE_COMMAND, "")
+        val shorthand = GH_CLONE_ARGUMENT.find(trimmed)?.groupValues?.get(1) ?: trimmed
+        if (REPOSITORY_SHORTHAND.matches(shorthand)) return "https://github.com/${if (shorthand.endsWith(".git")) shorthand else "$shorthand.git"}"
         return repositoryUrlFromPage(trimmed) ?: trimmed
     }
 
@@ -148,11 +153,13 @@ object AddProjectRules {
         val hasHost = (scheme >= 0 && !withoutQuery.startsWith("file:///", ignoreCase = true)) || scp
         val path = if (scheme >= 0) withoutQuery.substring(scheme + 3) else withoutQuery
         val segments = path.split(Regex("[/\\\\:]+")).filter { it.isNotBlank() }
-        if (hasHost && segments.size < 2) return ""
-        val last = segments.lastOrNull()?.trim().orEmpty()
-        if (hasHost && segments.size == 2 && last.all { it.isDigit() }) return ""
+        // `repo/.git` names the checkout `repo`; a URL's host is never that folder.
+        val checkout = CHECKOUT_GIT_FOLDER.find(if (scheme >= 0) path.replaceFirst(Regex("^[^/\\\\]*"), "") else path)?.groupValues?.get(1)
+        if (checkout == null && hasHost && segments.size < 2) return ""
+        val last = (checkout ?: segments.lastOrNull())?.trim().orEmpty()
+        if (checkout == null && hasHost && segments.size == 2 && last.all { it.isDigit() }) return ""
         val name = last.removeSuffix(".git")
-        return if (name == "." || name == "..") "" else name
+        return if (name == "." || name == ".." || checkout == "~") "" else name
     }
 
     /** T3 `cloneUrlRepositoryPath`: the ghq folders `<host>/<owner>/<repo>`, or null for local paths and unsafe names. */
@@ -163,6 +170,7 @@ object AddProjectRules {
             ?: SCP_LIKE_URL.find(trimmed)?.let { it.groupValues[1] to it.groupValues[2].substringBefore('?') } ?: return null
         val path = runCatching { java.net.URLDecoder.decode(rawPath.replace("+", "%2B"), "UTF-8") }.getOrNull() ?: return null
         val segments = (listOf(host) + path.split('/').filter { it.isNotEmpty() }).toMutableList()
+        if (segments.size > 1 && segments.last() == ".git" && segments[segments.lastIndex - 1] != "~") segments.removeAt(segments.lastIndex)
         segments[segments.lastIndex] = segments.last().removeSuffix(".git")
         if (segments.size < 2 || segments.any { it.isEmpty() || UNSAFE_SEGMENT.containsMatchIn(it) || WINDOWS_RESERVED_NAME.matches(it.lowercase()) }) return null
         return segments.joinToString("/")
