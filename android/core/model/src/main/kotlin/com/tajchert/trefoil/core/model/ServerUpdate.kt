@@ -28,6 +28,8 @@ data class ServerMaintenance(
     val updatesManagedBy: String?,
     /** environment:maintain, or legacy scopes with orchestration:operate. */
     val canMaintain: Boolean,
+    /** `ServerConfig.refusedUpdates`: target version to why the server will not install it until it restarts. */
+    val refusedUpdates: Map<String, String> = emptyMap(),
 ) {
     val canSelfUpdate: Boolean
         get() = (selfUpdate == ServerSelfUpdateKind.BootService || selfUpdate == ServerSelfUpdateKind.Respawn) &&

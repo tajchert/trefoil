@@ -94,7 +94,7 @@ internal fun ServerUpdateSection(environment: SavedEnvironment, live: Boolean, u
     val maintenance = ui.maintenance?.takeIf { it.environmentId == environment.id } ?: return
     val update = ui.view.update.takeIf { it.environmentIdOrNull() == environment.id } ?: ServerUpdateState.Idle
     val target = (update as? ServerUpdateState.Checked)?.check?.targetVersion
-    val command = if (target != null && !maintenance.canSelfUpdate && maintenance.updatesManagedBy == null && maintenance.selfUpdate != ServerSelfUpdateKind.DesktopManaged)
+    val command = if (target != null && target !in maintenance.refusedUpdates && !maintenance.canSelfUpdate && maintenance.updatesManagedBy == null && maintenance.selfUpdate != ServerSelfUpdateKind.DesktopManaged)
         remember(target, maintenance.installation) { manualServerUpdateCommand(target, maintenance.installation) } else null
     ServerUpdateCard(environment.name, maintenance, update, ui.view.reconnectToFinish, live, command, ui.actions, modifier, otherMachine = ui.view.otherMachine)
 }
@@ -144,7 +144,10 @@ internal fun ServerUpdateCard(
             is ServerUpdateState.Succeeded -> StatusLine("Updated to ${update.targetVersion}.", c.green)
         }
         val target = (update as? ServerUpdateState.Checked)?.check?.targetVersion
+        val refusal = target?.let { maintenance.refusedUpdates[it] }
         if (target != null) when {
+            // The server will not install this release until it restarts: say why instead of offering it.
+            refusal != null -> StatusLine(refusal, c.red)
             maintenance.canSelfUpdate -> Button(onClick = { confirming = true }, enabled = live, modifier = Modifier.handPointer(live),
                 colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent)) { Text("Update to $target") }
             maintenance.selfUpdate == ServerSelfUpdateKind.DesktopManaged -> Text(DESKTOP_UPDATE_TEXT, style = TrefoilType.preview, color = c.muted)
@@ -160,7 +163,7 @@ internal fun ServerUpdateCard(
         }
         if (!live && !busy) Text("Offline or out of date. Updates wait for a live connection.", style = TrefoilType.meta, color = c.muted)
     }
-    if (confirming && checkedTarget(update) != null) ServerUpdateConfirmDialog(machine, checkedTarget(update)!!,
+    if (confirming && checkedTarget(update) != null && checkedTarget(update) !in maintenance.refusedUpdates) ServerUpdateConfirmDialog(machine, checkedTarget(update)!!,
         onConfirm = { confirming = false; actions.onUpdate() }, onDismiss = { confirming = false })
 }
 
@@ -236,7 +239,8 @@ internal fun updatesAvailableCount(environmentId: String?, connected: Boolean, s
     if (environmentId == null || !connected) return 0
     val checked = server?.view?.update as? ServerUpdateState.Checked
     val serverUpdate = checked != null && checked.environmentId == environmentId && checked.check.targetVersion != null &&
-        server.maintenance?.environmentId == environmentId && server.maintenance.updatesManagedBy == null
+        server.maintenance?.environmentId == environmentId && server.maintenance.updatesManagedBy == null &&
+        checked.check.targetVersion !in server.maintenance.refusedUpdates
     return (if (serverUpdate) 1 else 0) + agentRows.count { it.behind }
 }
 

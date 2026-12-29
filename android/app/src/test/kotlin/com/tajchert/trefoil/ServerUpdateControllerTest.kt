@@ -115,6 +115,15 @@ class ServerUpdateControllerTest {
         }
     }
 
+    @Test fun aReleaseTheServerRefusedIsNeverSent() = runTest {
+        val r = rig(selfUpdating.copy(refusedUpdates = mapOf("0.38.0" to "old launcher")))
+        r.controller.check(); runCurrent()
+        r.controller.update(); runCurrent()
+        assertTrue(r.client.installs.isEmpty())
+        assertEquals(0, r.tracked[0])
+        r.scope.cancel()
+    }
+
     @Test fun updateWithoutACheckedReleaseDoesNothing() = runTest {
         val r = rig(selfUpdating)
         r.controller.update(); runCurrent()

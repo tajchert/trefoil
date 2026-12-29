@@ -171,6 +171,7 @@ class ServerUpdateController(
         val environmentId = checked.environmentId
         val maintenance = maintenance.value
         if (updating != null || liveEnvironmentId() != environmentId || maintenance?.environmentId != environmentId || !maintenance.canSelfUpdate) return
+        if (target in maintenance.refusedUpdates) return
         val from = checked.check.fromVersion
         updating = environmentId
         _state.value = ServerUpdateViewState(ServerUpdateState.Running(environmentId, ServerUpdateStage.Downloading, from, target))

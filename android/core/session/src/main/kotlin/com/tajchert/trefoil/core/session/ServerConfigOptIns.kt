@@ -187,6 +187,7 @@ internal fun applyDiscovery(config: JsonObject, payload: JsonObject): JsonObject
         payload["shellRevealInFileManager"]?.let { out["shellRevealInFileManager"] = it }
         payload["shellRevealInFileManagerKind"]?.let { out["shellRevealInFileManagerKind"] = it }
     }
+    payload["refusedUpdates"]?.let { out["refusedUpdates"] = it }
     payload["remoteOpenTargets"]?.let { out["remoteOpenTargets"] = it }
     payload["directEndpoints"]?.let { out["directEndpoints"] = it }
     return JsonObject(out)

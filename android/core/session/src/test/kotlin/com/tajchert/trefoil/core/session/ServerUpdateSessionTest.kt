@@ -39,6 +39,14 @@ class ServerUpdateSessionTest {
         assertNull(bare.selfUpdate); assertNull(bare.installation); assertFalse(bare.canSelfUpdate)
     }
 
+    @Test fun refusedUpdatesAreReadPerTargetVersion() {
+        val session = json("""{"authenticated":true}""")
+        fun refused(list: String) = parseServerMaintenance("env-1", json("""{"environment":{"serverVersion":"0.37.0"},"refusedUpdates":$list}"""), session)!!.refusedUpdates
+        assertEquals(mapOf("0.38.0" to "old launcher"), refused("""[{"targetVersion":"0.38.0","reason":"old launcher"},{"targetVersion":"0.38.0","reason":"later"},{"targetVersion":"0.39.0"},7]"""))
+        assertTrue(refused("""null""").isEmpty())
+        assertTrue("An older server says nothing", parseServerMaintenance("env-1", json("""{"environment":{"serverVersion":"0.37.0"}}"""), session)!!.refusedUpdates.isEmpty())
+    }
+
     @Test fun environmentMaintainFollowsT3SessionGrants() {
         assertTrue(grantsEnvironmentMaintain(json("""{"authenticated":true,"permissions":["environment:maintain"]}""")))
         assertFalse("Explicit permissions decide alone", grantsEnvironmentMaintain(json("""{"authenticated":true,"permissions":["orchestration:operate"],"scopes":["environment:maintain"]}""")))

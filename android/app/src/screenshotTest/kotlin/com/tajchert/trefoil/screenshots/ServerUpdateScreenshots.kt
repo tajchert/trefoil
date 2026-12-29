@@ -62,6 +62,12 @@ private fun Card(
 @PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 300)
 @Composable fun ServerUpdate_Available_Dark() = Card(available, dark = true)
 
+/** The server will not install this release itself: its reason replaces the update offer. */
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 300)
+@Composable fun ServerUpdate_Refused_Light() = Card(
+    available, maintenance = selfUpdating.copy(refusedUpdates = mapOf("0.38.0" to "0.38.0 needs a newer Node.js than this machine has.")),
+)
+
 @PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 300)
 @Composable fun ServerUpdate_UpToDate_Light() = Card(ServerUpdateState.Checked(ENV, ServerReleaseCheck("0.37.0", null)))
 

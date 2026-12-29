@@ -103,7 +103,19 @@ internal fun parseServerMaintenance(environmentId: String, config: JsonObject, s
         // T3 managedUpdatesMessage needs the organization; a policy without one still turns updates off.
         updatesManagedBy = if (updatesOff) policy?.text("organization") ?: "Your organization" else null,
         canMaintain = grantsEnvironmentMaintain(session),
+        refusedUpdates = refusedUpdates(config),
     )
+}
+
+/** `ServerConfig.refusedUpdates`; the first entry for a version wins, malformed entries are skipped. */
+internal fun refusedUpdates(config: JsonObject): Map<String, String> {
+    val out = LinkedHashMap<String, String>()
+    for (entry in (config["refusedUpdates"] as? JsonArray).orEmpty()) {
+        val refusal = entry as? JsonObject ?: continue
+        val target = refusal.text("targetVersion") ?: continue
+        out.putIfAbsent(target, (refusal.text("reason") ?: continue).take(MAX_REASON_CHARS))
+    }
+    return out
 }
 
 /** The npm dist-tag of [channel]; Preview builds have none and are looked up on GitHub. */

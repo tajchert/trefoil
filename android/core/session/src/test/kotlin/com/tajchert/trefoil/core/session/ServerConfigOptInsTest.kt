@@ -126,7 +126,7 @@ class ServerConfigOptInsTest {
         normalizer.normalize(json("""{"version":1,"type":"settingsPatched","payload":{"set":{"threadGroupsEnabled":false}}}"""))
         normalizer.normalize(json("""{"version":1,"type":"hostPressureUpdated","payload":{"level":"high"}}"""))
         normalizer.normalize(json("""{"version":1,"type":"providerStatusDeltas","payload":{"providers":[{"instanceId":"codex-1","driver":"codex","status":"error","models":[]}]}}"""))
-        val event = normalizer.normalize(json("""{"version":1,"type":"discoveryUpdated","payload":{"availableEditors":["zed"],"directEndpoints":[{"url":"https://laptop.example"}]}}"""))!!
+        val event = normalizer.normalize(json("""{"version":1,"type":"discoveryUpdated","payload":{"availableEditors":["zed"],"directEndpoints":[{"url":"https://laptop.example"}],"refusedUpdates":[{"targetVersion":"0.38.0","reason":"old launcher"}]}}"""))!!
         assertEquals("snapshot", event["type"]?.jsonPrimitive?.content)
         val config = event.obj("config")
         assertEquals(json("""{"a":["zed"]}""")["a"], config["availableEditors"])
@@ -134,6 +134,7 @@ class ServerConfigOptInsTest {
         assertFalse("shellRevealInFileManagerKind" in config)
         assertEquals(JsonArray(emptyList()), config["remoteOpenTargets"])
         assertEquals(1, config.getValue("directEndpoints").jsonArray.size)
+        assertEquals(1, config.getValue("refusedUpdates").jsonArray.size)
         assertEquals(JsonPrimitive(false), config.obj("settings")["threadGroupsEnabled"])
         assertEquals(json("""{"level":"high"}"""), config.obj("hostPressure"))
         assertEquals(JsonPrimitive("error"), config.objects("providers").single()["status"])
