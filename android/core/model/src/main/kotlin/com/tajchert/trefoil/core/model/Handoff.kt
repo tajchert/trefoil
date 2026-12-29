@@ -50,7 +50,8 @@ val ClientState.selectedHandoff: ThreadHandoff? get() =
  * this client also lists. The two are one conversation, so lists show only where it continues; a copy whose continuation
  * is not listed stays, and opening it follows the move. A listed thread also names its own source ([ThreadSummary.movedFrom]),
  * which hides that copy even when its server never recorded the move as done. [otherListed] holds threads listed for other
- * environments, and [otherSources] the `movedFrom` of those threads.
+ * environments, and [otherSources] the `movedFrom` of those threads. Callers pass neither yet, because none holds another
+ * machine's rows, so only moves within one machine are covered.
  */
 fun movedThreadCopyIds(
     threads: List<ThreadSummary>, environmentId: String?, otherListed: Set<ThreadTarget> = emptySet(), otherSources: Set<ThreadTarget> = emptySet(),

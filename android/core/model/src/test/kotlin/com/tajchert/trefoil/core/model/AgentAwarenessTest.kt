@@ -181,9 +181,34 @@ class AgentAwarenessTest {
         assertEquals(setOf("a"), run(due + 2 to listOf(thread("a", "running").copy(latestRunId = "r2")), start = steps[3].track).single().clear)
         val asked = run(due + 2 to listOf(denied.copy(pendingRequestKind = "user_input", pendingRequestId = "q")), start = steps[3].track).single()
         assertEquals(listOf("a" to Input), asked.kinds()); assertEquals(setOf("a"), asked.clear)
-        // Opened before the completion confirmed: only a finished run is left to tell.
-        assertEquals(listOf("a" to Finished), run(due to listOf(denied.copy(lastVisitedAt = at)), start = steps[1].track).single().kinds())
+        // Opened before the completion confirmed: only a finished run is left to tell, once nothing holds it.
+        val seen = denied.copy(lastVisitedAt = at)
+        assertEquals(Running, phase(seen)); assertEquals(Running, phase(seen.copy(completionHeldBackgroundWork = false)))
+        val over = seen.copy(completionHeldBackgroundWork = false, monitorHoldsWakeCompletion = false)
+        assertEquals(listOf("a" to Finished), run(due to listOf(over), start = steps[1].track).single().kinds())
+        assertEquals(listOf(emptyList(), emptyList(), listOf("a" to Finished)),
+            run(due to listOf(seen), due + 1 to listOf(over), due + 1 + AGENT_COMPLETION_CONFIRM_MS to listOf(over), start = steps[1].track).map { it.kinds() })
         assertNull("settled", phase(denied.copy(settledOverride = "settled")))
+    }
+
+    @Test fun aRunThatAlertedForBlockedToolCallsDoesNotAlertAgainWhenItsHeldWorkEnds() {
+        val denied = thread("a", "completed").copy(latestRunId = "r", latestRunCompletedAt = "1970-01-01T00:00:01Z",
+            latestRunPermissionDenied = true, completionHeldBackgroundWork = true)
+        val seen = denied.copy(lastVisitedAt = "1970-01-01T00:00:07Z")
+        val over = seen.copy(completionHeldBackgroundWork = false)
+        val steps = run(0L to listOf(thread("a", "running")), 1_000L to listOf(denied), 6_000L to listOf(denied), 7_000L to listOf(seen))
+        assertEquals(listOf("a" to Input), steps[2].kinds())
+        assertEquals("seen, its held work runs again", Running, steps[3].track.phases?.get("a")); assertEquals(setOf("a"), steps[3].clear)
+
+        val offline = agentAlertStep(steps[3].track, env, false, false, listOf(seen), 8_000).track
+        val reconnected = agentAlertStep(offline, env, true, true, listOf(seen), 9_000).track
+        for (start in listOf(steps[3].track, reconnected)) {
+            val ended = run(10_000L to listOf(over), 15_000L to listOf(over), 16_000L to listOf(over), start = start)
+            assertEquals(emptyList<Any>(), ended.flatMap { it.kinds() })
+            // The next run is news again.
+            val next = over.copy(latestRunId = "r2", latestRunCompletedAt = "1970-01-01T00:00:20Z", latestRunPermissionDenied = false)
+            assertEquals(listOf("a" to Finished), run(20_000L to listOf(next), 25_000L to listOf(next), start = ended.last().track).flatMap { it.kinds() })
+        }
     }
 
     @Test fun aSideChatAnnouncesItsResultButNotItsWaits() {

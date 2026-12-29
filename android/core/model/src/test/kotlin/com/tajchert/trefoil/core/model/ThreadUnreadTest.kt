@@ -42,11 +42,14 @@ class ThreadUnreadTest {
         assertTrue(denied.copy(latestRunCompletedAt = null).hasUnseenPermissionDenial())
     }
 
-    @Test fun aDeniedOrFailedRunIsNotParkedOnBackgroundWork() {
+    @Test fun aFailedOrUnseenDeniedRunIsNotParkedOnBackgroundWork() {
         val held = done.copy(completionHeldBackgroundWork = true)
         assertTrue(held.parkedOnBackgroundWork)
         assertFalse(held.copy(status = "failed").parkedOnBackgroundWork)
-        assertFalse(held.copy(latestRunPermissionDenied = true).parkedOnBackgroundWork)
+        val denied = held.copy(latestRunPermissionDenied = true)
+        assertFalse(denied.copy(lastVisitedAt = null).parkedOnBackgroundWork)
+        assertFalse(denied.copy(lastVisitedAt = "2026-11-12T09:00:00.000Z").parkedOnBackgroundWork)
+        assertTrue("seen", denied.parkedOnBackgroundWork)
     }
 
     @Test fun aNullVisitStillTellsACurrentServerFromAnOlderOne() {

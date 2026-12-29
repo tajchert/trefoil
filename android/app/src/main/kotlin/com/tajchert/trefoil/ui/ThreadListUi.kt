@@ -90,7 +90,7 @@ internal fun threadIndicator(thread: ThreadSummary, connection: ConnectionStatus
         status in setOf("failed", "error", "interrupted") -> ThreadIndicator(if (status == "interrupted") "Interrupted" else "Failed", "error")
         // T3 `resolveThreadListRowStatus`: where the row would be ready or parked, blocked tool calls nobody has seen ask for the user.
         thread.hasUnseenPermissionDenial() -> ThreadIndicator("Needs you", "input")
-        status == "idle" && !thread.latestRunPermissionDenied -> ThreadIndicator("Waiting", "waiting")
+        status == "idle" -> ThreadIndicator("Waiting", "waiting")
         else -> ThreadIndicator("Ready", "ready")
     }
 }
@@ -183,7 +183,7 @@ internal fun threadIsWorking(thread: ThreadSummary): Boolean {
     if (thread.pendingRequestKind != null && thread.pendingRequestKind != "auth_refresh" || thread.backgroundWorkNeedsUserAction || thread.pendingChildRequestKind != null) return false
     val status = if (thread.parkedOnBackgroundWork) "idle" else thread.activityRunStatus ?: thread.status
     val active = status in setOf("preparing", "queued", "starting", "running", "waiting", "working", "streaming")
-    val idle = status == "idle" && !thread.latestRunPermissionDenied && (thread.latestRunId != null || thread.activeProviderThreadId != null || thread.completionHeldBackgroundWork)
+    val idle = status == "idle" && !thread.hasUnseenPermissionDenial() && (thread.latestRunId != null || thread.activeProviderThreadId != null || thread.completionHeldBackgroundWork)
     if (!active && !idle) return false
     val terminalRun = thread.latestRunId != null && thread.status !in setOf("preparing", "queued", "starting", "running", "waiting") && thread.activeRunId != thread.latestRunId
     return !(thread.interactionMode == "plan" && thread.hasActionableProposedPlan && terminalRun)

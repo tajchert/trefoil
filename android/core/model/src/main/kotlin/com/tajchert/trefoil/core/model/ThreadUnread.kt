@@ -38,11 +38,11 @@ fun ThreadSummary.hasUnseenPermissionDenial(): Boolean {
 }
 
 /**
- * T3 `shellRuntime`'s parked state: background work holds the thread's completion. A run that failed or ended on blocked
- * tool calls is over whatever still runs behind it.
+ * T3 `shellRuntime`'s parked state: background work holds the thread's completion. A run that failed, or ended on blocked
+ * tool calls nobody has seen yet, needs the user first; once the thread was opened, its running work shows again.
  */
 val ThreadSummary.parkedOnBackgroundWork: Boolean get() =
-    completionHeldBackgroundWork && status != "failed" && !latestRunPermissionDenied
+    completionHeldBackgroundWork && status != "failed" && !hasUnseenPermissionDenial()
 
 /** Whether the server records visits at all: it sends `lastVisitedAt`, null until the first one. Older servers omit it. */
 val ThreadSummary.tracksVisits: Boolean get() = lastVisitedAtPresent || lastVisitedAt != null

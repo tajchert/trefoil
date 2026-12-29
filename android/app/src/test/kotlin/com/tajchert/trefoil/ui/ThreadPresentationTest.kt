@@ -21,9 +21,11 @@ class ThreadPresentationTest {
                 assertEquals("Needs you", threadSections(shelves).single().title)
                 assertEquals(1, threadFilterCounts(shelves)[ThreadFilter.NeedsYou])
             }
+            // Once seen, the work still running behind it shows again.
             val row = seen.copy(completionHeldBackgroundWork = held)
-            assertEquals("ready", threadIndicator(row).kind)
-            assertEquals("Recent", threadSections(threadShelves(listOf(row))).single().title)
+            assertEquals(if (held) "waiting" else "ready", threadIndicator(row).kind)
+            assertEquals(held, threadIsWorking(row))
+            assertEquals(if (held) "Working" else "Recent", threadSections(threadShelves(listOf(row))).single().title)
         }
         assertEquals("working", threadIndicator(denied.copy(activityRunStatus = "running")).kind)
         assertEquals("error", threadIndicator(denied.copy(status = "failed")).kind)

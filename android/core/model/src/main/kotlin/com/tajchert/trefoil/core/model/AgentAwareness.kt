@@ -51,6 +51,11 @@ data class AgentAlertTrack(
     val alertedRequests: Map<String, Set<String>> = emptyMap(),
     /** The run of every listed thread at the last observation since the baseline, to spot runs that started and ended in between. */
     val runs: Map<String, AgentRun> = emptyMap(),
+    /**
+     * The run whose blocked tool calls alerted, per thread, kept after the alert is cleared: once seen, work held behind that
+     * run reads as running again, and its end must not alert the same run a second time.
+     */
+    val deniedRuns: Map<String, String> = emptyMap(),
 )
 
 /** A thread's latest run as the shell reports it: `latestRunId` and `latestRunCompletedAt`. */
@@ -94,6 +99,7 @@ fun threadAwareness(thread: ThreadSummary, threads: List<ThreadSummary>, now: Lo
  *   step clears it, because a settled thread has no phase that could show it no longer applies);
  * - a request that already alerted and is still pending does not alert again when it decides the phase once more (a
  *   newer subagent request was answered) and the posted alert has the same kind;
+ * - a run that alerted for its blocked tool calls does not alert as finished later, when the work held behind it ends;
  * - a finished or failed alert applies only to the run it was about: a different run's completion clears it;
  * - a thread whose earlier alert no longer applies is in `clear`, also when it gets a new alert in the same step, so
  *   cancelling `clear` before posting `alerts` never leaves a stale notification;
@@ -114,7 +120,7 @@ fun agentAlertStep(
     if (!connected) {
         val kept = AgentAlertTrack(
             environmentId, alerted = track.alerted, alertedAttention = track.alertedAttention, alertedRuns = track.alertedRuns,
-            alertedRequests = track.alertedRequests,
+            alertedRequests = track.alertedRequests, deniedRuns = track.deniedRuns,
         )
         return AgentAlertStep(kept)
     }
@@ -136,6 +142,7 @@ fun agentAlertStep(
     val runs = LinkedHashMap<String, AgentRun>()
     val alertedRuns = LinkedHashMap<String, String>()
     val alertedRequests = LinkedHashMap<String, Set<String>>()
+    val deniedRuns = LinkedHashMap<String, String>()
     val pending = LinkedHashMap<String, Long>()
     val pendingRuns = LinkedHashMap<String, String>()
     val attention = LinkedHashMap<String, AgentAttention>()
@@ -154,6 +161,7 @@ fun agentAlertStep(
         if (waiting != null) attention[id] = waiting
         val run = AgentRun(row.latestRunId, row.latestRunCompletedAt)
         runs[id] = run
+        track.deniedRuns[id]?.takeIf { it == runIdentity(row) }?.let { deniedRuns[id] = it }
         // A run that started and ended between two observations never showed a working phase; it counts for its terminal phase only.
         val advanced = runAdvanced(track.runs[id], run)
         var working = id in track.worked || countsAsWork(row, phase, asking) ||
@@ -170,6 +178,7 @@ fun agentAlertStep(
                 working = false
                 // A run that ended on blocked tool calls alerts like a finished one, but asks for the user.
                 if (terminalIsFresh(row, now)) kind = if (row.hasUnseenPermissionDenial()) AgentAlertKind.Input else AgentAlertKind.Finished
+                if (kind == AgentAlertKind.Input) deniedRuns[id] = run
             } else { pending[id] = firstSeen; pendingRuns[id] = run }
         }
 
@@ -186,6 +195,7 @@ fun agentAlertStep(
                 working = false
                 if (terminalIsFresh(row, now)) kind = AgentAlertKind.Failed
             }
+            phase == AwarenessPhase.Completed && id in deniedRuns -> working = false
             phase == AwarenessPhase.Completed -> if (working) {
                 val firstSeen = when {
                     sameRun -> prior
@@ -228,7 +238,7 @@ fun agentAlertStep(
     track.alerted.keys.forEach { if (it !in alerted) clear += it }
     val recheck = pending.values.minOrNull()?.plus(AGENT_COMPLETION_CONFIRM_MS)
     val next = AgentAlertTrack(
-        environmentId, phases, worked, pending, alerted, pendingRuns, attention, alertedAttention, alertedRuns, alertedRequests, runs,
+        environmentId, phases, worked, pending, alerted, pendingRuns, attention, alertedAttention, alertedRuns, alertedRequests, runs, deniedRuns,
     )
     return AgentAlertStep(next, alerts, clear, recheck)
 }
@@ -265,6 +275,7 @@ private fun adopt(track: AgentAlertTrack, threads: List<ThreadSummary>): Pair<Ag
         phases = phases, worked = worked, pendingCompletions = emptyMap(), pendingCompletionRuns = emptyMap(),
         attention = attention, alerted = alerted, alertedAttention = track.alertedAttention.filterKeys { it in alerted },
         alertedRuns = track.alertedRuns.filterKeys { it in alerted }, alertedRequests = alertedRequests, runs = runs,
+        deniedRuns = track.deniedRuns.filter { (id, run) -> rows[id]?.let(::runIdentity) == run },
     )
     return adopted to (track.alerted.keys - alerted.keys)
 }
@@ -424,7 +435,7 @@ private fun awarenessOf(thread: ThreadSummary, childKind: String?, includeSideCh
         else -> when (runStatus) {
             "preparing", "starting" -> AwarenessPhase.Starting
             "running", "waiting" -> AwarenessPhase.Running
-            "completed" -> if (thread.parkedOnBackgroundWork || (thread.monitorHoldsWakeCompletion && !thread.latestRunPermissionDenied)) AwarenessPhase.Running else AwarenessPhase.Completed
+            "completed" -> if (thread.parkedOnBackgroundWork || (thread.monitorHoldsWakeCompletion && !thread.hasUnseenPermissionDenial())) AwarenessPhase.Running else AwarenessPhase.Completed
             "failed" -> AwarenessPhase.Failed
             else -> null
         }
