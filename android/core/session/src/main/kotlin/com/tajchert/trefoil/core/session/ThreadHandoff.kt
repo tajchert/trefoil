@@ -35,6 +35,12 @@ internal fun threadHandoff(value: JsonElement?): ThreadHandoff? {
     )
 }
 
+/** The shell `movedFrom`: the thread this one continues. Absent or malformed reads as none. */
+internal fun threadMovedFrom(value: JsonElement?): ThreadTarget? {
+    val source = value as? JsonObject ?: return null
+    return ThreadTarget(source.text("environmentId") ?: return null, source.text("threadId") ?: return null)
+}
+
 /** A `handoff_request` turn item; [visibility] is its projected row's (`local`, `inherited`, `synthetic`), when known. */
 internal fun handoffRequest(item: JsonObject, threadId: String, visibility: String?): HandoffRequest? {
     if (item.string("type") != "handoff_request") return null

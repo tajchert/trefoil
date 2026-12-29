@@ -40,6 +40,11 @@ class ThreadHandoffTest {
 
     @Test fun shellRowsCarryTheirHandoffAndOldRowsHaveNone() {
         assertNull(threadSummary(json("""{"id":"t","projectId":"p","title":"T"}""")).handoff)
+        val moved = threadSummary(json("""{"id":"t","projectId":"p","title":"T","movedFrom":{"environmentId":"a","threadId":"t0"}}"""))
+        assertEquals(ThreadTarget("a", "t0"), moved.movedFrom)
+        assertEquals("An omitted key keeps it", moved.movedFrom, applyThreadSummaryPatch(moved, json("""{"title":"U"}""")).movedFrom)
+        assertNull(applyThreadSummaryPatch(moved, json("""{"movedFrom":null}""")).movedFrom)
+        assertNull("Malformed", threadSummary(json("""{"id":"t","projectId":"p","title":"T","movedFrom":{"environmentId":"a"}}""")).movedFrom)
         val row = threadSummary(json("""{"id":"t","projectId":"p","title":"T","handoff":{"state":"departed","handoffId":"h","environmentId":"b","label":"B","threadId":"t2"}}"""))
         assertEquals("t2", row.handoff?.threadId)
     }

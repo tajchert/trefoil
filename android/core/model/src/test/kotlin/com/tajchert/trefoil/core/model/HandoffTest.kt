@@ -57,6 +57,20 @@ class HandoffTest {
         assertEquals(emptySet<String>(), movedThreadCopyIds(listOf(departing), "env-a", setOf(ThreadTarget("env-b", "new"))))
     }
 
+    @Test fun aListedContinuationHidesTheSourceItNames() {
+        // The source's own server never recorded the move as done.
+        val source = ThreadSummary("old", "p", "Copy")
+        val continuation = ThreadSummary("new", "p", "Continues", movedFrom = ThreadTarget("env-a", "old"))
+        assertEquals(setOf("old"), movedThreadCopyIds(listOf(source, continuation), "env-a"))
+        assertEquals("An equal id on another environment stays", emptySet<String>(), movedThreadCopyIds(listOf(source, continuation), "env-b"))
+        assertEquals("An archived continuation is not listed", emptySet<String>(), movedThreadCopyIds(listOf(source, continuation.copy(archived = true)), "env-a"))
+        assertEquals("Listed for another machine", setOf("old"), movedThreadCopyIds(listOf(source), "env-a", otherSources = setOf(ThreadTarget("env-a", "old"))))
+        assertEquals(emptySet<String>(), movedThreadCopyIds(listOf(source), "env-a", otherSources = setOf(ThreadTarget("env-b", "old"))))
+        assertEquals(emptySet<String>(), movedThreadCopyIds(listOf(source.copy(movedFrom = ThreadTarget("env-a", "old"))), "env-a"))
+        val json = Json { ignoreUnknownKeys = true }
+        assertEquals(continuation, json.decodeFromString(ThreadSummary.serializer(), json.encodeToString(ThreadSummary.serializer(), continuation)))
+    }
+
     @Test fun theMoveMessageNeedsALinkedSenderAndItsId() {
         assertTrue(isThreadMoveMessage("thread:import:0a1b2c:continue", linkedSender = true))
         assertFalse(isThreadMoveMessage("thread:import:0a1b2c:continue", linkedSender = false))

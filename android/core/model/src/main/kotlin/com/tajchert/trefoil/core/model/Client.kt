@@ -30,6 +30,8 @@ data class Project(val id: String, val title: String, val path: String = "",
     val isScratch: Boolean = false,
     /** T3 `repositoryIdentity.canonicalKey` (see [RepositoryKeys]); null for a folder with no remote or an older server. */
     val repositoryKey: String? = null)
+/** [Serializable] for the encrypted on-device shell cache only (see [ThreadSummary.movedFrom]). */
+@Serializable
 data class ThreadTarget(val environmentId: String, val threadId: String)
 enum class ThreadAction { Settle, Unsettle, Pin, Unpin, Rename, Snooze, Wake, MarkUnread }
 /** The pending undo of the last settle; [count] rows when it was a bulk settle, [target] being the first of them. */
@@ -104,6 +106,8 @@ data class ThreadSummary(
     val lastResultAt: String? = null,
     /** T3 shell `latestRunPermissionDenied`: the latest run ended on tool calls the provider blocked; see [hasUnseenPermissionDenial]. */
     val latestRunPermissionDenied: Boolean = false,
+    /** T3 shell `movedFrom`: the thread on another environment this one continues; see [movedThreadCopyIds]. */
+    val movedFrom: ThreadTarget? = null,
     /** Derived from child shells for presentation; never supplied by a shell row, so never cached. */
     @Transient val pendingChildRequestKind: String? = null,
     /** `modelSelection.options` by option id (reasoning effort and so on). Defaults keep old shell caches decodable. */

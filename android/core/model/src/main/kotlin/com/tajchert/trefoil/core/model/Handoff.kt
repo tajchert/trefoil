@@ -48,20 +48,28 @@ val ClientState.selectedHandoff: ThreadHandoff? get() =
 /**
  * T3 `movedThreadCopyKeys`: ids of the copies moved threads left behind in [environmentId]'s [threads] whose continuation
  * this client also lists. The two are one conversation, so lists show only where it continues; a copy whose continuation
- * is not listed stays, and opening it follows the move. [otherListed] holds threads listed for other environments.
+ * is not listed stays, and opening it follows the move. A listed thread also names its own source ([ThreadSummary.movedFrom]),
+ * which hides that copy even when its server never recorded the move as done. [otherListed] holds threads listed for other
+ * environments, and [otherSources] the `movedFrom` of those threads.
  */
-fun movedThreadCopyIds(threads: List<ThreadSummary>, environmentId: String?, otherListed: Set<ThreadTarget> = emptySet()): Set<String> {
+fun movedThreadCopyIds(
+    threads: List<ThreadSummary>, environmentId: String?, otherListed: Set<ThreadTarget> = emptySet(), otherSources: Set<ThreadTarget> = emptySet(),
+): Set<String> {
     val departed = threads.mapNotNull { thread ->
         val handoff = thread.handoff?.takeIf { it.state == HandoffState.Departed } ?: return@mapNotNull null
         val continuesAs = handoff.threadId ?: return@mapNotNull null
         thread.id to ThreadTarget(handoff.environmentId, continuesAs)
     }
-    if (departed.isEmpty()) return emptySet()
+    if (departed.isEmpty() && otherSources.isEmpty() && threads.none { it.movedFrom != null }) return emptySet()
     // Only rows a list shows count as listed: an archived or deleted continuation must not hide the copy.
-    val here = threads.filter { it.deletedAt == null && !it.archived && it.archivedAt == null }.mapTo(HashSet()) { it.id }
-    return departed.filter { (_, target) ->
+    val listed = threads.filter { it.deletedAt == null && !it.archived && it.archivedAt == null }
+    val here = listed.mapTo(HashSet()) { it.id }
+    val copies = departed.filter { (_, target) ->
         target in otherListed || (target.environmentId == environmentId && target.threadId in here)
     }.mapTo(HashSet()) { it.first }
+    listed.forEach { thread -> thread.movedFrom?.takeIf { it.environmentId == environmentId && it.threadId != thread.id }?.let { copies += it.threadId } }
+    otherSources.forEach { if (it.environmentId == environmentId) copies += it.threadId }
+    return copies
 }
 
 private val THREAD_MOVE_MESSAGE_ID = Regex("^thread:import:[0-9a-f]+:continue$")

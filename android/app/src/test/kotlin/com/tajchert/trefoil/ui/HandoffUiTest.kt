@@ -36,6 +36,8 @@ class HandoffUiTest {
         assertEquals(listOf("old", "new"), threadListRows(listOf(copy, continuation)).map { it.id })
         assertEquals(listOf("new"), threadListRows(listOf(copy, continuation), "env").map { it.id })
         assertEquals(listOf("old"), threadListRows(listOf(copy), "env").map { it.id })
+        val named = listOf(copy.copy(handoff = null), continuation.copy(movedFrom = ThreadTarget("env", "old")))
+        assertEquals(listOf("new"), threadListRows(named, "env").map { it.id })
     }
 
     @Test fun aDepartedThreadReplacesTheComposerAndOpensTheContinuation() {

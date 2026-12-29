@@ -48,7 +48,7 @@ class ShellCacheTest {
                 "latestRunStopRequested", "latestRunBackgroundWake", "pendingRequestUserOnly", "workflowStep", "monitorHoldsWakeCompletion", "issues", "handoff",
                 "worktreePath", "lastError", "linkOrigin", "delegatedFrom",
                 "backgroundWorkNeedsUserAction", "backgroundWorkUserActionAt", "backgroundWorkUserWaitId", "hasPendingMonitor", "group",
-                "lastVisitedAt", "lastVisitedAtPresent", "latestRunQuiet", "lastResultAt", "latestRunPermissionDenied", "modelOptions"),
+                "lastVisitedAt", "lastVisitedAtPresent", "latestRunQuiet", "lastResultAt", "latestRunPermissionDenied", "movedFrom", "modelOptions"),
             "CachedShellCursor" to listOf("serverVersion", "databaseMigration", "sequence", "snapshotAtMillis", "eventLogId"),
         ), persisted)
     }
