@@ -62,5 +62,13 @@ fun ThreadList_MessageSearching_Light() = SearchList(false, seeded = null, held 
 @Composable
 fun ThreadList_MessageMatchUnloadedSettled_Light() = SearchList(false, MessageSearchAnswer(null, QUERY,
     listOf(MessageSearchMatch("old", "p-trefoil", MessageSearchSource.Assistant, "I moved the keystore out of the repository.")),
-    listOf(ThreadSummary("old", "p-trefoil", "Signing setup", settledOverride = "settled", settledAt = "2026-08-01T00:00:00Z", updatedAt = "2026-08-01T00:00:00Z")),
+    listOf(ThreadSummary("old", "p-trefoil", "Signing setup", settledOverride = "settled", settledAt = ScreenshotFixtures.ago(12 * 24 * 60), updatedAt = ScreenshotFixtures.ago(12 * 24 * 60))),
 ), held = threads.take(1))
+
+/** A thread waiting on the user keeps its label beside the excerpt. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 360)
+@Composable
+fun ThreadList_MessageMatchNeedsYou_Light() = SearchList(false, MessageSearchAnswer(null, QUERY,
+    listOf(MessageSearchMatch("needs", "p-trefoil", MessageSearchSource.Assistant, "Sign with the release keystore now?")),
+), held = listOf(ThreadSummary("needs", "p-trefoil", "Ship the beta", updatedAt = ScreenshotFixtures.ago(5), pendingRequestKind = "approval")))

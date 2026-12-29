@@ -1,6 +1,7 @@
 package com.tajchert.trefoil.ui
 
 import com.tajchert.trefoil.core.model.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -81,6 +82,35 @@ class MessageSearchStateTest {
         assertFalse(controller.unsupported)
     }
 
+    @Test fun aCancellationFromTheCallItselfIsAFailedAnswer() = runTest {
+        val controller = MessageSearchController()
+        controller.search(null, "deploy") { _, _ -> throw CancellationException("timed out") }
+        val shown = shownMessageSearch(true, null, "deploy", controller.answer)
+        assertFalse(shown.searching)
+        assertEquals("Message search failed", shown.error)
+    }
+
+    @Test fun askingAgainDropsAFailureAndWaitsAsAsked() = runTest {
+        val controller = MessageSearchController()
+        controller.search(null, "deploy") { _, _ -> throw ThreadSearchException(ThreadSearchFailure.Failed, "Search failed") }
+        controller.askAgain(MESSAGE_SEARCH_AFTER_WRITE_MS)
+        assertNull(controller.answer)
+        assertEquals(1, controller.round)
+        launch { controller.search(null, "deploy") { _, _ -> result } }
+        advanceTimeBy(MESSAGE_SEARCH_AFTER_WRITE_MS)
+        assertNull(controller.answer)
+        runCurrent()
+        assertEquals(result.matches, controller.answer?.matches)
+    }
+
+    @Test fun aRowTheShellHeldAndDroppedDoesNotComeBack() {
+        val controller = MessageSearchController()
+        val rows = listOf(ThreadSummary("old", "trefoil", "Old"))
+        assertEquals(rows, controller.stillListed(rows, emptyList()))
+        assertEquals(rows, controller.stillListed(rows, rows))
+        assertTrue(controller.stillListed(rows, emptyList()).isEmpty())
+    }
+
     private val inputs = ThreadListInputs(
         listOf(
             ThreadSummary("title", "trefoil", "Deploy notes"), ThreadSummary("message", "trefoil", "Something else"),
@@ -98,15 +128,16 @@ class MessageSearchStateTest {
     @Test fun messageMatchesJoinTheTitleMatchesAndUnheldRowsAreSettled() {
         val sections = threadListModel(inputs).sections.associate { section -> section.title to section.threads.map { it.id } }
         assertEquals(listOf("message", "title"), sections.getValue("Recent").sorted())
-        assertEquals(listOf("old"), sections.getValue("Settled"))
+        // "noise" is not held and matched no message: the server found it by its title words, so it is listed as returned.
+        assertEquals(listOf("noise", "old"), sections.getValue("Settled").sorted())
         assertEquals(setOf("Recent", "Settled"), sections.keys)
-        assertEquals(3, threadListModel(inputs).counts[ThreadFilter.All])
+        assertEquals(4, threadListModel(inputs).counts[ThreadFilter.All])
     }
 
     @Test fun rowsAlreadyListedLeaveTheOnServerCount() {
         val older = OlderSettledThreads("2026-11-01T00:00:00Z", olderSettledMillis("2026-11-01T00:00:00Z")!!, counts = mapOf("trefoil" to 5))
         val without = searchedThreadRows(inputs.copy(older = older, searchRows = emptyList()))
-        assertEquals(without.olderUnloaded - 1, searchedThreadRows(inputs.copy(older = older)).olderUnloaded)
+        assertEquals(without.olderUnloaded - 2, searchedThreadRows(inputs.copy(older = older)).olderUnloaded)
     }
 
     @Test fun searchRowsAreIgnoredWithoutAQuery() {

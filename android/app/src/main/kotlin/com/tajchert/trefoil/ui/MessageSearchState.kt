@@ -1,15 +1,17 @@
 package com.tajchert.trefoil.ui
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.tajchert.trefoil.core.model.*
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlin.coroutines.cancellation.CancellationException
 
 internal const val MESSAGE_SEARCH_DEBOUNCE_MS = 200L
+/** A write is not awaited here, so the search run after one gives the server time to apply it. */
+internal const val MESSAGE_SEARCH_AFTER_WRITE_MS = 1_000L
 
 /** The text rules of message search, from core; tests and previews pass their own. */
 internal data class MessageSearchRules(
@@ -17,6 +19,9 @@ internal data class MessageSearchRules(
     val ranges: (snippet: String, query: String) -> List<IntRange> = ::messageSearchRanges,
     val find: (MessageSearchMatch, String) -> PendingThreadFind = ::findForMessageMatch,
 )
+
+/** One instance, so the list's `remember`s keyed on the rules hold. */
+internal val CoreMessageSearchRules = MessageSearchRules()
 
 /** What the server said for [query] in [projectId]'s scope; [error] is set when it could not answer. */
 internal data class MessageSearchAnswer(
@@ -55,15 +60,39 @@ internal class MessageSearchController(initial: MessageSearchAnswer? = null) {
         private set
     var unsupported by mutableStateOf(false)
         private set
+    /** Bumped by [askAgain]; the caller restarts [search] when it changes. */
+    var round by mutableIntStateOf(0)
+        private set
+    private var pause = MESSAGE_SEARCH_DEBOUNCE_MS
+    private val seenHeld = mutableSetOf<String>()
+
+    /** The same query once more, after a refresh or a write. A failed answer goes at once, so the list shows it is searching. */
+    fun askAgain(afterMs: Long = MESSAGE_SEARCH_DEBOUNCE_MS) {
+        pause = afterMs
+        if (answer?.error != null) answer = null
+        round++
+    }
+
+    /**
+     * [rows] of the answer without those the shell held after it and has dropped since: they were deleted or archived, and
+     * the answer's copy must not bring them back.
+     */
+    fun stillListed(rows: List<ThreadSummary>, held: List<ThreadSummary>): List<ThreadSummary> {
+        if (rows.isEmpty()) return rows
+        val ids = held.mapTo(HashSet()) { it.id }
+        rows.forEach { if (it.id in ids) seenHeld += it.id }
+        return rows.filter { it.id in ids || it.id !in seenHeld }
+    }
 
     suspend fun search(projectId: String?, query: String, ask: suspend (query: String, projectId: String?) -> MessageSearchResult) {
         val typed = query.trim()
-        delay(MESSAGE_SEARCH_DEBOUNCE_MS)
+        val wait = pause
+        pause = MESSAGE_SEARCH_DEBOUNCE_MS
+        delay(wait)
         val next = try {
             ask(typed, projectId).let { MessageSearchAnswer(projectId, typed, it.matches, it.threads) }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
         } catch (failure: Exception) {
+            // Our own cancellation ends here. A CancellationException of the call's own (its timeout) is a failed answer.
             currentCoroutineContext().ensureActive()
             if ((failure as? ThreadSearchException)?.failure == ThreadSearchFailure.Unsupported) {
                 unsupported = true
@@ -72,6 +101,7 @@ internal class MessageSearchController(initial: MessageSearchAnswer? = null) {
             MessageSearchAnswer(projectId, typed, error = (failure as? ThreadSearchException)?.message ?: "Message search failed")
         }
         currentCoroutineContext().ensureActive()
+        seenHeld.clear()
         answer = next
     }
 }

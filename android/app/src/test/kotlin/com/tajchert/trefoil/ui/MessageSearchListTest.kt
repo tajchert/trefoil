@@ -17,7 +17,7 @@ import org.robolectric.annotation.Config
 class MessageSearchListTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val state = ClientState(
-        environment = SavedEnvironment("env", "Workstation", "https://e.test", "t"), connection = ConnectionStatus.Connected, shellLoaded = true, shellLive = true,
+        environment = SavedEnvironment("env", "Workstation", "https://e.test", "t"), connection = ConnectionStatus.Connected, shellLoaded = true, shellLive = true, canWrite = true, canWriteThreads = true, threadActionsConfigured = true,
         projects = listOf(Project("trefoil", "Trefoil")),
         threads = listOf(ThreadSummary("title", "trefoil", "Deploy notes"), ThreadSummary("message", "trefoil", "Something else", latestMessage = "Last line")),
     )
@@ -39,11 +39,20 @@ class MessageSearchListTest {
 
     @Test fun messageMatchShowsItsExcerptAndOpensAtTheMessage() {
         list { _, _, _ -> MessageSearchResult(listOf(match("message"), match("title"))) }
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("Agent: then deploy it").fetchSemanticsNodes().size == 2 }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Agent: then deploy it").fetchSemanticsNodes().size == 1 }
         compose.onNodeWithText("Last line").assertDoesNotExist()
         compose.onNodeWithText("Something else").performClick()
         compose.onNodeWithText("Deploy notes").performClick()
         assertEquals(listOf("openAt:message:deploy", "select:message", "select:title"), opened)
+    }
+
+    @Test fun aWriteToAnUnheldRowSearchesAgain() {
+        var asked = 0
+        list { _, _, _ -> asked++; MessageSearchResult(emptyList(), listOf(ThreadSummary("old", "trefoil", "Archive of deployments", settledOverride = "settled"))) }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Archive of deployments").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Archive of deployments").performTouchInput { longClick() }
+        compose.onNodeWithText("Un-settle (1)").performClick()
+        compose.waitUntil(5_000) { asked == 2 }
     }
 
     @Test fun failureShowsOnlyWhenNothingElseIsListed() {
