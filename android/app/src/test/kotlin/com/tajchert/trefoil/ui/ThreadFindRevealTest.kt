@@ -1,0 +1,107 @@
+package com.tajchert.trefoil.ui
+
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.graphics.Color
+import com.tajchert.trefoil.core.model.*
+import org.junit.Assert.*
+import org.junit.Test
+
+class ThreadFindRevealTest {
+    private fun message(id: String, role: String) = ConversationEntry.Message(ConversationMessage(id, role, id))
+    private val entries: List<ConversationEntry> = (0 until 20).flatMap { listOf(message("u$it", "user"), message("a$it", "assistant")) }
+    private val window = windowConversationTimeline(entries, 10, null)
+    private val history = ThreadHistoryState("t", hasMore = true, cursorKey = 1)
+    private fun move(id: String, history: ThreadHistoryState = this.history, requested: Int? = null, saw: Boolean = false, entries: List<ConversationEntry> = this.entries) =
+        threadFindMove(id, entries, window, history, "t", requested, saw)
+
+    @Test fun aShownRowIsScrolledToAndAHiddenOneWidensTheWindow() {
+        assertEquals(20, window.hiddenCount)
+        assertEquals(ThreadFindMove.Scroll(1), move("a10"))
+        assertEquals(ThreadFindMove.Widen(17), move("a3"))
+        val widened = TurnWindowState().reaching(20, window, 17)
+        val next = windowConversationTimeline(entries, widened.visibleTurns(20), null)
+        assertEquals(ThreadFindMove.Scroll(1), threadFindMove("a3", entries, next, history, "t", null, false))
+    }
+
+    @Test fun anUnloadedRowLoadsPagesOneAtATimeUntilHistoryEnds() {
+        assertEquals(ThreadFindMove.LoadHistory, move("old"))
+        assertEquals("asked, not started yet", ThreadFindMove.Wait, move("old", requested = 1))
+        assertEquals(ThreadFindMove.Wait, move("old", history.copy(load = HistoryLoadState.Loading), 1))
+        assertEquals("a page came without it", ThreadFindMove.LoadHistory, move("old", history.copy(cursorKey = 2), 1, true))
+        assertEquals(ThreadFindMove.GiveUp(false), move("old", history.copy(hasMore = false, cursorKey = 2), 1, true))
+        assertEquals("the load ended without a page", ThreadFindMove.GiveUp(false), move("old", requested = 1, saw = true))
+    }
+
+    @Test fun aFailedPageStopsUntilRetried() {
+        val failed = history.copy(load = HistoryLoadState.Error)
+        assertEquals("an older failure", ThreadFindMove.LoadHistory, move("old", failed))
+        assertEquals(ThreadFindMove.GiveUp(true), move("old", failed, 1, true))
+    }
+
+    @Test fun aThreadStillBeingReadIsWaitedFor() {
+        assertEquals(ThreadFindMove.Wait, move("old", entries = emptyList()))
+        assertEquals(ThreadFindMove.Wait, move("old", history.copy(threadId = "other")))
+    }
+
+    @Test fun foldedWorkHoldsItsMessagesAndActivities() {
+        val work = ConversationEntry.Work("r", listOf(message("inner", "assistant"), ConversationEntry.Activities(listOf(ToolActivity("plan", "Plan", kind = "proposed_plan")))), "Worked")
+        assertTrue(work.holdsFindEntry("inner"))
+        assertTrue(work.holdsFindEntry("plan"))
+        assertFalse(work.holdsFindEntry("other"))
+    }
+
+    @Test fun findStartsFromTheFirstMessageOnScreen() {
+        val shown = listOf(message("a", "user"), ConversationEntry.Activities(listOf(ToolActivity("x", "X"))), message("b", "assistant"))
+        assertEquals(ThreadFindStart("b"), threadFindStart(shown, setOf("activity:x", "message:b")))
+        assertEquals("only tool rows on screen", ThreadFindStart("a"), threadFindStart(shown, setOf("activity:x")))
+        assertNull(threadFindStart(shown, emptySet()))
+    }
+
+    @Test fun listIndexCountsTheRowsAbove() {
+        assertEquals(4, threadFindListIndex(4, earlierRow = false, liveHeaderAt = null))
+        assertEquals(6, threadFindListIndex(4, earlierRow = true, liveHeaderAt = 4))
+        assertEquals(4, threadFindListIndex(3, earlierRow = true, liveHeaderAt = 4))
+    }
+
+    @Test fun aHitIsClaimedOnce() {
+        val reveal = ThreadFindReveal()
+        assertTrue(reveal.claim(1)); assertFalse(reveal.claim(1)); assertTrue(reveal.claim(2))
+    }
+
+    // ---- Occurrences across the blocks a message draws ----
+
+    private val reply = "# Cat\n\nA **c**at and a `cat`.\n\n- cat one\n- two\n\n```\ncat x\n```\n\n| cat | b |\n|---|---|\n| 1 | cat |\n\n> quoted cat"
+    private fun entry(occurrence: Int?) = ThreadFindEntry("cat", ::threadFindRanges, threadFindStarts(markdownFindBlocks(reply), "cat", ::threadFindRanges), occurrence, 1, ThreadFindReveal())
+
+    @Test fun markdownBlocksAreCountedInDrawingOrder() {
+        val blocks = markdownFindBlocks(reply)
+        assertEquals(listOf("Cat", "A cat and a cat.", "cat one", "two", "cat x", "cat", "b", "1", "cat", "quoted cat"), blocks)
+        assertArrayEquals(intArrayOf(0, 1, 3, 4, 4, 5, 6, 6, 6, 7, 8), threadFindStarts(blocks, "cat", ::threadFindRanges))
+    }
+
+    @Test fun anOccurrenceMapsToItsBlockAndHit() {
+        val second = entry(2)
+        assertEquals(1, second.activeIn(1))
+        assertTrue((0..9).filter { it != 1 }.all { second.activeIn(it) == null })
+        assertEquals(0, entry(7).activeIn(9))
+        assertNull(entry(7).activeIn(42))
+    }
+
+    @Test fun anOccurrenceTheTextDoesNotHoldLeavesTheRowAsTheTarget() {
+        assertFalse(entry(8).placesHit)
+        assertFalse(entry(null).placesHit)
+        assertNull(entry(8).activeIn(9))
+    }
+
+    @Test fun marksKeepTheTextAndTolerateBadRanges() {
+        val text = AnnotatedString("a cat")
+        val marked = text.withFindMarks(listOf(2..4, 9..12), 0, Color.Gray, Color.Yellow)
+        assertEquals("a cat", marked.text)
+        assertEquals(listOf(Color.Yellow), marked.spanStyles.map { it.item.background })
+        assertSame(text, text.withFindMarks(emptyList(), null, Color.Gray, Color.Yellow))
+    }
+
+    @Test fun aUserMessageCountsOnlyItsWords() {
+        assertEquals(listOf("find the cat"), userFindBlocks("find the cat"))
+    }
+}

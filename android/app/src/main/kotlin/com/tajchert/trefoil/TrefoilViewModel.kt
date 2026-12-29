@@ -1225,6 +1225,9 @@ class TrefoilViewModel internal constructor(
         if (runId != null) queueOperation("Could not resume the thread. Check the thread status before trying again.", resume = true) { client.resumeThread(target, runId) }
         else queueOperation("Could not resume the queue. Check the thread status before trying again.", resume = true) { client.resumeQueue(target) }
     }
+    val searchMessages: suspend (String, String, String?) -> MessageSearchResult = { environmentId, query, projectId -> client.searchMessages(environmentId, query, projectId) }
+    val findInThread: suspend (String, String, String, ThreadFindStart?, Int, Boolean) -> ThreadFindResult =
+        { environmentId, threadId, query, start, offset, dark -> client.findInThread(environmentId, threadId, query, start, offset, dark) }
     val commandOutput: (CommandOutputTarget) -> Flow<CommandOutput> = { client.commandOutput(it) }
     fun loadActivity(id: String) = action("Could not load activity output. Reconnect and try again.") { client.loadActivity(id) }
     // A read, never queued or replayed; failures show in the history row from `ClientState.threadHistory`.

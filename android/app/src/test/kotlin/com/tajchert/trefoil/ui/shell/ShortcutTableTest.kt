@@ -79,10 +79,11 @@ class ShortcutTableTest {
     @Test fun theScreenOwnedShortcutsAreInTheSameTableAsTheRest() {
         // Their actions are registered by the screens that own the state, but the table (so the cheat sheet and the system Helper) lists them like any other.
         fun chords(id: ShortcutId) = ShortcutTable.single { it.id == id }.chords.map { it.label }
-        assertEquals(listOf("Ctrl+K", "Ctrl+F"), chords(ShortcutId.SearchThreads))
+        assertEquals(listOf("Ctrl+K"), chords(ShortcutId.SearchThreads))
+        assertEquals(listOf("Ctrl+F"), chords(ShortcutId.FindInThread))
         assertEquals(listOf("Ctrl+Shift+L"), chords(ShortcutId.ModelPicker))
         assertEquals(listOf("Ctrl+Shift+M"), chords(ShortcutId.MachineSwitcher))
-        listOf(ShortcutId.SearchThreads, ShortcutId.ModelPicker, ShortcutId.MachineSwitcher).forEach { assertEquals(ShortcutScope.Global, ShortcutTable.single { e -> e.id == it }.scope) }
+        listOf(ShortcutId.SearchThreads, ShortcutId.FindInThread, ShortcutId.ModelPicker, ShortcutId.MachineSwitcher).forEach { assertEquals(ShortcutScope.Global, ShortcutTable.single { e -> e.id == it }.scope) }
     }
 
     @Test fun chordLabelsListModifiersInOrder() {

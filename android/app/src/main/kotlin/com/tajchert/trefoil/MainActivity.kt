@@ -385,6 +385,7 @@ class MainActivity : ComponentActivity() {
             }
             ProvideWindowFold { CompositionLocalProvider(LocalMcpSignIn provides mcpSignInUi, LocalRequestCards provides requestCards, LocalPastedKeys provides pastedKeys, LocalMcpSettings provides openMcpSettings, LocalServerUpdate provides serverUpdateUi, LocalProviderUpdate provides providerUpdateUi, LocalVoiceDictation provides voiceUi, LocalComposerAttachments provides attachmentsUi, LocalCommandOutputStream provides model.commandOutput) { TrefoilApp(
                 onThreadShown = model::setThreadShown,
+                searchMessages = model.searchMessages, findInThread = model.findInThread,
                 onHtmlPreviewTheme = model::setHtmlPreviewTheme,
                 usageOpenRequest = usageRequest,
                 pairLinkRequest = pairLinkRequest,

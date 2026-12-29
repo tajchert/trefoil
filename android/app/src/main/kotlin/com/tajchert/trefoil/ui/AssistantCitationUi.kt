@@ -57,6 +57,7 @@ import com.tajchert.trefoil.core.model.ASSISTANT_CITATION_MAX_COMMENT_LENGTH
 import com.tajchert.trefoil.core.model.ASSISTANT_CITATION_MAX_TEXT_LENGTH
 import com.tajchert.trefoil.core.model.AssistantCitation
 import com.tajchert.trefoil.core.model.AssistantCitationMatch
+import com.tajchert.trefoil.core.model.collectAssistantCitations
 import com.tajchert.trefoil.core.model.AssistantTextSelector
 import com.tajchert.trefoil.core.model.CitationAddFailure
 import com.tajchert.trefoil.core.model.ConversationMessage
@@ -103,15 +104,25 @@ internal fun citationParts(text: String, matches: List<AssistantCitationMatch>):
     text.substring(cursor).trim().takeIf { it.isNotEmpty() }?.let { add(CitationPart.Words(it)) }
 }
 
+/** The texts a sent user message draws in its own words, in order, for Find; quotes are not counted. */
+internal fun userFindBlocks(text: String): List<String> {
+    val matches = collectAssistantCitations(text)
+    return if (matches.isEmpty()) userWordBlocks(text) else citationParts(text, matches).filterIsInstance<CitationPart.Words>().flatMap { userWordBlocks(it.text) }
+}
+
 /** The text of a sent user message that holds [matches]: quote blocks where the links were, the user's words as before. */
 @Composable
-internal fun CitedUserText(text: String, matches: List<AssistantCitationMatch>, modifier: Modifier = Modifier) {
+internal fun CitedUserText(text: String, matches: List<AssistantCitationMatch>, modifier: Modifier = Modifier, find: ThreadFindEntry? = null) {
     val parts = remember(text, matches) { citationParts(text, matches) }
     val citing = LocalAssistantCiting.current
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        var block = 0
         parts.forEach { part ->
             when (part) {
-                is CitationPart.Words -> UserWords(part.text)
+                is CitationPart.Words -> {
+                    UserWords(part.text, find = find, findBlock = block)
+                    if (find != null) block += userWordBlocks(part.text).size
+                }
                 is CitationPart.Quote -> CitationQuoteBlock(part.citation, if (citing.canGoTo(part.citation)) ({ citing.goTo(part.citation) }) else null)
             }
         }

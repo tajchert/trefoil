@@ -262,6 +262,10 @@ fun TrefoilApp(
     answersPending: Set<String> = emptySet(),
     /** Local rename and pin of saved machines; without it the machine list offers neither. */
     machineEdits: MachineEdits? = null,
+    /** (environmentId, query, projectId): threads whose messages match. Null hides message search. */
+    searchMessages: (suspend (String, String, String?) -> MessageSearchResult)? = null,
+    /** (environmentId, threadId, query, start, offset, dark): Find in one thread; offered only while the server supports it. */
+    findInThread: (suspend (String, String, String, ThreadFindStart?, Int, Boolean) -> ThreadFindResult)? = null,
 ) {
     TrefoilTheme {
         val conversationState = rememberSaveableStateHolder()
@@ -422,7 +426,10 @@ fun TrefoilApp(
             }
         }
         val cancelDraft: () -> Unit = { if (draft != null) onCancelDraft() }
-        val select: (String) -> Unit = { cancelDraft(); onSelectThread(it); showThread = true }
+        // A message result's Find, waiting for its thread's conversation.
+        val pendingFind = rememberPendingFind(state, draft)
+        val select: (String) -> Unit = { pendingFind.selecting(it); cancelDraft(); onSelectThread(it); showThread = true }
+        val threadSearchUi = rememberThreadSearchUi(state, searchMessages, findInThread, pendingFind)
         var showAgents by rememberSaveable { mutableStateOf(false) }
         // Keyed by thread: another thread starts with the issue sheet closed.
         var showIssueLinks by rememberSaveable(state.selectedThreadId) { mutableStateOf(false) }
@@ -616,7 +623,7 @@ fun TrefoilApp(
         // The host wraps the snackbar unscaled; its bounds count only while a message is current, so floating actions start back down as it fades.
         var snackbarHostBounds by remember { mutableStateOf<Rect?>(null) }
         val snackbarBounds = remember { derivedStateOf { snackbarHostBounds?.takeIf { snackbar.currentSnackbarData != null } } }
-        CompositionLocalProvider(LocalSnackbarBounds provides snackbarBounds, LocalShortcutRegistry provides shortcutHost.registry) {
+        CompositionLocalProvider(LocalSnackbarBounds provides snackbarBounds, LocalShortcutRegistry provides shortcutHost.registry, LocalThreadSearch provides threadSearchUi) {
         // The snackbar host is drawn inside the window box below, last, so it can follow a hinge.
         Scaffold(containerColor = c.bg, contentColor = c.text, contentWindowInsets = WindowInsets(0)) { padding ->
             // The window decides how many panes exist; every screen sizes itself from the container it is given.
@@ -798,6 +805,9 @@ fun TrefoilApp(
                     // Escape is system Back: the same dispatcher, so the same stack. With nothing enabled the activity would finish, so Escape stays unhandled.
                     bindings[ShortcutId.Dismiss] = { backDispatcher?.takeIf { it.hasEnabledCallbacks() }?.let { it.onBackPressed(); true } ?: false }
                     if (navModel.entries.newThreadEnabled) bindings[ShortcutId.NewThread] = { creatingProject = null; creating = true; true }
+                    bindings[ShortcutId.FindInThread] = {
+                        shortcutHost.runFind(listFocused = twoPane && paneFocus == PaneFocus.List)
+                    }
                     bindings[ShortcutId.NextThread] = { stepThread(1) }
                     bindings[ShortcutId.PreviousThread] = { stepThread(-1) }
                     if (live) bindings[ShortcutId.NextNeedsYou] = {
@@ -900,6 +910,7 @@ fun TrefoilApp(
                                                 onOpenAgents = if (roster != null && !budget.menuAgents) openAgents else null,
                                                 onOpenChanges = if (hasCheckpoints) ({ openChanges(null) }) else null,
                                                 onOpenFiles = if (workspaceFiles != null && draft == null && com.tajchert.trefoil.ui.files.threadWorkspaceCwd(state, it) != null) ({ showFiles = true }) else null,
+                                                onFind = threadSearchUi.findAction(live, draft, shortcutHost.registry),
                                                 onContinueElsewhere = if (canStartThreadHandoff(state)) handoff.onContinueElsewhere else null,
                                                 onChangeProject = if (workspace.canMove) ({ workspace.onOpenSheet(WorkspaceMoveMode.Project) }) else null, onAction = { target, operation, value ->
                                                 onThreadAction(target, operation, value)

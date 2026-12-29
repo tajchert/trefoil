@@ -55,11 +55,13 @@ internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMeta
     val user = message.role == "user"
     // What is drawn and read aloud; Copy and Share keep the message as written.
     val shownText = remember(message.text, user) { if (user) message.text else blankCodexQuestionFences(message.text) }
+    val find = rememberThreadFindEntry(message.id, shownText, if (user) ::userFindBlocks else ::markdownFindBlocks)
     val clipboard = LocalClipboardManager.current
     val layout = LocalConversationLayout.current
     // Wide column: the bubble shrink-wraps up to its cap at the column's end; files sit under it (user) or at prose width.
     val cardWidth = if (!layout.wide) Modifier.fillMaxWidth(if (user) .86f else 1f) else Modifier.widthIn(max = (if (user) layout.bubbleMax else layout.proseMax).dp).fillMaxWidth()
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (user) Alignment.End else Alignment.Start) {
+        ThreadFindAnchor(message.id, find)
         if (user) {
             Surface(shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp), color = c.s2, contentColor = c.text,
                 modifier = if (layout.wide) Modifier.widthIn(max = layout.bubbleMax.dp) else Modifier.fillMaxWidth(.86f)) {
@@ -67,12 +69,12 @@ internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMeta
                 val citations = remember(message.text) { collectAssistantCitations(message.text) }
                 SelectionContainer {
                     // A thread reference shows as a chip with its label, never the `t3-context:` link (see UserWords).
-                    if (citations.isEmpty()) UserWords(message.text, Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
-                    else CitedUserText(message.text, citations, Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+                    if (citations.isEmpty()) UserWords(message.text, Modifier.padding(horizontal = 14.dp, vertical = 10.dp), find)
+                    else CitedUserText(message.text, citations, Modifier.padding(horizontal = 14.dp, vertical = 10.dp), find)
                 }
             }
         } else {
-            MarkdownContent(shownText, Modifier.fillMaxWidth())
+            MarkdownContent(shownText, Modifier.fillMaxWidth(), find)
         }
         MessageFileCards(message, cardWidth)
         val delivery = if (user) userMessageDelivery(message.inputIntent, message.itemStatus, continuesSteer) else null
@@ -174,6 +176,7 @@ internal fun CompletedWork(
     models: List<ModelOption> = emptyList(),
 ) {
     var expanded by rememberSaveable(work.key) { mutableStateOf(initiallyExpanded) }
+    OpenForThreadFind(work::holdsFindEntry) { expanded = true }
     val c = Tf.colors
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().heightIn(min = 32.dp).focusRing().handPointer().clickable(role = Role.Button, onClickLabel = if (expanded) "Collapse completed work" else "Expand completed work") { expanded = !expanded }
@@ -214,6 +217,7 @@ internal fun WorkGroup(activities: List<ToolActivity>, live: Boolean = false, ca
         else {
             val summary = remember(activities) { summarizeWorkGroup(visible) }
             var expanded by rememberSaveable(activities.first().id) { mutableStateOf(initiallyExpanded) }
+            OpenForThreadFind({ id -> visible.any { it.id == id } }) { expanded = true }
             val running = if (live) visible.lastOrNull { it.isRunning } else null
             // A running entry outside the live run has an unknown outcome; the header must say so even while the group is collapsed.
             val stale = visible.any { !live && it.isRunning }
@@ -245,6 +249,8 @@ private fun WorkEntry(activity: ToolActivity, single: Boolean, live: Boolean, ca
     val streams = activity.kind == "command_execution" && activity.isRunning && LocalCommandOutputConversation.current != null
     val hasDetail = !notice && (streams || activity.hasExpandableDetail())
     var expanded by rememberSaveable(activity.id) { mutableStateOf(initiallyExpanded) }
+    OpenForThreadFind({ it == activity.id }) { expanded = true }
+    val find = if (hasDetail && activity.showsMarkdown) rememberThreadFindEntry(activity.id, activity.reasoningText, ::markdownFindBlocks) else null
     val label = remember(activity, running, single) { if (running && (single || activity.kind == "command_execution")) liveWorkLabel(activity) else if (single) singleWorkLabel(activity) else workEntryLabel(activity) }
     val failed = remember(activity) { activity.displayFailure }
     val icon = remember(activity) { workEntryIcon(activity) }
@@ -257,6 +263,7 @@ private fun WorkEntry(activity: ToolActivity, single: Boolean, live: Boolean, ca
     val opensSignIn = mcpTarget != null && !mcpSignedIn
     val baseDescription = if (warning) "Warning: $label" else entryDescription(label, failed, stale, stats)
     Column(Modifier.fillMaxWidth()) {
+        ThreadFindAnchor(activity.id, find)
         WorkRow(if (severe || warning) TfIcons.Alert else if (notice) TfIcons.Bolt else icon.vector,
             if (severe) c.red else if (warning) c.amber else if (failed) c.red.copy(alpha = .4f) else c.muted.copy(alpha = if (stale) .45f else .7f),
             label, if (severe) c.red else if (warning) c.amber else c.muted, if (hasDetail) expanded else null,
@@ -278,7 +285,7 @@ private fun WorkEntry(activity: ToolActivity, single: Boolean, live: Boolean, ca
             // With checkpoints the turn's diff has its own screen: the row keeps its +/- and opens Changes instead of dumping the raw diff.
             val changes = LocalChangesEntry.current
             if (changes != null && activity.kind == "file_change") OpenInChangesButton({ changes.open(activity.runId) }, Modifier.padding(start = 16.dp))
-            else WorkEntryDetail(activity, canLoadActivity, onLoadActivity)
+            else WorkEntryDetail(activity, canLoadActivity, onLoadActivity, find)
         }
     }
 }
@@ -295,8 +302,10 @@ internal fun ToolActivity.hasExpandableDetail(): Boolean =
         (detail.isNotBlank() && !((kind == "checkpoint" || title.equals("checkpoint", true)) && detail.trim().equals("completed", true))) ||
         outputOmitted || detailsOmitted || detailTruncated || outputExpired || outputTruncated || (exitCode != null && exitCode != 0)
 
+private val ToolActivity.showsMarkdown: Boolean get() = kind == "reasoning" || kind == "proposed_plan"
+
 @Composable
-private fun WorkEntryDetail(activity: ToolActivity, canLoadActivity: Boolean, onLoadActivity: (String) -> Unit) {
+private fun WorkEntryDetail(activity: ToolActivity, canLoadActivity: Boolean, onLoadActivity: (String) -> Unit, find: ThreadFindEntry? = null) {
     val c = Tf.colors
     val clipboard = LocalClipboardManager.current
     val live = activity.shownLiveOutput(rememberLiveCommandOutput(activity).value)
@@ -311,7 +320,7 @@ private fun WorkEntryDetail(activity: ToolActivity, canLoadActivity: Boolean, on
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f).heightIn(max = 240.dp).verticalScroll(scroll).padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 activity.fileName?.takeIf { it.isNotBlank() }?.let { SelectionContainer { Text(it, style = TrefoilType.mono, color = c.muted) } }
-                if (activity.kind in setOf("reasoning", "proposed_plan")) MarkdownContent(activity.reasoningText)
+                if (activity.showsMarkdown) MarkdownContent(activity.reasoningText, find = find)
                 else SelectionContainer {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         activity.input?.takeIf { it.isNotBlank() }?.let { Text(if (activity.kind == "command_execution") "$ $it" else it, style = code) }

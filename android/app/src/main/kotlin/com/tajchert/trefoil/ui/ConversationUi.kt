@@ -575,9 +575,12 @@ internal fun Conversation(
             if (following) list.requestScrollToItem(endIndex)
         }
     }
-    LaunchedEffect(list) {
-        snapshotFlow { list.isScrollInProgress to nearBottom }.collect { (scrolling, bottom) -> if (scrolling) following = bottom }
+    val findReveal = rememberThreadFindReveal(state, composerKey)
+    LaunchedEffect(list, findReveal) {
+        snapshotFlow { list.isScrollInProgress to nearBottom }.collect { (scrolling, bottom) -> if (scrolling && !findReveal.scrolling) following = bottom }
     }
+    // Find in the conversation (ThreadFindConversation.kt); not for a draft or the read-only inspector.
+    val find = rememberThreadFind(state, draft, readOnly, scope)
     // Keyed on the full timeline, not the window: revealing earlier turns must not yank the list to the bottom.
     LaunchedEffect(entries, state.requests, state.activeRunId, liveTurn, backgroundWork) {
         if (following) {
@@ -671,10 +674,17 @@ internal fun Conversation(
     SideEffect {
         if (seenCursorKey == history.cursorKey) return@SideEffect
         seenCursorKey = history.cursorKey
+        // Find is on its way to a hit: LazyColumn keeps the row on screen by its key, and a restore would cancel that scroll.
+        if (findReveal.holdsScroll(list)) return@SideEffect
         val anchor = list.layoutInfo.visibleItemsInfo.firstOrNull { item -> shown.any { it.key == item.key } } ?: return@SideEffect
         historyAnchorRestore(anchor.index, anchor.key, shown.map { it.key }, historyRowShown, liveHeaderAt)?.let { list.requestScrollToItem(it, -anchor.offset) }
     }
     val onRetryHistory = remember { { latestLoadHistory() } }
+    RevealThreadFindHit(find.state, findReveal, state.selectedThreadId, entries, window, history, onRequestTurns = { turnWindow = turnWindow.reaching(turnCount, window, it) }, onLoadHistory = { latestLoadHistory() }) { position ->
+        following = false
+        list.showForFind(shown, position, window.hasEarlier || historyRowShown, liveHeaderAt)
+    }
+    val findHighlight = rememberThreadFindHighlight(find.state, findReveal)
     // Citing: the assistant message whose "Cite" sheet is open, and the one stable object the rows read their citation actions from.
     val citeEnvironment = state.environment?.id
     val citeThread = state.selectedThreadId
@@ -722,7 +732,7 @@ internal fun Conversation(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val layout = remember(maxWidth) { conversationLayoutFor(maxWidth.value) }
         val compactHeight = LocalCompactHeight.current
-        CompositionLocalProvider(LocalClockEnvironment provides state.environment?.id, LocalFileDownloadUi provides fileDownloadUi, LocalContentColor provides c.text, LocalConversationLayout provides layout, LocalAssistantCiting provides assistantCiting, LocalForkReply provides forkReply?.takeIf { selectedHandoff?.closesComposer != true }, LocalThreadReferenceLinks provides referenceLinks, LocalMcpSignIn provides mcpSignIn, LocalRequestCards provides requestCards, LocalSecretDrafts provides secretDrafts, LocalPastedKeys provides pastedKeys, LocalCommandOutputConversation provides commandOutputs) {
+        CompositionLocalProvider(LocalClockEnvironment provides state.environment?.id, LocalFileDownloadUi provides fileDownloadUi, LocalContentColor provides c.text, LocalConversationLayout provides layout, LocalAssistantCiting provides assistantCiting, LocalForkReply provides forkReply?.takeIf { selectedHandoff?.closesComposer != true }, LocalThreadReferenceLinks provides referenceLinks, LocalMcpSignIn provides mcpSignIn, LocalRequestCards provides requestCards, LocalSecretDrafts provides secretDrafts, LocalPastedKeys provides pastedKeys, LocalCommandOutputConversation provides commandOutputs, LocalThreadFindHighlight provides findHighlight) {
             val citedMessage = citingMessageId?.let { id -> state.messages.find { it.id == id && it.role == "assistant" && !it.streaming } }
             if (citedMessage != null && citeEnvironment != null && citeThread != null) {
                 CiteSheet(remember(citedMessage.text, fileDownloadUi.imageLoader != null) { renderedAssistantText(blankCodexQuestionFences(citedMessage.text), fileDownloadUi.imageLoader != null) }, { citingMessageId = null }) { selector, comment ->
@@ -741,6 +751,7 @@ internal fun Conversation(
                     // Side chats and forks keep a plain subtitle: only a subagent's runs on a model of its own.
                     subtitleDriver = thread?.takeIf { it.relationshipToParent == "subagent" && !it.sideChat }?.let { threadProviderDriver(it, state.providers) }, otherNeedsYou = otherNeedsYou, navigationIcon = navigationIcon, compact = compactHeight)
                 HorizontalDivider(color = c.line)
+                ConversationFindBar(find, findReveal) { threadFindStart(shown, list.layoutInfo.visibleItemsInfo.mapTo(HashSet()) { it.key }) }
                 if (threadError != null && entries.isNotEmpty()) ThreadRetryBanner(threadError, "thread-error", onRetryThread)
                 CompositionLocalProvider(LocalUriHandler provides timelineUriHandler) { Box(Modifier.weight(1f)) {
                     // Wide: the list spans the pane (scrolling and the scrollbar work anywhere) and centres the reading column with its side padding.
@@ -1459,7 +1470,7 @@ private const val STALE_GRACE_MS = 1_500L
 
 
 private const val LOAD_EARLIER_KEY = "load-earlier"
-private const val LOAD_HISTORY_KEY = "load-earlier-history"
+internal const val LOAD_HISTORY_KEY = "load-earlier-history"
 /** Items besides entries, subagents and requests: progress/empty, load earlier, working header, thinking, background work, bottom. */
 private const val TIMELINE_EXTRA_ITEMS = 6
 

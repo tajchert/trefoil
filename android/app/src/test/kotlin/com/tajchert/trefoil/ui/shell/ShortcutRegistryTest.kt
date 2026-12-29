@@ -96,7 +96,7 @@ class ShortcutRegistryTest {
         var calls = 0
         host.registry.register(ShortcutId.SearchThreads) { calls++; true }
         assertTrue(host.dispatch(downEvent(Key.K, ctrl = true)))
-        assertTrue(host.dispatch(downEvent(Key.F, ctrl = true)))
+        assertTrue(host.dispatch(downEvent(Key.K, ctrl = true)))
         assertEquals(2, calls)
         host.visible = { false }
         assertFalse(host.dispatch(downEvent(Key.K, ctrl = true)))
@@ -124,6 +124,16 @@ class ShortcutRegistryTest {
         // The conversation is out of sight only while the keyboard layout shows the list alone.
         assertTrue(registeredShortcutVisible(ShortcutId.ModelPicker, listHidden = true, transient = TransientList.HideList))
         assertFalse(registeredShortcutVisible(ShortcutId.ModelPicker, listHidden = false, transient = TransientList.ListOnly))
+        assertTrue(registeredShortcutVisible(ShortcutId.FindInThread, listHidden = true, transient = TransientList.HideList))
+        assertFalse(registeredShortcutVisible(ShortcutId.FindInThread, listHidden = false, transient = TransientList.ListOnly))
+    }
+
+    @Test fun ctrlFGoesToTheFocusedPaneAndPrefersTheConversation() {
+        assertEquals(ShortcutId.FindInThread, findShortcutTarget(listFocused = false, canFind = true, canSearch = true))
+        assertEquals(ShortcutId.SearchThreads, findShortcutTarget(listFocused = true, canFind = true, canSearch = true))
+        assertEquals("no Find on this server", ShortcutId.SearchThreads, findShortcutTarget(listFocused = false, canFind = false, canSearch = true))
+        assertEquals("the list is hidden", ShortcutId.FindInThread, findShortcutTarget(listFocused = true, canFind = true, canSearch = false))
+        assertNull(findShortcutTarget(listFocused = true, canFind = false, canSearch = false))
     }
 }
 

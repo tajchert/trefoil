@@ -53,6 +53,8 @@ internal fun ThreadActionsMenu(
     onChangeProject: (() -> Unit)? = null,
     /** Opens the workspace Files browser; null hides the item (no workspace root, or the browser is unavailable). */
     onOpenFiles: (() -> Unit)? = null,
+    /** Opens Find in the conversation; null hides the item (a server without it, or no connection). */
+    onFind: (() -> Unit)? = null,
     onAction: (ThreadTarget, ThreadAction, String?) -> Unit,
 ) {
     val environmentId = state.environment?.id ?: return
@@ -60,7 +62,7 @@ internal fun ThreadActionsMenu(
         var open by remember { mutableStateOf(false) }
         Box {
             TfIconButton(TfIcons.More, "Thread actions for ${thread.title}", { open = true }, iconSize = 22.dp, tooltip = "Thread actions")
-            ThreadActionsDropdown(state, thread, onAction, open, { open = it }, onOpenAgents = onOpenAgents, onOpenChanges = onOpenChanges, leadingItems = leadingItems, onContinueElsewhere = onContinueElsewhere, onChangeProject = onChangeProject, onOpenFiles = onOpenFiles)
+            ThreadActionsDropdown(state, thread, onAction, open, { open = it }, onOpenAgents = onOpenAgents, onOpenChanges = onOpenChanges, leadingItems = leadingItems, onContinueElsewhere = onContinueElsewhere, onChangeProject = onChangeProject, onOpenFiles = onOpenFiles, onFind = onFind)
         }
     }
 }
@@ -126,6 +128,7 @@ internal fun ThreadActionsDropdown(
     onContinueElsewhere: (() -> Unit)? = null,
     onChangeProject: (() -> Unit)? = null,
     onOpenFiles: (() -> Unit)? = null,
+    onFind: (() -> Unit)? = null,
 ) {
     val environmentId = state.environment?.id ?: return
     val target = ThreadTarget(environmentId, thread.id)
@@ -139,6 +142,9 @@ internal fun ThreadActionsDropdown(
         fun act(action: ThreadAction, value: String? = null) { close(); onAction(target, action, value) }
         DropdownMenu(expanded, { close() }, offset = offset) {
             if (leadingItems != null) { leadingItems { close() }; HorizontalDivider() }
+            if (onFind != null) {
+                DropdownMenuItem(text = { Text("Find in thread") }, leadingIcon = { Icon(TfIcons.Search, null, Modifier.size(18.dp)) }, onClick = { close(); onFind() })
+            }
             if (onOpenAgents != null) {
                 DropdownMenuItem(text = { Text("Agents") }, leadingIcon = { Icon(TfIcons.Agents, null, Modifier.size(18.dp)) }, onClick = { close(); onOpenAgents() })
             }
@@ -154,7 +160,7 @@ internal fun ThreadActionsDropdown(
             if (onChangeProject != null) {
                 DropdownMenuItem(text = { Text("Change project…") }, leadingIcon = { Icon(TfIcons.File, null, Modifier.size(18.dp)) }, onClick = { close(); onChangeProject() })
             }
-            if (onOpenAgents != null || onOpenChanges != null || onOpenFiles != null || onContinueElsewhere != null || onChangeProject != null) HorizontalDivider()
+            if (onFind != null || onOpenAgents != null || onOpenChanges != null || onOpenFiles != null || onContinueElsewhere != null || onChangeProject != null) HorizontalDivider()
             DropdownMenuItem(text = { Text(if (thread.settledOverride == "settled") "Un-settle" else "Settle") }, enabled = writable,
                 onClick = { act(if (thread.settledOverride == "settled") ThreadAction.Unsettle else ThreadAction.Settle) })
             DropdownMenuItem(text = { Text(if (thread.pinnedAt != null) "Unpin" else "Pin") }, enabled = configured,

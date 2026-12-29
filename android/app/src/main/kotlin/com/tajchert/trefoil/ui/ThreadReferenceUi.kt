@@ -322,28 +322,36 @@ internal fun userTextParts(text: String, matches: List<ContextLinkMatch>): List<
     text.substring(cursor).trim().takeIf { it.isNotEmpty() }?.let { add(UserTextPart.Words(it)) }
 }
 
+/** The texts [UserWords] draws, in order (chips are not text to find in). */
+internal fun userWordBlocks(raw: String): List<String> {
+    val text = linkPastedSecretReferences(raw)
+    val matches = collectContextLinkMatches(text)
+    return if (matches.isEmpty()) listOf(text) else userTextParts(text, matches).filterIsInstance<UserTextPart.Words>().map { it.text }
+}
+
 /**
  * The words of a sent user message: linkified text, with each `t3-context:` link as a chip showing its label instead of the link.
  * A thread reference opens its side chat when it names one; a link of any other kind is an inert label.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun UserWords(raw: String, modifier: Modifier = Modifier) {
+internal fun UserWords(raw: String, modifier: Modifier = Modifier, find: ThreadFindEntry? = null, findBlock: Int = 0) {
     // A saved key shows as its name, never the path the agent reads.
     val text = remember(raw) { linkPastedSecretReferences(raw) }
     val matches = remember(text) { collectContextLinkMatches(text) }
     if (matches.isEmpty()) {
-        Text(rememberLinkified(text), modifier, style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp))
+        FindableText(rememberLinkified(text), modifier, style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp), find = find, block = findBlock)
         return
     }
     val parts = remember(text, matches) { userTextParts(text, matches) }
     val links = LocalThreadReferenceLinks.current
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         var index = 0
+        var block = findBlock
         while (index < parts.size) {
             val part = parts[index]
             if (part is UserTextPart.Words) {
-                Text(rememberLinkified(part.text), style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp))
+                FindableText(rememberLinkified(part.text), style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp), find = find, block = block++)
                 index++
             } else {
                 val run = parts.drop(index).takeWhile { it !is UserTextPart.Words }

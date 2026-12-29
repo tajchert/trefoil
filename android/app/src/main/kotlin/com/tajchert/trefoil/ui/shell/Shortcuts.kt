@@ -72,7 +72,7 @@ import com.tajchert.trefoil.core.model.FollowUpMode
  */
 internal enum class ShortcutId {
     ShowShortcuts, Dismiss, Refresh,
-    NewThread, SearchThreads, NextThread, PreviousThread, NextNeedsYou,
+    NewThread, SearchThreads, FindInThread, NextThread, PreviousThread, NextNeedsYou,
     GoThreads, GoScreens, GoServers, GoUsage, MachineSwitcher,
     ToggleThreadList, ToggleSidePanel, OpenAgents, ModelPicker,
     ComposerSend, ComposerNewline, ComposerSendOther, StartThread,
@@ -127,7 +127,8 @@ internal val ShortcutTable: List<ShortcutEntry> = listOf(
     ShortcutEntry(ShortcutId.Refresh, "Refresh", GroupGeneral, listOf(ctrl(Key.R, "R"), Chord(Key.F5, "F5"))),
 
     ShortcutEntry(ShortcutId.NewThread, "New thread", GroupThreads, listOf(ctrl(Key.N, "N"))),
-    ShortcutEntry(ShortcutId.SearchThreads, "Search threads", GroupThreads, listOf(ctrl(Key.K, "K"), ctrl(Key.F, "F"))),
+    ShortcutEntry(ShortcutId.SearchThreads, "Search threads", GroupThreads, listOf(ctrl(Key.K, "K"))),
+    ShortcutEntry(ShortcutId.FindInThread, "Find in thread", GroupThreads, listOf(ctrl(Key.F, "F"))),
     ShortcutEntry(ShortcutId.NextThread, "Next thread",GroupThreads, listOf(Chord(Key.DirectionDown, "Down", alt = true), ctrl(Key.RightBracket, "]"))),
     ShortcutEntry(ShortcutId.PreviousThread, "Previous thread", GroupThreads, listOf(Chord(Key.DirectionUp, "Up", alt = true), ctrl(Key.LeftBracket, "["))),
     ShortcutEntry(ShortcutId.NextNeedsYou, "Next thread that needs you", GroupThreads, listOf(ctrl(Key.U, "U", shift = true))),
@@ -222,8 +223,18 @@ internal fun RegisterShortcut(id: ShortcutId, enabled: Boolean = true, action: (
 internal fun registeredShortcutVisible(id: ShortcutId, listHidden: Boolean, transient: TransientList): Boolean = when (id) {
     ShortcutId.SearchThreads -> !listHidden && transient != TransientList.HideList && transient != TransientList.PanelOpen
     // With the compact-height keyboard layout the list fills the window and the conversation, still composed, is out of sight.
-    ShortcutId.ModelPicker -> transient != TransientList.ListOnly
+    ShortcutId.ModelPicker, ShortcutId.FindInThread -> transient != TransientList.ListOnly
     else -> true
+}
+
+/**
+ * What Ctrl+F does: Find in the open conversation, or the thread search when the list has focus or no conversation can be searched.
+ * [canFind] and [canSearch]: that action is registered and its pane is visible.
+ */
+internal fun findShortcutTarget(listFocused: Boolean, canFind: Boolean, canSearch: Boolean): ShortcutId? = when {
+    canSearch && (listFocused || !canFind) -> ShortcutId.SearchThreads
+    canFind -> ShortcutId.FindInThread
+    else -> null
 }
 
 /** What the root reads at key time: plain fields updated after each composition, so a key press never waits for a recomposition. */
@@ -235,7 +246,16 @@ internal class ShortcutHost {
     /** The root's veto over a registered action whose screen is composed but not visible (a hidden pane); the screen's own rule is not repeated. */
     var visible: (ShortcutId) -> Boolean = { true }
 
-    fun dispatch(event: KeyEvent): Boolean = dispatchShortcut(event, modalOpen(), bindings) { id -> registry.action(id)?.takeIf { visible(id) } }
+    /** The registered action for [id] while its pane is visible. */
+    fun registered(id: ShortcutId): (() -> Boolean)? = registry.action(id)?.takeIf { visible(id) }
+
+    /** Ctrl+F; see [findShortcutTarget]. */
+    fun runFind(listFocused: Boolean): Boolean {
+        val target = findShortcutTarget(listFocused, registered(ShortcutId.FindInThread) != null, registered(ShortcutId.SearchThreads) != null) ?: return false
+        return registered(target)?.invoke() ?: false
+    }
+
+    fun dispatch(event: KeyEvent): Boolean = dispatchShortcut(event, modalOpen(), bindings, ::registered)
 }
 
 /** Entries of the table as the system Keyboard Shortcut Helper shows them: one group per [ShortcutGroups] entry, one info per chord. */

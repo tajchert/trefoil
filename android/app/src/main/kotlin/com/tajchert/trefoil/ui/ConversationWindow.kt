@@ -95,6 +95,10 @@ internal data class TurnWindowState(val requested: Int = TURN_WINDOW_PAGE, val s
     /** One tap: [TURN_WINDOW_PAGE] more turns than are shown now (which may already exceed [requested]). */
     fun expanded(turnCount: Int, window: TimelineWindow): TurnWindowState =
         settled(turnCount, window).let { it.copy(requested = it.requested + TURN_WINDOW_PAGE) }
+
+    /** At least the last [turns] turns, for a row Find has to show. */
+    fun reaching(turnCount: Int, window: TimelineWindow, turns: Int): TurnWindowState =
+        settled(turnCount, window).let { it.copy(requested = maxOf(it.requested, turns - it.growth(turnCount))) }
 }
 
 /** How close to the top of the list (in rows) the first visible row must be for the server history row to load by itself. */

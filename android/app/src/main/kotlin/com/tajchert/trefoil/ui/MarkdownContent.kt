@@ -458,17 +458,40 @@ private fun rememberInline(text: String, codeSize: TextUnit = 13.sp, codeBg: Col
     return remember(text, c, codeSize, codeBg, files, threads) { buildAnnotatedString { appendInline(text, c, codeSize, codeBg, files, threads) { runCatching { uri.openUri(it) } } } }
 }
 
+/** The texts [MdNodeView] draws for this node through [FindableText], in the order it draws them. */
+private fun MdNode.findBlocks(): List<String> = when (this) {
+    is MdNode.Code -> listOf(text)
+    is MdNode.Heading -> listOf(inlinePlainText(text))
+    is MdNode.Paragraph -> listOf(inlinePlainText(text))
+    is MdNode.Quote -> listOf(inlinePlainText(text))
+    is MdNode.ListBlock -> items.map { inlinePlainText(it.text) }
+    is MdNode.Table -> (header + rows.flatMap { row -> header.indices.map { row[it] } }).map(::inlinePlainText)
+    MdNode.Rule, is MdNode.Image -> emptyList()
+}
+
+private val MdNode.findBlockCount: Int get() = when (this) {
+    is MdNode.ListBlock -> items.size
+    is MdNode.Table -> header.size * (rows.size + 1)
+    MdNode.Rule, is MdNode.Image -> 0
+    else -> 1
+}
+
+/** Every text block of a markdown message as Find counts them. */
+internal fun markdownFindBlocks(text: String): List<String> = parseMarkdown(text).flatMap { it.findBlocks() }
+
+/** [find] marks the hits of an open Find; null (the usual case) draws the message as it is. */
 @Composable
-internal fun MarkdownContent(text: String, modifier: Modifier = Modifier) {
+internal fun MarkdownContent(text: String, modifier: Modifier = Modifier, find: ThreadFindEntry? = null) {
     val nodes = remember(text) { parseMarkdown(text) }
+    val firstBlocks = if (find == null) null else remember(nodes) { nodes.runningFold(0) { sum, node -> sum + node.findBlockCount } }
     SelectionContainer(modifier) {
         // Keyed by position: while a reply streams the earlier nodes are the same cached instances, so their views skip.
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { nodes.forEachIndexed { index, node -> key(index) { MdNodeView(node) } } }
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { nodes.forEachIndexed { index, node -> key(index) { MdNodeView(node, find, firstBlocks?.get(index) ?: 0) } } }
     }
 }
 
 @Composable
-private fun MdNodeView(node: MdNode) {
+private fun MdNodeView(node: MdNode, find: ThreadFindEntry? = null, block: Int = 0) {
     val c = Tf.colors
     val clipboard = LocalClipboardManager.current
     // Wide column: prose-like nodes read at prose width, start-aligned; code and tables keep the whole column (same start edge).
@@ -484,22 +507,22 @@ private fun MdNodeView(node: MdNode) {
                 }
                 val codeScroll = rememberScrollState()
                 // Wide pane: a long line fades out at the edge it can still scroll towards.
-                Text(node.text, Modifier.then(if (layout.wide) Modifier.scrollEdgeFades(codeScroll, c.s1, CodeFadeWidth) else Modifier)
-                    .horizontalScroll(codeScroll).padding(start = 14.dp, end = 14.dp, bottom = 12.dp), style = TrefoilType.code, color = c.text)
+                FindableText(remember(node.text) { AnnotatedString(node.text) }, Modifier.then(if (layout.wide) Modifier.scrollEdgeFades(codeScroll, c.s1, CodeFadeWidth) else Modifier)
+                    .horizontalScroll(codeScroll).padding(start = 14.dp, end = 14.dp, bottom = 12.dp), style = TrefoilType.code, color = c.text, find = find, block = block)
             }
         }
         is MdNode.Heading -> {
             val size = when (node.level) { 1 -> 21; 2 -> 19; 3 -> 17; else -> 15 }
-            Text(rememberInline(node.text, (size - 2).sp), prose, style = TrefoilType.message.copy(fontSize = size.sp, lineHeight = (size + 7).sp, fontWeight = FontWeight.SemiBold), color = c.text)
+            FindableText(rememberInline(node.text, (size - 2).sp), prose, style = TrefoilType.message.copy(fontSize = size.sp, lineHeight = (size + 7).sp, fontWeight = FontWeight.SemiBold), color = c.text, find = find, block = block)
         }
-        is MdNode.Paragraph -> Text(rememberInline(node.text), prose, style = TrefoilType.message, color = c.text)
+        is MdNode.Paragraph -> FindableText(rememberInline(node.text), prose, style = TrefoilType.message, color = c.text, find = find, block = block)
         MdNode.Rule -> Box(prose.fillMaxWidth().padding(vertical = 4.dp).height(1.dp).background(c.line))
         is MdNode.Quote -> Row(prose.height(IntrinsicSize.Min)) {
             Box(Modifier.width(3.dp).fillMaxHeight().background(c.line, RoundedCornerShape(2.dp)))
-            Text(rememberInline(node.text), Modifier.padding(start = 12.dp), style = TrefoilType.message, color = c.muted)
+            FindableText(rememberInline(node.text), Modifier.padding(start = 12.dp), style = TrefoilType.message, color = c.muted, find = find, block = block)
         }
         is MdNode.ListBlock -> Column(prose, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            node.items.forEach { item ->
+            node.items.forEachIndexed { index, item ->
                 Row(Modifier.padding(start = (item.depth * 20).dp), verticalAlignment = Alignment.Top) {
                     if (item.checked != null) {
                         Box(Modifier.padding(top = 4.dp, end = 8.dp).size(16.dp).clip(RoundedCornerShape(4.dp))
@@ -508,11 +531,11 @@ private fun MdNodeView(node: MdNode) {
                             if (item.checked) Icon(Icons.Default.Check, null, Modifier.size(12.dp), tint = c.onAccent)
                         }
                     } else Text(item.marker, Modifier.widthIn(min = 20.dp).padding(end = 4.dp), style = TrefoilType.message, color = c.muted)
-                    Text(rememberInline(item.text), Modifier.weight(1f), style = TrefoilType.message, color = if (item.checked == true) c.muted else c.text)
+                    FindableText(rememberInline(item.text), Modifier.weight(1f), style = TrefoilType.message, color = if (item.checked == true) c.muted else c.text, find = find, block = block + index)
                 }
             }
         }
-        is MdNode.Table -> MdTable(node)
+        is MdNode.Table -> MdTable(node, find, block)
         is MdNode.Image -> MdImage(node, prose)
     }
 }
@@ -583,7 +606,7 @@ internal fun Modifier.scrollEdgeFades(state: ScrollState, color: Color, width: D
 }
 
 @Composable
-private fun MdTable(table: MdNode.Table) {
+private fun MdTable(table: MdNode.Table, find: ThreadFindEntry? = null, block: Int = 0) {
     val c = Tf.colors
     val cols = table.header.size
     val shape = RoundedCornerShape(10.dp)
@@ -605,10 +628,10 @@ private fun MdTable(table: MdNode.Table) {
                     if (!lastCol) drawRect(c.line, Offset(size.width - t, 0f), Size(t, size.height))
                     if (!lastRow) drawRect(c.line, Offset(0f, size.height - t), Size(size.width, t))
                 }.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                    Text(rememberInline(raw, 12.5.sp, if (header) c.s3 else c.s2), Modifier.fillMaxWidth(),
+                    FindableText(rememberInline(raw, 12.5.sp, if (header) c.s3 else c.s2), Modifier.fillMaxWidth(),
                         style = cellStyle.copy(fontWeight = if (header) FontWeight.SemiBold else cellStyle.fontWeight,
                             textAlign = when (align) { MdAlign.Start -> TextAlign.Start; MdAlign.Center -> TextAlign.Center; MdAlign.End -> TextAlign.End }),
-                        color = c.text)
+                        color = c.text, find = find, block = block + r * cols + col)
                 }
             }
         }) { measurables, _ ->
