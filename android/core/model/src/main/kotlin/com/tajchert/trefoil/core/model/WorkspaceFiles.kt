@@ -109,7 +109,7 @@ fun flattenWorkspaceTree(directories: Map<String, List<WorkspaceEntry>>, expande
 enum class WorkspaceFileKind { Markdown, Html, Image, Svg, Text, Unsupported }
 
 private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "gif", "webp", "heic")
-private val UNSUPPORTED_EXTENSIONS = setOf("zip", "pdf", "mp4", "mov", "webm", "mp3", "wav", "m4a", "epub", "gz", "tar", "7z", "jar", "apk", "so", "bin", "class", "ico", "woff", "woff2", "ttf", "otf")
+private val UNSUPPORTED_EXTENSIONS = setOf("zip", "pdf", "m4b", "m4r", "mp4", "mov", "webm", "mp3", "wav", "m4a", "epub", "gz", "tar", "7z", "jar", "apk", "so", "bin", "class", "ico", "woff", "woff2", "ttf", "otf")
 
 fun workspaceFileKind(path: String): WorkspaceFileKind {
     val extension = path.substringAfterLast('/').substringAfterLast('.', "").lowercase()

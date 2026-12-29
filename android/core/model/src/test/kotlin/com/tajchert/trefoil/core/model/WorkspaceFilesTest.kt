@@ -46,6 +46,7 @@ class WorkspaceFilesTest {
         assertEquals(WorkspaceFileKind.Svg, workspaceFileKind("logo.svg"))
         assertEquals(WorkspaceFileKind.Image, workspaceFileKind("a/b.PNG"))
         assertEquals(WorkspaceFileKind.Unsupported, workspaceFileKind("a.zip"))
+        listOf("book.m4b", "ring.m4r").forEach { assertEquals(WorkspaceFileKind.Unsupported, workspaceFileKind(it)) }
         assertEquals(WorkspaceFileKind.Text, workspaceFileKind("Makefile"))
         assertEquals(WorkspaceFileKind.Text, workspaceFileKind("src/Main.kt"))
     }
