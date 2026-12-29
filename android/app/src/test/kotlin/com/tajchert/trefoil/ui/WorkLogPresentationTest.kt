@@ -30,14 +30,13 @@ class WorkLogPresentationTest {
         assertEquals("Thought (×2)", summarizeWorkGroup(listOf(thought(), thought())).label)
     }
 
-    @Test fun summaryKeepsTwoBucketsByPriorityAndCountsLeftovers() {
+    @Test fun summaryNamesThreeKindsAndOtherwiseTheTopTwo() {
+        assertEquals("Read 1 file, searched code 1 time, and used 1 tool", summarizeWorkGroup(listOf(read(), search(), tool())).label)
         // read (1), command (0), search (1), other (2): command plus first priority-1 bucket win, rest are "other actions".
         assertEquals("Read 1 file, ran 1 command, and performed 2 other actions",
             summarizeWorkGroup(listOf(read(), command(), search(), tool())).label)
         assertEquals("Ran 2 commands and changed 1 file", summarizeWorkGroup(listOf(command(), edit(), command(), edit())).label)
         assertEquals("Searched code 1 time and used 1 tool", summarizeWorkGroup(listOf(search(), tool())).label)
-        // Read and search share priority 1 and keep first-seen order; the generic tool has the lowest priority.
-        assertEquals("Read 1 file, searched code 1 time, and performed 1 other action", summarizeWorkGroup(listOf(read(), tool(), search())).label)
     }
 
     @Test fun editsCountDistinctFiles() {

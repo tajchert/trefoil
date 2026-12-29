@@ -87,7 +87,7 @@ internal val ToolActivity.reasoningText: String get() = output?.takeIf { it.isNo
 
 /**
  * Port of T3 `summarizeToolGroup`: reasoning is dropped (reasoning-only groups give "Thought" / "Thought (×N)"), the rest is
- * bucketed by action in first-seen order, at most two buckets are named (commands/edits first, generic tools last), the
+ * bucketed by action in first-seen order, up to three buckets are all named, otherwise the top two (commands/edits first, generic tools last) and the
  * remainder becomes "Performed N other actions", and labels join as a sentence. Icon follows T3 `toolGroupSummaryKind`.
  */
 internal fun summarizeWorkGroup(activities: List<ToolActivity>): WorkGroupSummary {
@@ -97,7 +97,9 @@ internal fun summarizeWorkGroup(activities: List<ToolActivity>): WorkGroupSummar
     val buckets = LinkedHashMap<WorkAction, MutableList<ToolActivity>>()
     tools.forEach { buckets.getOrPut(it.workAction) { mutableListOf() } += it }
     val summaries = buckets.entries.mapIndexed { index, (action, entries) -> Triple(index, action, entries) }
-    val selected = summaries.sortedWith(compareBy({ it.second.priority }, { it.first })).take(2).sortedBy { it.first }
+    // Three kinds are all named; with more, the top two are and the rest are counted as other actions.
+    val selected = if (summaries.size <= 3) summaries
+        else summaries.sortedWith(compareBy({ it.second.priority }, { it.first })).take(2).sortedBy { it.first }
     val labels = selected.map { (_, action, entries) -> groupActionLabel(action, entries) }.toMutableList()
     val remaining = tools.size - selected.sumOf { it.third.size }
     if (remaining > 0) labels += "Performed $remaining other ${if (remaining == 1) "action" else "actions"}"
