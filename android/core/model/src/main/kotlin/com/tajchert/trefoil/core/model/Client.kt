@@ -514,6 +514,8 @@ data class ClientState(
     val projectClonesLoaded: Boolean = false,
     /** Session grants `filesystem:read` (folder browsing for add project). */
     val canReadFiles: Boolean = false,
+    /** The server answers Find in Thread (`threadFind` in its config). */
+    val threadFindSupported: Boolean = false,
 ) {
     /** Projects can be added: connected, fresh, `orchestration:operate` (same as [canWriteThreads]). */
     val canCreateProjects: Boolean get() = canWriteThreads
@@ -895,6 +897,20 @@ interface TrefoilClient {
     }
     suspend fun readWorkspaceFile(environmentId: String, cwd: String, relativePath: String): WorkspaceFileContent {
         throw WorkspaceFilesException(WorkspaceFilesFailure.Unavailable, "Browsing files is unavailable")
+    }
+    /**
+     * Threads of the connected [environmentId] whose messages match [query] (`orchestration.searchThreads`), in one project
+     * when [projectId] is set. Read-only and safe to repeat; a failure throws [ThreadSearchException] and never fails the session.
+     */
+    suspend fun searchMessages(environmentId: String, query: String, projectId: String? = null): MessageSearchResult {
+        throw ThreadSearchException(ThreadSearchFailure.Unsupported, "Message search is unavailable")
+    }
+    /**
+     * Hits of [query] in one thread (`orchestration.searchThread`): the one [offset] steps from [start], or from the first.
+     * Read-only and safe to repeat; a failure throws [ThreadSearchException].
+     */
+    suspend fun findInThread(environmentId: String, threadId: String, query: String, start: ThreadFindStart? = null, offset: Int = 0, dark: Boolean = true): ThreadFindResult {
+        throw ThreadSearchException(ThreadSearchFailure.Unsupported, "Find is unavailable")
     }
     /**
      * Starts signing the agent's MCP server [target] in (`provider.mcpSignIn.start`), only on the connected [environmentId]
