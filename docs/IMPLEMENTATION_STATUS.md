@@ -218,7 +218,7 @@ Not included: issue comments and state changes, saved views, and tracker connect
 - Approval and input text names the characters a screen would not draw (`U+XXXX`, `\r`, `\b`, `\e`) and caps very long text to a head and a tail with a hidden-count note; emoji joiners stay inside emoji.
 - Snooze has an "Indefinitely" preset, sent as T3's `9999-12-31T23:59:59.000Z` sentinel; `indefiniteSnoozeLabel` gives the ∞ label, but Trefoil shows no snooze wake time anywhere yet, so nothing displays it.
 - An assistant reply has a Share button that opens the system share sheet with its text (capped at 100,000 characters).
-- An assistant reply has a Read aloud button (on-device `TextToSpeech`, nothing leaves the phone; markdown and code blocks are stripped for speech; tap again to stop; reading stops when the app leaves the foreground).
+- An assistant reply has a Read aloud button (on-device `TextToSpeech`, nothing leaves the phone; markdown and code blocks are stripped for speech; tap again to stop; reading stops when the app leaves the foreground, the thread changes or the conversation closes).
 - Trefoil is an Android share target for text, links and images (`ACTION_SEND`/`SEND_MULTIPLE`; `MainActivity` is `singleTask`). A sheet picks machine and project, then appends the text to that project's new-thread draft and attaches images through the normal upload path; nothing is sent automatically. Content URIs only (own authorities and `file://` refused), at most 10 images, 64 MB each, 50,000 characters of text; the pending share lives in memory only. URIs are resolved off the main thread (at most 50 are looked at) and images are re-checked as images when read. `singleTask` means a share closes anything open above `MainActivity` in the task (camera or picker screens) when it arrives; the sheet then asks which machine and project, and switching machine asks for confirmation first.
 - Not built: MCP sign-in code-entry. Upstream `4e413bb4839` adds `callbackKind` to the `provider.auth` interaction, not to `provider.mcpSignIn`, which still takes only `callbackUrl`; Trefoil has no `provider.auth` flow.
 - Long-press a side chat chip (or use its accessibility action) for Delete side chat, confirmed in a dialog and sent once as `thread.delete`; offered only while the shell is writable.
@@ -344,3 +344,18 @@ Not ported: pairing links and connected clients, provider management, adding or 
 ## Threads without a project (0.43.0)
 
 New thread offers "No project" on servers that report `scratchWorkspaceRoot`, when the session has `orchestration:operate`. It calls `projects.ensureScratch` and selects the scratch project it returns; see [protocol notes](../protocol/PROJECTS.md). Scratch threads always run locally, without a worktree. The share sheet does not offer it on a machine with no projects.
+
+## Catch-up with T3 Code nightly 6992 (unreleased)
+
+Follows T3 Code `33d3f5594d16` (nightly `0.1.19-nightly.20261229.6992`); the previous pin was `1cb8aa630f83`. No RPC was removed or renamed in between, and every new field is optional, so older servers keep working.
+
+- **Threads:** a run that ended on blocked tool calls (`latestRunPermissionDenied`) shows "Needs you" and raises an Input alert until the thread is opened. A listed thread hides the copy its `movedFrom` names, on the same machine only. Rename and snooze dialogs survive the row changing section. A new project's first thread starts in its folder unless the project sets its own mode.
+- **Sending:** a steer whose reply is late counts as sent once the thread shows it recorded. Nothing is resent.
+- **Timers:** elapsed times follow the host's clock (`serverTime`, `server.probe`). Ages and snoozes stay on the device clock.
+- **Conversation:** declined or never-run work reads "Tried to …"; a summary names up to three kinds of work. `t3-thread:` and `app.t3.codes` thread links open in the app; self-hosted app origins are not recognised. Read aloud stops when the thread changes or closes.
+- **Command output:** tabs and redraws leave no stale text, and older servers' blank lines are dropped.
+- **Files and diffs:** changed files are sorted by the newer upstream rules. Markdown previews resolve images and links against the document's folder, inside the workspace. `.m4b` and `.m4r` are unsupported.
+- **Projects and composer:** pasted `git clone` and `gh repo clone` commands; folder names ending in a space are refused on hosts other than Windows; prices do not open the skill menu; `/reload-skills` and `/reload-plugins` refresh the menus; search treats curly and straight apostrophes alike; the model pill badges the account.
+- **Updates and usage:** a server release the host refused shows the reason (`refusedUpdates`), a failed agent version check says so (`versionAdvisory.checkFailed`), and the limits widget stops asking once access is turned off (`usageAccessDenied`).
+
+Not ported: guest links (`guestShare.list`), folding background updates, issue status badges (`issues.summaries`), Find in Thread, message-content search, Bitbucket and Forgejo page links as clone URLs, and the new mobile settings screens.
