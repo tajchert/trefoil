@@ -40,9 +40,10 @@ class CommandOutputTail(private val maxChars: Int = COMMAND_OUTPUT_TAIL_CHARS) {
 
     fun apply(frame: CommandOutputFrame): CommandOutput {
         if (frame.replace) { text = ""; pending = ""; tailCut = false }
+        val chunk = if (frame.replace && frame.running) frame.text.replaceFirst(LEGACY_SCROLL_PADDING, "\n") else frame.text
         // Only the last line can still change.
         val settled = text.lastIndexOf('\n') + 1
-        val (folded, rest) = fold(text.substring(settled) + pending + frame.text)
+        val (folded, rest) = fold(text.substring(settled) + pending + chunk)
         val full = text.substring(0, settled) + folded
         text = keepTail(full, maxChars)
         pending = rest
@@ -52,6 +53,8 @@ class CommandOutputTail(private val maxChars: Int = COMMAND_OUTPUT_TAIL_CHARS) {
 }
 
 private const val ESC = "\u001b"
+/** Servers through 0.1.17 scrolled history out of a 64-row screen with 63 blank rows and erased them; one newline stays. */
+private val LEGACY_SCROLL_PADDING = "\n".repeat(64) + "$ESC[2J"
 private const val STRING_OPENERS = "\\]PX\\^_"
 
 /**

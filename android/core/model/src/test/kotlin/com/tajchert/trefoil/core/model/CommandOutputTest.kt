@@ -30,6 +30,15 @@ class CommandOutputTest {
         assertEquals("settled\nnow", shown("settled\nthen", "\rnow\u001b[J"))
     }
 
+    @Test fun oldServersScrollPaddingIsRemovedOnlyFromARunningReplacement() {
+        val padding = "\n".repeat(63)
+        val frame = CommandOutputFrame(replace = true, text = "before\n$padding\u001b[2Jafter")
+        assertEquals("before\nafter", CommandOutputTail().apply(frame).text)
+        for (other in listOf(frame.copy(replace = false), frame.copy(running = false))) {
+            assertEquals("before\n${padding}after", CommandOutputTail().apply(other).text)
+        }
+    }
+
     @Test fun otherEscapesAreDroppedAlsoAcrossFrames() {
         assertEquals("red plain", shown("\u001b[3", "1mred\u001b[0m pl", "ain"))
         assertEquals("title", shown("\u001b]0;window na", "me\u0007title"))
