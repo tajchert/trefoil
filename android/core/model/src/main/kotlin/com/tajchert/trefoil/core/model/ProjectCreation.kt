@@ -219,6 +219,19 @@ object AddProjectRules {
         return names.lastOrNull()?.lastOrNull()?.isWhitespace() == true
     }
 
+    /** Whether [folder] sits right inside [root]; Windows paths compare without regard to case or separator. */
+    fun isDirectChild(folder: String, root: String): Boolean {
+        fun comparable(path: String): String {
+            val trimmed = trimTrailingSeparators(path.trim())
+            return if (isWindowsAbsolutePath(trimmed)) trimmed.replace('/', '\\').lowercase() else trimmed
+        }
+        val parent = comparable(root)
+        val separator = if (isWindowsAbsolutePath(parent)) "\\" else "/"
+        val prefix = if (parent.endsWith(separator)) parent else parent + separator
+        val child = comparable(folder)
+        return child.startsWith(prefix) && child.length > prefix.length && separator !in child.substring(prefix.length)
+    }
+
     /** T3 `inferProjectTitleFromPath`: the last path segment. */
     fun titleFromPath(path: String): String {
         val normalized = trimTrailingSeparators(path.trim())

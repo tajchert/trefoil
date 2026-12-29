@@ -129,6 +129,20 @@ class AddProjectRulesTest {
         assertEquals(64, R.newProjectFolderName("a".repeat(80)).length)
     }
 
+    @Test fun theFirstThreadOfANewProjectStaysInItsFolder() {
+        val state = ClientState(defaultThreadEnvMode = ThreadEnvMode.Worktree, projects = listOf(Project("p", "a", "/data/projects/a")),
+            addProjectConfig = AddProjectConfig("/data/projects/", "", false, emptyMap(), windowsHost = false, cloneSupported = false))
+        fun mode(value: ClientState) = value.newThreadSettings("p").envMode
+        assertEquals(ThreadEnvMode.Local, mode(state))
+        assertEquals(ThreadEnvMode.Worktree, mode(state.copy(threads = listOf(ThreadSummary("t", "p", "One")))))
+        assertEquals(ThreadEnvMode.Worktree, mode(state.copy(olderSettled = OlderSettledThreads("2026-01-01T00:00:00Z", 0, mapOf("p" to 1)))))
+        assertEquals(ThreadEnvMode.Worktree, mode(state.copy(projectDefaults = mapOf("p" to NewThreadDefaults(envMode = ThreadEnvMode.Worktree)))))
+        assertEquals(ThreadEnvMode.Worktree, mode(state.copy(addProjectConfig = null)))
+        listOf("/data/projects", "/data/projects/a/nested", "/data/projects-old/a")
+            .forEach { assertFalse(it, R.isDirectChild(it, "/data/projects")) }
+        assertTrue(R.isDirectChild("c:/Data/Projects/a/", "C:\\data\\projects"))
+    }
+
     @Test fun cloneSummaryAndCredentials() {
         val p = ProjectCloneProgress("p", "u", "/w/repo", null, ClonePhase.Running, CloneStage.Receiving, 42, "1.2 MiB/s", false, null, 1)
         assertEquals("Receiving objects · 42% · 1.2 MiB/s", R.cloneSummary(p))

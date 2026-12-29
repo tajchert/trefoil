@@ -298,7 +298,18 @@ fun ClientState.newThreadSettings(projectId: String?): NewThreadSettings {
     fun offered(selection: ModelDefault?) = selection?.let { s -> defaultable.firstOrNull { it.instanceId == s.instanceId && it.model == s.model }?.let { it to s } }
     val (model, selection) = offered(project?.model) ?: offered(defaultModelSelection) ?: (defaultable.firstOrNull() to null)
     return NewThreadSettings(model, selection?.let { model?.validOptions(it.options) }.orEmpty(), project?.runtimeMode ?: defaultRuntimeMode ?: RuntimeMode.ApprovalRequired,
-        if (isScratchProject(projectId)) ThreadEnvMode.Local else project?.envMode ?: defaultThreadEnvMode ?: ThreadEnvMode.Local)
+        if (isScratchProject(projectId) || isUnusedNewProject(projectId)) ThreadEnvMode.Local
+        else project?.envMode ?: defaultThreadEnvMode ?: ThreadEnvMode.Local)
+}
+/**
+ * T3 `resolveNewThreadEnvMode`: a folder made by "New project" has nothing to branch from yet, so its first thread runs in it
+ * even when the environment default is worktree. A project's own env mode still wins.
+ */
+private fun ClientState.isUnusedNewProject(projectId: String?): Boolean {
+    if (projectId == null || projectDefaults[projectId]?.envMode != null) return false
+    val folder = projects.firstOrNull { it.id == projectId }?.path ?: return false
+    val root = addProjectConfig?.newProjectsRoot ?: return false
+    return AddProjectRules.isDirectChild(folder, root) && threads.none { it.projectId == projectId } && (olderSettled?.counts?.get(projectId) ?: 0) == 0
 }
 /** The scratch project is a plain folder, not a Git checkout: its threads never start in a worktree. */
 fun ClientState.isScratchProject(projectId: String?): Boolean = projects.any { it.id == projectId && it.isScratch }
