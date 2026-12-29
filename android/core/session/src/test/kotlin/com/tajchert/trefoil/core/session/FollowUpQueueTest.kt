@@ -50,34 +50,49 @@ class FollowUpQueueTest {
   private val oneChildTask = idle(queued = false, extra = """"turnItems":[],"subagents":[
     {"id":"task","threadId":"parent","runId":"run-1","origin":"app_owned","driver":"codex","childThreadId":"child","nativeTaskRef":null,"prompt":"p","status":"running"}]""")
 
-  private class Harness(val client: T3Client, val dispatched: Channel<JsonObject>, val reads: Channel<String>) {
+  private class Harness(val client: T3Client, val dispatched: Channel<JsonObject>, val reads: Channel<String>, val wire: Wire) {
     fun sent(): List<JsonObject> = generateSequence { dispatched.tryReceive().getOrNull() }.toList()
+  }
+
+  /** The live socket: [thread] pushes thread stream items, [frames] holds every client frame, [exit] answers a held dispatch. */
+  private class Wire {
+    @Volatile var socket: WebSocket? = null
+    @Volatile var threadStream = ""
+    @Volatile var dispatchId = ""
+    val frames = java.util.concurrent.CopyOnWriteArrayList<JsonObject>()
+    fun thread(item: String) { socket!!.send("""{"_tag":"Chunk","requestId":"$threadStream","values":[$item]}""") }
+    fun exit(exit: String) { socket!!.send("""{"_tag":"Exit","requestId":"$dispatchId","exit":$exit}""") }
+    fun interrupted() = frames.any { it.string("_tag") == "Interrupt" && it.string("requestId") == dispatchId }
   }
 
   private fun connected(
     projection: String, threadStop: Boolean? = null, reject: Set<String> = emptySet(), child: String = childProjection,
-    childGate: CompletableDeferred<Unit>? = null, receipt: String = """{"sequence":9}""", block: suspend Harness.() -> Unit,
+    childGate: CompletableDeferred<Unit>? = null, receipt: String? = """{"sequence":9}""", serverTime: (() -> String)? = null, block: suspend Harness.() -> Unit,
   ) = runBlocking {
     val server = MockWebServer(); server.start()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default); val client = T3Client(scope)
     val dispatched = Channel<JsonObject>(Channel.UNLIMITED); val reads = Channel<String>(Channel.UNLIMITED)
+    val wire = Wire()
     val capabilities = threadStop?.let { """{"threadStop":$it}""" } ?: "{}"
     val listener = object : WebSocketListener() {
       override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null) }
       override fun onMessage(webSocket: WebSocket, text: String) {
-        val frame = EffectRpc.decode(text).single(); if (frame.string("_tag") != "Request") return
+        val frame = EffectRpc.decode(text).single(); wire.socket = webSocket; wire.frames += frame
+        if (frame.string("_tag") == "Ping") webSocket.send("""{"_tag":"Pong"}""")
+        if (frame.string("_tag") != "Request") return
         val id = frame.string("id")
         fun success(value: String) = webSocket.send("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Success","value":$value}}""")
         when (frame.string("tag")) {
           "server.getConfig" -> success("""{"providers":[],"environment":{"capabilities":$capabilities}}""")
-          "subscribeServerConfig" -> webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"version":1,"type":"snapshot","config":{"providers":[],"environment":{"capabilities":$capabilities}}}]}""")
+          "subscribeServerConfig" -> webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"version":1,"type":"snapshot","config":{${serverTime?.let { """"serverTime":"${it()}",""" }.orEmpty()}"providers":[],"environment":{"capabilities":$capabilities}}}]}""")
           "orchestration.subscribeShell" -> webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","snapshot":{"projects":[],"threads":[]}},{"kind":"synchronized"}]}""")
-          "orchestration.subscribeThread" -> webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","projection":$projection},{"kind":"synchronized"}]}""")
+          "server.probe" -> success("""{"serverTime":"${serverTime!!()}"}""")
+          "orchestration.subscribeThread" -> { wire.threadStream = id; webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","projection":$projection},{"kind":"synchronized"}]}""") }
           "orchestration.getThreadProjection" -> { val threadId = frame.obj("payload").string("threadId"); reads.trySend(threadId); if (threadId == "child") scope.launch { childGate?.await(); success(child) } }
           "orchestration.dispatchCommand" -> {
-            val payload = frame.obj("payload"); dispatched.trySend(payload)
+            val payload = frame.obj("payload"); wire.dispatchId = id; dispatched.trySend(payload)
             if (payload.string("type") in reject) webSocket.send("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"OrchestrationCommandRejected"}}]}}""")
-            else success(receipt)
+            else if (receipt != null) success(receipt)
           }
         }
       }
@@ -87,7 +102,7 @@ class FollowUpQueueTest {
       client.connect(SavedEnvironment("env-1", "Test", server.url("/").toString(), "secret"))
       withTimeout(30_000) { client.state.first { it.canWrite } }; client.selectThread("parent")
       withTimeout(30_000) { client.state.first { it.canWrite && it.selectedThreadId == "parent" && it.runs.isNotEmpty() } }
-      Harness(client, dispatched, reads).block()
+      Harness(client, dispatched, reads, wire).block()
     } finally { client.disconnect(); scope.cancel(); runCatching { server.shutdown() } }
   }
 
@@ -109,6 +124,43 @@ class FollowUpQueueTest {
   @Test fun steerStartsImmediatelyWithSteerIntent() = connected(busy()) {
     client.sendMessage("hi", FollowUpMode.Steer)
     assertMessage(sent().single(), "start_immediately", "steer")
+  }
+
+  private fun steerSnapshot(messageId: String, providerTurnId: String?, status: String) = """{"kind":"snapshot","projection":${busy().replace("\"turnItems\":[]",
+    """"turnItems":[{"id":"item-steer","type":"user_message","threadId":"parent","runId":"run-1","messageId":"$messageId","inputIntent":"steer","providerTurnId":${providerTurnId?.let { "\"$it\"" }},"status":"$status"}]""")}}"""
+
+  @Test fun aRecordedSteerSettlesBeforeItsLateReplyAndIsNeverResent() = connected(busy(), receipt = null) {
+    val send = CoroutineScope(Dispatchers.Default).async { runCatching { client.sendMessage("hi", FollowUpMode.Steer) } }
+    val messageId = withTimeout(10_000) { dispatched.receive() }.string("messageId")
+    // None of these prove it: another message, a cancelled item, a restart without a provider turn.
+    wire.thread(steerSnapshot("unrelated", "turn-1", "completed")); wire.thread(steerSnapshot(messageId, "turn-1", "cancelled")); wire.thread(steerSnapshot(messageId, null, "pending"))
+    assertNull(withTimeoutOrNull(1_500) { send.await() })
+    wire.thread(steerSnapshot(messageId, "turn-1", "pending"))
+    withTimeout(10_000) { send.await() }.getOrThrow()
+    assertEquals(ConnectionStatus.Connected, client.state.value.connection)
+    withTimeout(10_000) { while (!wire.interrupted()) delay(10) }
+    // The abandoned reply changes nothing when it does come.
+    wire.exit("""{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"OrchestrationCommandRejected"}}]}""")
+    delay(200)
+    assertEquals(ConnectionStatus.Connected, client.state.value.connection); assertTrue(sent().isEmpty())
+  }
+
+  @Test fun aRefusalThatArrivesFirstBeatsTheRecordedSteer() = connected(busy(), receipt = null) {
+    val send = CoroutineScope(Dispatchers.Default).async { runCatching { client.sendMessage("hi", FollowUpMode.Steer) } }
+    val messageId = withTimeout(10_000) { dispatched.receive() }.string("messageId")
+    wire.thread(steerSnapshot(messageId, "turn-1", "completed"))
+    wire.exit("""{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"OrchestrationCommandRejected"}}]}""")
+    val error = withTimeout(10_000) { send.await() }.exceptionOrNull()
+    assertTrue(error?.message.orEmpty().startsWith("T3 rejected the message"))
+  }
+
+  @Test fun aQueuedMessageStillWaitsForItsReply() = connected(busy(), receipt = null) {
+    val send = CoroutineScope(Dispatchers.Default).async { runCatching { client.sendMessage("hi", FollowUpMode.Queue) } }
+    val messageId = withTimeout(10_000) { dispatched.receive() }.string("messageId")
+    wire.thread(steerSnapshot(messageId, "turn-1", "completed"))
+    assertNull(withTimeoutOrNull(1_500) { send.await() })
+    wire.exit("""{"_tag":"Success","value":{"sequence":9}}""")
+    withTimeout(10_000) { send.await() }.getOrThrow()
   }
 
   @Test fun queueWaitsBehindTheActiveRunWithoutIntent() = connected(busy()) {

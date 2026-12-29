@@ -11,6 +11,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.selects.select
 import kotlinx.serialization.json.*
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -357,7 +358,10 @@ class T3Client(
     }
     private var refreshSignals: Channel<Unit>? = null
     private var refreshJob: Job? = null
+    /** Counts every assignment of [projection], so [steerRecorded] can wait for the next one. */
+    private val projectionChanges = MutableStateFlow(0L)
     private var projection = JsonObject(emptyMap())
+        set(value) { field = value; projectionChanges.update { it + 1 } }
     private var projectionRevision = 0L
     private var threadGeneration = 0L
     /**
@@ -4852,7 +4856,32 @@ class T3Client(
     private suspend fun sendInSession(session: ThreadSession, subject: String, payload: JsonObject, stillOffered: () -> Boolean = { true }) {
         if (!state.value.canWrite) withTimeoutOrNull(FRESH_THREAD_WAIT_MS) { state.first { it.canWrite || it.connection != ConnectionStatus.Connected } }
         if (!writableSession(session)) throw CommandNotSent()
-        mutation(session.epoch, subject) { requireReceipt(rpc("orchestration.dispatchCommand", payload, session.epoch, guard = { writableSession(session) && stillOffered() })) }
+        mutation(session.epoch, subject) {
+            val send = suspend { requireReceipt(rpc("orchestration.dispatchCommand", payload, session.epoch, guard = { writableSession(session) && stillOffered() })) }
+            if (payload.string("type") == "message.dispatch" && payload.string("deliveryIntent") == "steer")
+                replyOrRecord(send) { delay(LATE_STEER_REPLY_MS); steerRecorded(session, payload.string("messageId")) }
+            else send()
+        }
+    }
+    /**
+     * T3 ad649f69: the reply of [send], or the live thread's [recorded] proof that the host took it, whichever is first (the
+     * reply on a tie, so a refusal still wins). The loser is abandoned; nothing is sent again.
+     */
+    private suspend fun replyOrRecord(send: suspend () -> Unit, recorded: suspend () -> Unit) = coroutineScope {
+        val reply = async { runCatching { send() } }
+        val record = async { recorded() }
+        val outcome = try {
+            select { reply.onAwait { it }; record.onAwait { Result.success(Unit) } }
+        } finally { reply.cancel(); record.cancel() }
+        outcome.getOrThrow()
+    }
+    /** Returns once the live projection of [session]'s thread holds the steer [messageId] (see [recordsSteer]). */
+    private suspend fun steerRecorded(session: ThreadSession, messageId: String) = withContext(Dispatchers.Default) {
+        projectionChanges.first {
+            val shown = synchronized(lifecycleLock) { projection.takeIf { projectionLive && session.epoch == generation && state.value.selectedThreadId == session.threadId } }
+            shown != null && recordsSteer(shown, session.threadId, messageId)
+        }
+        Unit
     }
     /**
      * [stoppedChildren] holds the child threads this batch already stopped: each task still gets its parent `subagent.stop`,
