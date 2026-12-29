@@ -30,6 +30,18 @@ class CommandOutputTest {
         assertEquals("settled\nnow", shown("settled\nthen", "\rnow\u001b[J"))
     }
 
+    @Test fun tabbedRedrawsAreTheSameHoweverTheOutputIsSplit() {
+        val cases = listOf(
+            "lint:   FAIL\r\tPASS\tok" to "lint:   PASS    ok",
+            "one\tfield\r\ntwo\tfield\r\r\n" to "one\tfield\ntwo\tfield\n",
+        )
+        for ((input, expected) in cases) {
+            assertEquals(expected, shown(input))
+            assertEquals(expected, shown(*input.map { it.toString() }.toTypedArray()))
+            for (cut in 1 until input.length) assertEquals("cut at $cut", expected, shown(input.take(cut), input.drop(cut)))
+        }
+    }
+
     @Test fun oldServersScrollPaddingIsRemovedOnlyFromARunningReplacement() {
         val padding = "\n".repeat(63)
         val frame = CommandOutputFrame(replace = true, text = "before\n$padding\u001b[2Jafter")

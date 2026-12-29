@@ -43,7 +43,7 @@ class CommandOutputTail(private val maxChars: Int = COMMAND_OUTPUT_TAIL_CHARS) {
         val chunk = if (frame.replace && frame.running) frame.text.replaceFirst(LEGACY_SCROLL_PADDING, "\n") else frame.text
         // Only the last line can still change.
         val settled = text.lastIndexOf('\n') + 1
-        val (folded, rest) = fold(text.substring(settled) + pending + chunk)
+        val (folded, rest) = fold(text.substring(settled), pending, chunk)
         val full = text.substring(0, settled) + folded
         text = keepTail(full, maxChars)
         pending = rest
@@ -55,6 +55,9 @@ class CommandOutputTail(private val maxChars: Int = COMMAND_OUTPUT_TAIL_CHARS) {
 private const val ESC = "\u001b"
 /** Servers through 0.1.17 scrolled history out of a 64-row screen with 63 blank rows and erased them; one newline stays. */
 private val LEGACY_SCROLL_PADDING = "\n".repeat(64) + "$ESC[2J"
+private const val TAB_WIDTH = 8
+/** Pending on a redrawn line whose cursor is at its end. Erasing there changes nothing, but keeps later tabs moving the cursor. */
+private const val REDRAWN = "$ESC[K"
 private const val STRING_OPENERS = "\\]PX\\^_"
 
 /**
@@ -72,13 +75,16 @@ private val controls = Regex(listOf(
     "[\\x00-\\x07\\x0b\\x0c\\x0e-\\x1a\\x1c-\\x1f\\x7f]",
 ).joinToString("|"))
 private val keptControl = Regex("$ESC\\[\\d*[CDGK]")
-private val lineToken = Regex("$ESC\\[(\\d*)([CDGK])|[\\r\\u0008]|[^\\r\\u0008$ESC]+")
+private val lineToken = Regex("$ESC\\[(\\d*)([CDGK])|[\\r\\u0008\\t]|[^\\r\\u0008\\t$ESC]+")
 private val unfinishedEscape = Regex("$ESC(?:\\[[ -?]*|[ -/]*|[$STRING_OPENERS]$ESC?)\\z")
-/** How far past a line's end the cursor can move. */
+/** How far past a line's end a cursor escape can move. */
 private const val MAX_COLUMN = 256
 
-/** [raw] as plain lines, and what the next frame continues from. */
-private fun fold(raw: String): Pair<String, String> {
+/** The open [line] and [chunk] as plain lines, and what the next frame continues from. */
+private fun fold(line: String, pending: String, chunk: String): Pair<String, String> {
+    // Only a tab needs to know the line was redrawn, so other chunks do not fold the line again.
+    val redrawn = pending.startsWith(REDRAWN) && '\t' !in chunk
+    val raw = line + (if (redrawn) pending.removePrefix(REDRAWN) else pending) + chunk
     val controlled = controls.replace(raw) { match ->
         val opener = match.groups[1]?.value
         when {
@@ -90,17 +96,25 @@ private fun fold(raw: String): Pair<String, String> {
     }
     val end = unfinishedEscape.find(controlled)?.range?.first ?: controlled.length
     val lines = controlled.substring(0, end).split('\n')
-    val settled = lines.dropLast(1).joinToString("") { foldLine(it.trimEnd('\r')).first + "\n" }
+    val settled = lines.dropLast(1).joinToString("") { foldLine(it).first + "\n" }
     val (last, cursor) = foldLine(lines.last())
-    return settled + last to cursor + controlled.substring(end)
+    val carried = when {
+        lines.last().endsWith('\r') -> "\r"
+        redrawn && lines.size == 1 && cursor.isEmpty() -> REDRAWN
+        else -> cursor
+    }
+    return settled + last to carried + controlled.substring(end)
 }
 
-/** Runs one line's cursor moves and erases, so later characters overwrite earlier ones; with the cursor if not at the end. */
-private fun foldLine(line: String): Pair<String, String> {
+/** Runs one line's cursor moves and erases, so later characters overwrite earlier ones; with the cursor if it did. */
+private fun foldLine(raw: String): Pair<String, String> {
+    // Trailing returns may be part of a split CRLF. Only a later write makes them a redraw.
+    val line = raw.trimEnd('\r')
     if (line.none { it == '\r' || it == '\b' || it == '\u001b' }) return line to ""
     val cells = ArrayList<String>()
     var column = 0
     fun erase(from: Int) { while (cells.size > from) cells.removeAt(cells.lastIndex) }
+    fun padTo(width: Int) { while (cells.size < width) cells += " " }
     for (match in lineToken.findAll(line)) {
         val param = match.groups[1]?.value.orEmpty()
         val count = if (param.isEmpty()) 1 else (param.toIntOrNull() ?: Int.MAX_VALUE / 2).coerceIn(1, Int.MAX_VALUE / 2)
@@ -116,8 +130,13 @@ private fun foldLine(line: String): Pair<String, String> {
             else -> when (match.value) {
                 "\r" -> column = 0
                 "\b" -> column = maxOf(0, column - 1)
+                "\t" -> {
+                    column += TAB_WIDTH - column % TAB_WIDTH
+                    // Blanks written past the line's end keep the cursor on text, so the next chunk can find it.
+                    padTo(column)
+                }
                 else -> {
-                    while (cells.size < column) cells += " "
+                    padTo(column)
                     var index = 0
                     while (index < match.value.length) {
                         val next = match.value.offsetByCodePoints(index, 1)
@@ -132,7 +151,7 @@ private fun foldLine(line: String): Pair<String, String> {
     }
     val offset = column - cells.size
     val cursor = when {
-        offset == 0 -> ""
+        offset == 0 -> REDRAWN
         column == 0 -> "\r"
         offset < 0 -> "$ESC[${-offset}D"
         else -> "$ESC[${offset}C"
