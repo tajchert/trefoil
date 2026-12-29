@@ -347,9 +347,9 @@ internal data class ThreadListModel(
 internal fun searchedThreadRows(inputs: ThreadListInputs): SearchedThreadRows = with(inputs) {
     val listed = threadListRows(threads, environmentId)
     val inProject = if (projectId == null) listed else listed.filter { it.projectId == projectId }
-    val needle = query.trim()
+    val needle = query.trim().straightApostrophes()
     val filtered = if (query.isBlank()) inProject else inProject.filter { thread ->
-        listOf(thread.title, thread.latestMessage, projects[thread.projectId]?.title.orEmpty(), thread.branch.orEmpty()).any { it.contains(needle, ignoreCase = true) }
+        listOf(thread.title, thread.latestMessage, projects[thread.projectId]?.title.orEmpty(), thread.branch.orEmpty()).any { it.straightApostrophes().contains(needle, ignoreCase = true) }
     }
     val olderUnloaded = older?.unloaded(projectId, threads) ?: 0
     // Held rows below the frontier are not listed yet but belong to the shelf's count (a search lists them).
@@ -438,7 +438,7 @@ internal fun threadDraftRows(drafts: Map<ComposerDraftKey, ComposerDraft>, envir
         val key = draft.key as? ComposerDraftKey.NewThread ?: return@mapNotNull null
         if (key.environmentId != environmentId || !draft.hasContent() || (projectId != null && key.projectId != projectId)) return@mapNotNull null
         val project = projects[key.projectId] ?: return@mapNotNull null
-        if (query.isNotBlank() && !draft.text.contains(query.trim(), ignoreCase = true) && !project.title.contains(query.trim(), ignoreCase = true)) return@mapNotNull null
+        if (query.isNotBlank() && listOf(draft.text, project.title).none { it.straightApostrophes().contains(query.trim().straightApostrophes(), ignoreCase = true) }) return@mapNotNull null
         draft to project
     }.sortedByDescending { it.first.updatedAtMillis }
 

@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.dp
 import com.tajchert.trefoil.core.model.ModelOption
 import com.tajchert.trefoil.core.model.ProviderInstance
 import com.tajchert.trefoil.core.model.SideThreadKind
+import com.tajchert.trefoil.core.session.HostClock
+import com.tajchert.trefoil.ui.LocalClockEnvironment
 import com.tajchert.trefoil.ui.LocalFixedClock
 import com.tajchert.trefoil.ui.SubagentRoster
 import com.tajchert.trefoil.ui.Tf
@@ -196,12 +198,13 @@ internal fun SidePanelToggle(open: Boolean, onClick: () -> Unit, focus: FocusReq
 internal fun SidePanelAgents(
     roster: SubagentRoster, providers: List<ProviderInstance>, models: List<ModelOption>, canWrite: Boolean,
     onOpen: (String) -> Unit, onStop: (String) -> Unit, modifier: Modifier = Modifier,
+    environmentId: String? = LocalClockEnvironment.current,
 ) {
     val fixedClock = LocalFixedClock.current
-    var now by remember { mutableLongStateOf(fixedClock ?: System.currentTimeMillis()) }
-    LaunchedEffect(roster.liveCount > 0) {
-        now = fixedClock ?: System.currentTimeMillis()
-        while (roster.liveCount > 0) { delay(1000); now = fixedClock ?: System.currentTimeMillis() }
+    var now by remember { mutableLongStateOf(fixedClock ?: HostClock.toHost(environmentId, System.currentTimeMillis())) }
+    LaunchedEffect(roster.liveCount > 0, environmentId) {
+        now = fixedClock ?: HostClock.toHost(environmentId, System.currentTimeMillis())
+        while (roster.liveCount > 0) { delay(1000); now = fixedClock ?: HostClock.toHost(environmentId, System.currentTimeMillis()) }
     }
     var requested by remember { mutableStateOf(emptySet<String>()) }
     val rows = remember(roster, providers, models, now, canWrite, requested) {

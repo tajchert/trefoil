@@ -21,6 +21,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tajchert.trefoil.core.model.ModelOption
 import com.tajchert.trefoil.core.model.ProviderInstance
+import com.tajchert.trefoil.core.session.HostClock
 import com.tajchert.trefoil.ui.adaptive.LocalCompactHeight
 import com.tajchert.trefoil.ui.adaptive.TfAdaptiveSheet
 import com.tajchert.trefoil.ui.adaptive.TfIconButton
@@ -56,14 +57,14 @@ internal fun agentRows(roster: SubagentRoster, providers: List<ProviderInstance>
 @Composable
 internal fun ThreadAgentsSheet(
     roster: SubagentRoster, providers: List<ProviderInstance>, models: List<ModelOption>, canWrite: Boolean,
-    dismiss: () -> Unit, onOpen: (String) -> Unit, onStop: (String) -> Unit,
+    dismiss: () -> Unit, onOpen: (String) -> Unit, onStop: (String) -> Unit, environmentId: String? = LocalClockEnvironment.current,
 ) {
     val c = Tf.colors
     val fixedClock = LocalFixedClock.current
-    var now by remember { mutableLongStateOf(fixedClock ?: System.currentTimeMillis()) }
-    LaunchedEffect(roster.liveCount > 0) {
-        now = fixedClock ?: System.currentTimeMillis()
-        while (roster.liveCount > 0) { delay(1000); now = fixedClock ?: System.currentTimeMillis() }
+    var now by remember { mutableLongStateOf(fixedClock ?: HostClock.toHost(environmentId, System.currentTimeMillis())) }
+    LaunchedEffect(roster.liveCount > 0, environmentId) {
+        now = fixedClock ?: HostClock.toHost(environmentId, System.currentTimeMillis())
+        while (roster.liveCount > 0) { delay(1000); now = fixedClock ?: HostClock.toHost(environmentId, System.currentTimeMillis()) }
     }
     // One stop per agent while the sheet is open: the row keeps its button until the projection settles it.
     var requested by remember { mutableStateOf(emptySet<String>()) }
