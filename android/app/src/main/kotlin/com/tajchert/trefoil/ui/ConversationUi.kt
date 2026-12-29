@@ -202,6 +202,7 @@ internal fun Conversation(
     val threadError = rawState.threadError.takeIf { draft == null }
     val writable = if (readOnly || threadError != null) false else if (draft != null) base.canLaunchThreads else steadyWrite && !selectedHandoff.closesComposer
     val state = if (writable == base.canWrite) base else base.copy(canWrite = writable)
+    StopReadingOnLeave(state.environment?.id to state.selectedThreadId.takeIf { draft == null }, state.messages.map { it.id })
     if (state.selectedThreadId == null && draft == null) {
         Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {

@@ -19,6 +19,9 @@ import kotlinx.coroutines.launch
 object ReadAloud {
     @Volatile private var instance: ReadAloudController? = null
 
+    /** The controller if anything was ever read; stopping needs no engine to be started. */
+    fun existing(): ReadAloudController? = instance
+
     fun get(context: Context): ReadAloudController = instance ?: synchronized(this) {
         instance ?: ReadAloudController.forContext(context).also { controller ->
             val app = context.applicationContext as Application

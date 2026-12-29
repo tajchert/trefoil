@@ -1,9 +1,12 @@
 package com.tajchert.trefoil.ui
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -27,6 +30,24 @@ internal fun rememberReadAloud(): ReadAloudUi? {
     val controller = remember(context.applicationContext) { ReadAloud.get(context) }
     val state by controller.state.collectAsState()
     return remember(state.speakingId, controller) { ReadAloudUi(state.speakingId) { id, markdown -> controller.toggle(id, markdown) } }
+}
+
+/**
+ * Stops the reading of a message of [threadKey] when the view shows another thread or closes. Rotation keeps it, and so
+ * does anything drawn over the conversation (a file preview). [messageIds] are the messages the view has shown.
+ */
+@Composable
+internal fun StopReadingOnLeave(
+    threadKey: Any?,
+    messageIds: List<String>,
+    stop: (matches: (String) -> Boolean) -> Unit = { ReadAloud.existing()?.stopMatching(it) },
+) {
+    val activity = LocalActivity.current
+    val shown = remember(threadKey) { mutableSetOf<String>() }
+    SideEffect { shown.addAll(messageIds) }
+    DisposableEffect(threadKey) {
+        onDispose { if (activity?.isChangingConfigurations != true) stop { it in shown } }
+    }
 }
 
 /** The Read aloud / Stop reading button of an assistant message ([ui] null hides it). */

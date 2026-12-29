@@ -64,6 +64,12 @@ class ReadAloudController(private val engineFactory: () -> SpeechEngine?) {
         flow.value = ReadAloudState(unavailable = flow.value.unavailable)
     }
 
+    /** Stops the reading only when the message being read is one [matches] claims: a view leaving stops its own, not another's. */
+    @Synchronized
+    fun stopMatching(matches: (id: String) -> Boolean) {
+        if (flow.value.speakingId?.let(matches) == true) stop()
+    }
+
     /** Releases the engine (the app calls this when it leaves the foreground); the next [toggle] starts a new one. */
     @Synchronized
     fun release() {

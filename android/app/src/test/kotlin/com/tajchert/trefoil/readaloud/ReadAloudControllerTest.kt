@@ -26,6 +26,16 @@ class ReadAloudControllerTest {
         assertNull(controller.state.value.speakingId)
     }
 
+    @Test fun stopMatchingStopsOnlyAMessageItClaims() {
+        val engine = FakeEngine(); val controller = ReadAloudController { engine }
+        controller.toggle("m1", "Hello")
+        controller.stopMatching { it == "m2" }
+        assertEquals("m1", controller.state.value.speakingId)
+        controller.stopMatching { it == "m1" }
+        assertNull(controller.state.value.speakingId)
+        assertEquals(1, engine.stops)
+    }
+
     @Test fun secondTapOnTheSameMessageStops() {
         val engine = FakeEngine(); val controller = ReadAloudController { engine }
         controller.toggle("m1", "Hello"); controller.toggle("m1", "Hello")
