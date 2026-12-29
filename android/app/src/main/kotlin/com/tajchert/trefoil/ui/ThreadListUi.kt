@@ -329,6 +329,8 @@ internal fun threadFilterCounts(shelves: List<ThreadShelf>): Map<ThreadFilter, I
 internal data class ThreadListInputs(
     val threads: List<ThreadSummary>, val environmentId: String?, val projects: Map<String, Project>, val projectId: String?,
     val query: String, val filter: ThreadFilter, val now: Long, val older: OlderSettledThreads?,
+    /** Threads the server matched by message, and rows of older settled matches this client does not hold. */
+    val messageMatches: Set<String> = emptySet(), val searchRows: List<ThreadSummary> = emptyList(),
 )
 
 /** [ThreadListInputs] without the clock and the filter: the key of the clock-free half ([searchedThreadRows]). */
@@ -343,15 +345,33 @@ internal data class ThreadListModel(
     val sections: List<ThreadSection>, val olderUnloaded: Int, val olderHidden: Int, val counts: Map<ThreadFilter, Int>, val liveTiming: Boolean,
 )
 
-/** Rows for the machine, the project filter and the search (every field against the trimmed query); independent of the clock. */
+/**
+ * Search result rows the shell does not hold. They are older settled threads, so they are listed under Settled; archived
+ * ones stay out.
+ */
+private fun unheldSearchRows(threads: List<ThreadSummary>, searchRows: List<ThreadSummary>): List<ThreadSummary> {
+    if (searchRows.isEmpty()) return emptyList()
+    val held = threads.mapTo(HashSet()) { it.id }
+    return searchRows.filter { it.id !in held && !it.archived && it.archivedAt == null }.distinctBy { it.id }
+        .map { if (it.settledOverride == "settled") it else it.copy(settledOverride = "settled") }
+}
+
+/** Whether the row itself says why [query] found it. */
+internal fun threadTitleMatches(thread: ThreadSummary, query: String): Boolean =
+    thread.title.straightApostrophes().contains(query.trim().straightApostrophes(), ignoreCase = true)
+
+/** Rows for the machine, the project filter and the search (every field against the trimmed query, or a message match); independent of the clock. */
 internal fun searchedThreadRows(inputs: ThreadListInputs): SearchedThreadRows = with(inputs) {
-    val listed = threadListRows(threads, environmentId)
+    val unheld = if (query.isBlank()) emptyList() else unheldSearchRows(threads, searchRows)
+    val listed = threadListRows(if (unheld.isEmpty()) threads else threads + unheld, environmentId)
     val inProject = if (projectId == null) listed else listed.filter { it.projectId == projectId }
     val needle = query.trim().straightApostrophes()
     val filtered = if (query.isBlank()) inProject else inProject.filter { thread ->
-        listOf(thread.title, thread.latestMessage, projects[thread.projectId]?.title.orEmpty(), thread.branch.orEmpty()).any { it.straightApostrophes().contains(needle, ignoreCase = true) }
+        thread.id in messageMatches && !thread.archived && thread.archivedAt == null || listOf(thread.title, thread.latestMessage, projects[thread.projectId]?.title.orEmpty(), thread.branch.orEmpty()).any { it.straightApostrophes().contains(needle, ignoreCase = true) }
     }
-    val olderUnloaded = older?.unloaded(projectId, threads) ?: 0
+    // Result rows not held are in the Settled shelf already, so they leave the "still on the server" count.
+    val listedUnheld = if (unheld.isEmpty()) 0 else unheld.mapTo(HashSet()) { it.id }.let { ids -> filtered.count { it.id in ids } }
+    val olderUnloaded = ((older?.unloaded(projectId, threads) ?: 0) - listedUnheld).coerceAtLeast(0)
     // Held rows below the frontier are not listed yet but belong to the shelf's count (a search lists them).
     val olderHidden = if (query.isBlank()) older?.hidden(projectId, threads) ?: 0 else 0
     val liveTiming = filtered.any { thread ->
@@ -486,9 +506,13 @@ internal fun ThreadList(
     onWrite: (List<ThreadWrite>) -> Unit = {},
     /** Threads selected when first composed, so a screenshot can show the selection bar. */
     initialSelection: List<String> = emptyList(),
+    /** The search field's text and the server's answer when first composed, for screenshots. */
+    initialQuery: String = "",
+    initialSearchAnswer: MessageSearchAnswer? = null,
+    searchRules: MessageSearchRules = MessageSearchRules(),
 ) {
     LocalRecompositionProbe.current?.invoke("ThreadList")
-    var query by rememberSaveable(state.environment?.id) { mutableStateOf("") }
+    var query by rememberSaveable(state.environment?.id) { mutableStateOf(initialQuery) }
     var searching by rememberSaveable(state.environment?.id) { mutableStateOf(false) }
     val recents = rememberRecentSearches(state.environment?.id)
     LaunchedEffect(searching, recents) { if (searching) recents.load() }
@@ -505,8 +529,22 @@ internal fun ThreadList(
     val fixedClock = LocalFixedClock.current
     var now by remember { mutableLongStateOf(fixedClock ?: System.currentTimeMillis()) }
     val older = state.olderSettled
+    // Message search: only on a live connection; its matches join the title matches below.
+    val searchUi = LocalThreadSearch.current
+    val environmentId = state.environment?.id
+    val connected = state.connection == ConnectionStatus.Connected
+    val messages = remember(environmentId, connected) { MessageSearchController(initialSearchAnswer) }
+    val searchMessages by rememberUpdatedState(searchUi.searchMessages)
+    val searchable = remember(query, searchRules) { query.isNotBlank() && searchRules.searchable(query.trim()) }
+    val messageEligible = searchable && connected && environmentId != null && searchUi.searchMessages != null && !messages.unsupported
+    LaunchedEffect(messages, messageEligible, projectId, query.trim()) {
+        if (messageEligible) messages.search(projectId, query) { text, project ->
+            searchMessages?.invoke(environmentId.orEmpty(), text, project) ?: MessageSearchResult(emptyList())
+        }
+    }
+    val found = remember(messageEligible, projectId, query, messages.answer) { shownMessageSearch(messageEligible, projectId, query, messages.answer) }
     // Rows, shelves, sections and counts in one pure pass; a large shell computes it off the main thread (see rememberThreadListModel).
-    val listInputs = ThreadListInputs(state.threads, state.environment?.id, projects, projectId, query, filter, now, older)
+    val listInputs = ThreadListInputs(state.threads, state.environment?.id, projects, projectId, query, filter, now, older, found.matches.keys, found.threads)
     val model = rememberThreadListModel(listInputs)
     // While a large shell recomputes, its sections are for older inputs: no "nothing here" flash when they run empty.
     val modelCurrent = threadListModelCurrent(model, listInputs)
@@ -587,7 +625,8 @@ internal fun ThreadList(
         else ThreadFilterChips(filter, counts, state.projects, projects[projectId], { filter = it }, { projectId = it },
             tabletChrome = chrome != ThreadListChrome())
         val loading = threadListLoading(state)
-        if ((state.busy || loading) && state.threads.isEmpty() || threadListUpdating(state)) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).height(2.dp), color = c.accent, trackColor = c.s2)
+        val nothingListed = draftRows.isEmpty() && sections.all { it.threads.isEmpty() }
+        if ((state.busy || loading) && state.threads.isEmpty() || threadListUpdating(state) || found.searching && nothingListed) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).height(2.dp), color = c.accent, trackColor = c.s2)
         PullToRefreshBox(isRefreshing, onRefresh, Modifier.weight(1f).fillMaxWidth()) {
             val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomInset + if (railBeside) 24.dp else 96.dp)) {
@@ -596,8 +635,9 @@ internal fun ThreadList(
                 }
                 if (sections.isEmpty() && draftRows.isEmpty()) {
                     if (loading) item(key = "loading") { ThreadListLoading() }
-                    else if (modelCurrent && threadListShowsEmpty(state)) item(key = "empty") {
-                        ThreadListEmpty(searching = query.isNotBlank() || filter != ThreadFilter.All || projectId != null)
+                    // "No matching threads" waits for the message search to answer.
+                    else if (modelCurrent && !found.searching && threadListShowsEmpty(state)) item(key = "empty") {
+                        ThreadListEmpty(searching = query.isNotBlank() || filter != ThreadFilter.All || projectId != null, error = found.error)
                     }
                 }
                 if (draftRows.isNotEmpty()) {
@@ -621,12 +661,15 @@ internal fun ThreadList(
                         items(section.threads, key = { "thread:${section.title}:${it.id}" }, contentType = { "thread" }) { thread ->
                             val outline = outlines[thread]
                             val heading = outline?.heading
+                            val match = found.matches[thread.id]?.takeIf { !thread.archived && thread.archivedAt == null }
+                            val excerpt = match?.let { remember(it, found.query, searchRules) { MessageExcerpt(it.source, it.snippet, searchRules.ranges(it.snippet, found.query)) } }
                             ThreadRow(state, thread, projects[thread.projectId], threadRowClock(thread, state.connection, state.environment?.id, now, fixedClock != null), selected = thread.id == selectedId, onAction = onAction,
                                 replyDraft = composerDrafts.drafts[ComposerDraftKey.Reply(state.environment?.id.orEmpty(), thread.id)]?.takeIf { it.hasContent() },
                                 tabletChrome = chrome != ThreadListChrome(), outline = outline,
                                 checked = if (selecting) thread.id in selection else null,
                                 onCheck = if (state.environment == null) null else ({ selection = if (thread.id in selection) selection - thread.id else selection + thread.id }),
                                 swipes = swipes,
+                                excerpt = excerpt,
                                 groupMenu = if (heading == null || selecting || !state.threadGroupsEnabled) null else ({
                                     val environment = state.environment?.id.orEmpty()
                                     val members = section.threads.filter { it.group?.id == outline.groupId }
@@ -635,7 +678,12 @@ internal fun ThreadList(
                                         onPin = { write(groupPinWrites(environment, section.title, outline.groupId, members, state.threads)) },
                                         onSettle = { write(groupSettleWrites(environment, section.title, members)) },
                                         onSnooze = { if (section.title == "Snoozed") write(actionWrites(environment, members, ThreadAction.Wake)) else { snoozingGroupId = outline.groupId; snoozingGroup = members.map { it.id } } })
-                                })) { recents.remember(query); select(thread.id) }
+                                })) {
+                                recents.remember(query)
+                                // A row found only through its messages opens at the message; `select` still runs for the caller's own navigation.
+                                if (match != null && !threadTitleMatches(thread, query)) searchUi.openAt(thread.id, searchRules.find(match, found.query))
+                                select(thread.id)
+                            }
                         }
                         if (section.title == "Settled" && older != null && older.canLoadMore(projectId, state.threads)) {
                             item(key = "older:${projectId.orEmpty()}", contentType = "older") {
@@ -653,7 +701,7 @@ internal fun ThreadList(
         }
     } }
     val environment = state.environment?.id ?: return
-    ThreadDialogsHost(threadDialogs, state, { id -> state.threads.firstOrNull { it.id == id } }) { target, action, value -> selection = emptySet(); onAction(target, action, value) }
+    ThreadDialogsHost(threadDialogs, state, { id -> state.threads.firstOrNull { it.id == id } ?: found.threads.firstOrNull { it.id == id } }) { target, action, value -> selection = emptySet(); onAction(target, action, value) }
     if (bulkSnoozing) {
         val picked = bulk.snooze.mapTo(HashSet()) { it.id }
         SnoozeDialog("Snooze ${if (bulk.snooze.size == 1) "1 thread" else "${bulk.snooze.size} threads"}",

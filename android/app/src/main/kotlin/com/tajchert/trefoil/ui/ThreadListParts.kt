@@ -1,5 +1,8 @@
 package com.tajchert.trefoil.ui
 
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -311,6 +314,8 @@ internal fun ThreadRow(state: ClientState, thread: ThreadSummary, project: Proje
                        swipes: SwipeActions = SwipeActions(),
                        /** Overflow beside the group heading; null when the group cannot be edited. */
                        groupMenu: (@Composable () -> Unit)? = null,
+                       /** The message a search found the thread by; it takes the latest-message line. */
+                       excerpt: MessageExcerpt? = null,
                        select: () -> Unit) {
     LocalRecompositionProbe.current?.invoke("ThreadRow")
     val c = Tf.colors
@@ -390,6 +395,13 @@ internal fun ThreadRow(state: ClientState, thread: ThreadSummary, project: Proje
                         // An unsent reply replaces the latest message unless the thread is open (its composer shows the text).
                         val draftLine = replyDraft?.takeIf { !selected }?.let(::draftFirstLine)
                         when {
+                            excerpt != null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (needs) {
+                                    Text(indicator.label, style = TrefoilType.preview, color = c.amber, maxLines = 1, softWrap = false)
+                                    Text(" · ", style = TrefoilType.preview, color = c.muted, maxLines = 1)
+                                }
+                                MessageExcerptLine(excerpt, Modifier.weight(1f))
+                            }
                             draftLine != null && needs -> Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(indicator.label, style = TrefoilType.preview, color = c.amber, maxLines = 1, softWrap = false)
                                 Text(" · ", style = TrefoilType.preview, color = c.muted, maxLines = 1)
@@ -436,6 +448,29 @@ internal fun ThreadRow(state: ClientState, thread: ThreadSummary, project: Proje
         }
         if (outline?.isLast == true) Spacer(Modifier.height(4.dp))
     }
+}
+
+/** A found message's line: who wrote it, the server's snippet, and the query's words in it. */
+internal data class MessageExcerpt(val source: MessageSearchSource, val snippet: String, val ranges: List<IntRange>)
+
+@Composable
+private fun MessageExcerptLine(excerpt: MessageExcerpt, modifier: Modifier = Modifier) {
+    val c = Tf.colors
+    val text = remember(excerpt, c) {
+        val user = excerpt.source == MessageSearchSource.User
+        val label = if (user) "You: " else "Agent: "
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = if (user) c.text else c.green, fontWeight = FontWeight.Medium)) { append(label) }
+            // Line breaks become spaces one for one, so the ranges still line up.
+            append(excerpt.snippet.replace('\n', ' ').replace('\r', ' '))
+            excerpt.ranges.forEach {
+                val start = it.first.coerceIn(0, excerpt.snippet.length)
+                val end = (it.last + 1).coerceIn(start, excerpt.snippet.length)
+                addStyle(SpanStyle(color = c.text, fontWeight = FontWeight.Bold), label.length + start, label.length + end)
+            }
+        }
+    }
+    Text(text, modifier, style = TrefoilType.preview, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 internal data class SelectedBar(val top: Dp, val height: Dp)
@@ -567,13 +602,13 @@ internal fun ThreadListLoading(rows: Int = 6) {
 }
 
 @Composable
-internal fun ThreadListEmpty(searching: Boolean) {
+internal fun ThreadListEmpty(searching: Boolean, error: String? = null) {
     val c = Tf.colors
     Column(Modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         if (searching) Icon(TfIcons.Search, null, Modifier.size(32.dp), tint = c.muted)
         else TrefoilMark(Modifier.size(40.dp), color = c.muted.copy(alpha = .6f))
         Text(if (searching) "No matching threads" else "Your next idea starts here", Modifier.padding(top = 16.dp), style = TrefoilType.rowTitle, color = c.text, textAlign = TextAlign.Center)
-        Text(if (searching) "Try another title, project or filter." else "Start a thread in one of your projects.", Modifier.padding(top = 6.dp),
+        Text(error ?: if (searching) "Try another title, project or filter." else "Start a thread in one of your projects.", Modifier.padding(top = 6.dp),
             style = TrefoilType.preview, color = c.muted, textAlign = TextAlign.Center)
     }
 }
