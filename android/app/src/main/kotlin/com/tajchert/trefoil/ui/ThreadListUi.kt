@@ -621,7 +621,7 @@ internal fun ThreadList(
                         items(section.threads, key = { "thread:${section.title}:${it.id}" }, contentType = { "thread" }) { thread ->
                             val outline = outlines[thread]
                             val heading = outline?.heading
-                            ThreadRow(state, thread, projects[thread.projectId], now, selected = thread.id == selectedId, onAction = onAction,
+                            ThreadRow(state, thread, projects[thread.projectId], threadRowClock(thread, state.connection, state.environment?.id, now, fixedClock != null), selected = thread.id == selectedId, onAction = onAction,
                                 replyDraft = composerDrafts.drafts[ComposerDraftKey.Reply(state.environment?.id.orEmpty(), thread.id)]?.takeIf { it.hasContent() },
                                 tabletChrome = chrome != ThreadListChrome(), outline = outline,
                                 checked = if (selecting) thread.id in selection else null,

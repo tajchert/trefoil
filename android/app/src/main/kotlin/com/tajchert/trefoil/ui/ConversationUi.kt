@@ -604,7 +604,7 @@ internal fun Conversation(
     // Detail reads need the fresh projection (canRead), not only a live socket: a stale one would read the wrong revision.
     val canLoadActivity = state.connection == ConnectionStatus.Connected && state.canRead && !state.busy
     val workStartedAt = thread?.let(::threadWorkStartedAt)?.let(::validThreadInstant)
-    val clock = rememberThreadWorkClock(state.activeRunId != null && workStartedAt != null)
+    val clock = rememberThreadWorkClock(state.activeRunId != null && workStartedAt != null, state.environment?.id)
     val workLabel = "Working" + if (workStartedAt != null) " ${formatWorkDuration(clock - workStartedAt)}" else ""
     val activeRun = state.runs.firstOrNull { it.id == state.activeRunId }
     val turnStartedAt = workStartedAt ?: validThreadInstant(activeRun?.workStartedAt ?: activeRun?.startedAt)
@@ -721,7 +721,7 @@ internal fun Conversation(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val layout = remember(maxWidth) { conversationLayoutFor(maxWidth.value) }
         val compactHeight = LocalCompactHeight.current
-        CompositionLocalProvider(LocalFileDownloadUi provides fileDownloadUi, LocalContentColor provides c.text, LocalConversationLayout provides layout, LocalAssistantCiting provides assistantCiting, LocalForkReply provides forkReply?.takeIf { selectedHandoff?.closesComposer != true }, LocalThreadReferenceLinks provides referenceLinks, LocalMcpSignIn provides mcpSignIn, LocalRequestCards provides requestCards, LocalSecretDrafts provides secretDrafts, LocalPastedKeys provides pastedKeys, LocalCommandOutputConversation provides commandOutputs) {
+        CompositionLocalProvider(LocalClockEnvironment provides state.environment?.id, LocalFileDownloadUi provides fileDownloadUi, LocalContentColor provides c.text, LocalConversationLayout provides layout, LocalAssistantCiting provides assistantCiting, LocalForkReply provides forkReply?.takeIf { selectedHandoff?.closesComposer != true }, LocalThreadReferenceLinks provides referenceLinks, LocalMcpSignIn provides mcpSignIn, LocalRequestCards provides requestCards, LocalSecretDrafts provides secretDrafts, LocalPastedKeys provides pastedKeys, LocalCommandOutputConversation provides commandOutputs) {
             val citedMessage = citingMessageId?.let { id -> state.messages.find { it.id == id && it.role == "assistant" && !it.streaming } }
             if (citedMessage != null && citeEnvironment != null && citeThread != null) {
                 CiteSheet(remember(citedMessage.text, fileDownloadUi.imageLoader != null) { renderedAssistantText(blankCodexQuestionFences(citedMessage.text), fileDownloadUi.imageLoader != null) }, { citingMessageId = null }) { selector, comment ->

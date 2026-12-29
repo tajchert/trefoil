@@ -163,6 +163,23 @@ class FollowUpQueueTest {
     withTimeout(10_000) { send.await() }.getOrThrow()
   }
 
+  @Test fun theFirstConfigAndALinkCheckReadTheHostClock() {
+    var ahead = 3_600_000L
+    fun offset() = HostClock.toHost("env-1", 0L)
+    connected(busy(), serverTime = { java.time.Instant.ofEpochMilli(System.currentTimeMillis() + ahead).toString() }) {
+      assertTrue("${offset()}", offset() in 3_590_000L..3_600_000L)
+      ahead = -3_600_000L
+      assertTrue(client.verifyLink(10_000))
+      withTimeout(10_000) { while (offset() > 0) delay(10) }
+      assertTrue("${offset()}", offset() in -3_600_000L..-3_590_000L)
+    }
+    connected(busy()) {
+      assertEquals("A host that reports no time has no offset", 0L, offset())
+      assertTrue(client.verifyLink(10_000)); delay(100)
+      assertTrue(wire.frames.none { it.string("tag") == "server.probe" })
+    }
+  }
+
   @Test fun queueWaitsBehindTheActiveRunWithoutIntent() = connected(busy()) {
     client.sendMessage("hi", FollowUpMode.Queue)
     assertMessage(sent().single(), "queue_after_active", null)

@@ -327,6 +327,10 @@ class T3Client(
     private var configSubscription: String? = null
     /** The live connection's first `subscribeServerConfig` snapshot while [firstServerConfig] waits for it. */
     private var firstConfig: CompletableDeferred<JsonObject>? = null
+    /** When the live connection asked for its first config; bounds the host clock reading ([HostClock]). */
+    private var configRequestedAt = 0L
+    /** The live connection's first config carried `serverTime`, so its host also answers `server.probe` with it. */
+    @Volatile private var hostReportsTime = false
     /** Whether the connection published its first config; config stream events wait in [earlyConfigEvents] until then. */
     private var configPublished = false
     private val earlyConfigEvents = mutableListOf<JsonObject>()
@@ -1091,6 +1095,7 @@ class T3Client(
         synchronized(lifecycleLock) {
             check(epoch == generation) { "Connection was cancelled" }
             firstConfig = first; configPublished = false; earlyConfigEvents.clear()
+            configRequestedAt = System.currentTimeMillis()
             val normalizer = ConfigStreamNormalizer()
             configSubscription = subscribe("subscribeServerConfig", SERVER_CONFIG_SUBSCRIPTION_INPUT) { event ->
                 val normalized = normalizer.normalize(event)
@@ -1102,7 +1107,33 @@ class T3Client(
         val snapshot = try { withTimeoutOrNull(requestTimeoutMillis) { first.await() } ?: throw RequestTimedOut() } catch (_: ConfigStreamUnavailable) { null }
         // getConfig resolves discovery fully; the stream's first snapshot may not have.
         synchronized(lifecycleLock) { if (epoch == generation) endpointsProvisional = snapshot != null }
-        return snapshot ?: rpc("server.getConfig", buildJsonObject {}, epoch).jsonObject
+        if (snapshot != null) return snapshot
+        val requestedAt = System.currentTimeMillis()
+        return rpc("server.getConfig", buildJsonObject {}, epoch).jsonObject.also { config ->
+            synchronized(lifecycleLock) { if (epoch == generation) recordHostClock(environmentId, config, requestedAt) }
+        }
+    }
+
+    /** Reads the host's clock from the connection's first [config]; one without `serverTime` forgets it. Caller holds [lifecycleLock]. */
+    private fun recordHostClock(environmentId: String, config: JsonObject, requestedAt: Long) {
+        val serverTime = HostClock.parse(config["serverTime"])
+        hostReportsTime = serverTime != null
+        HostClock.record(environmentId, serverTime, requestedAt, System.currentTimeMillis())
+    }
+
+    /**
+     * T3 `server.probe` after a resumed or re-checked link: the host's clock may have moved while this device or the host
+     * slept. A read that is never awaited; no answer keeps the last reading.
+     */
+    private fun probeHostClock(epoch: Long) {
+        val environmentId = synchronized(lifecycleLock) { if (epoch == generation && hostReportsTime) state.value.environment?.id else null } ?: return
+        scope.launch {
+            val requestedAt = System.currentTimeMillis()
+            val reply = try { rpc("server.probe", JsonObject(emptyMap()), epoch) } catch (error: CancellationException) { throw error } catch (_: Exception) { return@launch }
+            val receivedAt = System.currentTimeMillis()
+            val serverTime = HostClock.parse((reply as? JsonObject)?.get("serverTime")) ?: return@launch
+            synchronized(lifecycleLock) { if (epoch == generation) HostClock.record(environmentId, serverTime, requestedAt, receivedAt) }
+        }
     }
 
     /**
@@ -1140,7 +1171,8 @@ class T3Client(
         if (epoch != generation) return
         firstConfig?.takeUnless { it.isCompleted }?.let { first ->
             // The server sends its snapshot first; nothing before it can apply yet.
-            if (event.string("type") == "snapshot") (event["config"] as? JsonObject)?.let(first::complete) ?: first.completeExceptionally(IllegalStateException("Invalid server config"))
+            // The clock is read first, so the first timers already use it.
+            if (event.string("type") == "snapshot") (event["config"] as? JsonObject)?.let { recordHostClock(environmentId, it, configRequestedAt); first.complete(it) } ?: first.completeExceptionally(IllegalStateException("Invalid server config"))
             return
         }
         if (!configPublished) { earlyConfigEvents += event; return }
@@ -1375,7 +1407,7 @@ class T3Client(
         val answered = withTimeoutOrNull(timeoutMillis) {
             merge(pongs.filter { it > before }.map { true }, state.filter { it.connection != ConnectionStatus.Connected }.map { false }).first()
         }
-        if (answered == true && epoch == generation) return true
+        if (answered == true && epoch == generation) { probeHostClock(epoch); return true }
         fail(epoch, lost)
         return false
     }
@@ -1418,7 +1450,7 @@ class T3Client(
                 },
             ).first()
         }
-        if (alive == true && probe.epoch == generation) return true
+        if (alive == true && probe.epoch == generation) { probeHostClock(probe.epoch); return true }
         synchronized(lifecycleLock) {
             if (answered()) return probe.epoch == generation
             fail(probe.epoch, lost)

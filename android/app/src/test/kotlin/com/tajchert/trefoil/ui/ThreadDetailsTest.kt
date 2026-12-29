@@ -47,6 +47,16 @@ class ThreadDetailsTest {
         assertEquals(100L, nextThreadClockDelay(1500, false, listOf(1600, 1700)))
         assertEquals(100L, nextThreadClockDelay(1600, false, listOf(1600, 1700)))
     }
+    @Test fun onlyAWorkingRowRunsOnTheHostClock() {
+        com.tajchert.trefoil.core.session.HostClock.record("clock-row", 61_000, requestedAt = 0, receivedAt = 1_000)
+        val working = ThreadSummary("t", "p", "Work", "running", activityRunStartedAt = "2026-11-06T10:00:00Z", activityRunStartedAtPresent = true)
+        val done = ThreadSummary("t", "p", "Work", "completed", latestRunCompletedAt = "2026-11-06T10:00:00Z", updatedAt = "2026-11-06T10:00:00Z")
+        fun clock(thread: ThreadSummary, environmentId: String = "clock-row", fixed: Boolean = false) = threadRowClock(thread, ConnectionStatus.Connected, environmentId, 5_000, fixed)
+        assertEquals(65_000L, clock(working))
+        assertEquals("An age stays on the device clock", 5_000L, clock(done))
+        assertEquals("Another environment has its own offset", 5_000L, clock(working, "clock-other"))
+        assertEquals(5_000L, clock(working, fixed = true))
+    }
     @Test fun waitingAndWorkingTimeHaveDifferentAnchors() {
         val now = java.time.Instant.parse("2026-11-06T10:02:30Z").toEpochMilli()
         val working = ThreadSummary("t", "p", "Work", "running", activityRunStartedAt = "2026-11-06T10:00:00Z", activityRunStartedAtPresent = true)
