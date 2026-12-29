@@ -50,6 +50,10 @@ class ComposerCommandsTest {
         assertFalse(isCurrencyAmountQuery(""))
     }
 
+    @Test fun localRatesAndSecondPricesAreNotSkills() {
+        for (amount in listOf("₹२०/माह|", "¥5+税|", "￥99/月|", "costs \$3/\$15|", "costs \$3/\$|", "£1,200/\$1,500|")) assertNull(amount, trigger(amount))
+    }
+
     @Test fun noTriggerInsideMarkdownCode() {
         assertNull(trigger("run ` /comp|`"))
         assertNull(trigger("run `` a`b /x| `` now"))

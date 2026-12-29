@@ -76,9 +76,10 @@ private fun isCurrencySymbol(codePoint: Int) = Character.getType(codePoint) == C
 
 // T3 `CURRENCY_AMOUNT_QUERY`: any script's digits, ranges, `mn`/`bn`/`tn`, rates and the punctuation around them.
 // The lookahead stops a long run of separators from being retried at every length.
-private const val AMOUNT = """\p{Nd}[\p{Nd},._٫٬]*(?![\p{Nd},._٫٬])(?:[kK]|[mMbBtT]n?|[eE]\p{Nd}+)?"""
+private const val NUMBER = """\p{Nd}[\p{Nd},._٫٬]*(?![\p{Nd},._٫٬])"""
+private const val AMOUNT = """$NUMBER(?:[kK]|[mMbBtT]n?|[eE]\p{Nd}+)?"""
 private val CURRENCY_AMOUNT = Regex(
-    """^[.٫]?$AMOUNT(?:[-–]\p{Sc}?(?:$AMOUNT)?)?(?:\+[A-Za-z]*|%)?(?:/(?:\p{Nd}+(?:[.٫]\p{Nd}+)?)?[A-Za-z]*)*""" +
+    """^[.٫]?$AMOUNT(?:[-–]\p{Sc}?(?:$AMOUNT)?)?(?:\+[\p{L}\p{M}]*|%)?(?:/\p{Sc}?(?:$NUMBER)?[\p{L}\p{M}]*)*""" +
         """[.,;:!?\p{Pe}*~"'«“‘‹’”»›…]*$""",
 )
 
