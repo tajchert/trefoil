@@ -147,5 +147,20 @@ class ThreadSearchTest {
         assertNull("Older servers name no message", findForMessageMatch(match("a needle"), "needle").start)
         val long = findForMessageMatch(match("x".repeat(150) + " needle " + "y".repeat(150), messageId = "m"), "needle").start!!.near!!
         assertEquals(120 to 120, long.before.length to long.after.length)
+        // The cut falls inside a rocket on both sides.
+        val rockets = findForMessageMatch(match("🚀".repeat(80) + " needle " + "🚀".repeat(80), messageId = "m"), "needle").start!!.near!!
+        assertEquals(ThreadFindNear("🚀".repeat(59) + " ", " " + "🚀".repeat(59)), rockets)
+    }
+
+    @Test fun characterFastPathsAgreeWithTheFullRules() {
+        val whitespace = Regex("[\\u0009-\\u000D\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]")
+        for (code in 0..0xFFFF) {
+            val char = code.toChar()
+            assertEquals("U+%04X".format(code), whitespace.matches(char.toString()), isWhitespace(char))
+            if (code < 0x80 || char.isSurrogate()) continue
+            val expected = computeFoldedUnit(char).toString().lowercase()
+            // Twice: computed, then remembered.
+            repeat(2) { assertEquals("U+%04X".format(code), expected, foldInPlace(char.toString())) }
+        }
     }
 }

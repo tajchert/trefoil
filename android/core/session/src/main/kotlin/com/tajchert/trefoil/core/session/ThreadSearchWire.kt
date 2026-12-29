@@ -86,7 +86,7 @@ internal fun threadFindResult(value: JsonElement): ThreadFindResult? {
     return ThreadFindResult(reply.count("totalMatches") ?: return null, reply.count("activeIndex") ?: return null, match)
 }
 
-/** Effect answers a request for a method the server does not have with a `Die` whose defect is `Unknown request tag: <tag>`. */
+/** Effect answers a request for a method the server does not have with a `Die` whose defect (or its `message`) is `Unknown request tag: <tag>`. */
 internal fun exitUnknownMethod(exit: JsonObject): Boolean {
     val reasons = when (val cause = exit["cause"]) {
         is JsonArray -> cause.mapNotNull { it as? JsonObject }
@@ -95,6 +95,6 @@ internal fun exitUnknownMethod(exit: JsonObject): Boolean {
     }
     return reasons.any { reason ->
         (reason["_tag"] as? JsonPrimitive)?.content == "Die" &&
-            (reason["defect"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.startsWith("Unknown request tag") == true
+            (reason["defect"].let { if (it is JsonObject) it["message"] else it } as? JsonPrimitive)?.takeIf { it.isString }?.content?.startsWith("Unknown request tag") == true
     }
 }

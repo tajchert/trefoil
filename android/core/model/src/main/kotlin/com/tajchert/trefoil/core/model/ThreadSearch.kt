@@ -87,9 +87,13 @@ fun findForMessageMatch(match: MessageSearchMatch, query: String): PendingThread
         ?: words.firstOrNull()
         ?: return PendingThreadFind(word, match.messageId?.let { ThreadFindStart(it) })
     // The message can hold the same text earlier, as in "décafé, then café".
-    val near = ThreadFindNear(snippet.substring(0, shown.first).takeLast(NEAR_LENGTH), snippet.substring(shown.last + 1).take(NEAR_LENGTH))
+    val near = ThreadFindNear(nearTail(snippet.substring(0, shown.first)), nearHead(snippet.substring(shown.last + 1)))
     return PendingThreadFind(snippet.substring(shown), match.messageId?.let { ThreadFindStart(it, near = near) })
 }
+
+/** The [NEAR_LENGTH] characters next to the hit, never half of a surrogate pair. */
+private fun nearHead(text: String): String = text.take(NEAR_LENGTH).let { if (it.length < text.length && it.last().isHighSurrogate()) it.dropLast(1) else it }
+private fun nearTail(text: String): String = text.takeLast(NEAR_LENGTH).let { if (it.length < text.length && it.first().isLowSurrogate()) it.drop(1) else it }
 
 /* Shared pattern pieces. Android's regex engine (ICU) and the JVM's read `\s`, `\w` and case-insensitive matching differently,
  * so whitespace is JavaScript's `\s` written out, and text and pattern are folded beforehand instead of ignoring case. */
@@ -97,7 +101,11 @@ private const val WS = "\\u0009-\\u000D\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u20
 private val WHITESPACE = Regex("[$WS]+")
 private const val SPECIAL = ".*+?^\${}()|[]\\"
 private fun escapePattern(text: String): String = buildString { text.forEach { if (it in SPECIAL) append('\\'); append(it) } }
-private fun isWhitespace(char: Char): Boolean = WHITESPACE.matches(char.toString())
+/** The characters of [WS]. */
+internal fun isWhitespace(char: Char): Boolean = when (char) {
+    in '\u0009'..'\u000D', ' ', '\u00A0', '\u1680', in '\u2000'..'\u200A', '\u2028', '\u2029', '\u202F', '\u205F', '\u3000', '\uFEFF' -> true
+    else -> false
+}
 private fun nfc(text: String): String = Normalizer.normalize(text, Normalizer.Form.NFC)
 
 /* Find: `threadSearch.ts` `findThreadSearchOccurrences`. */
@@ -107,7 +115,8 @@ private fun foldFindCase(text: String): String = text.replace('İ', 'i').lowerca
     .replace('ς', 'σ').replace('‘', '\'').replace('’', '\'').replace('“', '"').replace('”', '"')
 
 /** "İ" can also be stored as I and a combining dot, which a plain i finds too. */
-private fun foldedPattern(text: String): String = escapePattern(text).replace(Regex("i(?!\\u0307)"), "i\\\\u0307?")
+private val UNDOTTED_I = Regex("i(?!\\u0307)")
+private fun foldedPattern(text: String): String = escapePattern(text).replace(UNDOTTED_I, "i\\\\u0307?")
 
 /** A decomposed match must end on a whole character: ᄒ+ᅡ (하) is also how ᄒ+ᅡ+ᆫ (한) starts. */
 private const val WHOLE_CHARACTER_END = "(?![\\p{M}\\u1160-\\u11FF\\uD7B0-\\uD7FF])"
@@ -226,8 +235,16 @@ private const val AFTER_LETTER = "(?<=[\\p{L}\\p{N}])"
 private const val INSIDE = "(?:$AFTER_LETTER$DROPPED_ACCENTS+)?"
 private const val BETWEEN = "(?:$AFTER_LETTER$ACCENT_CLASS{1,3})?"
 
+/** Folded units below U+3400, 0 until first used. Threads may race to fill an entry, always with the same value. */
+private val foldedUnits = CharArray(0x3400)
 private fun foldUnit(char: Char): Char {
-    if (char.code < 0x80 || char.isSurrogate()) return char
+    // ASCII only lowercases, which [foldInPlace] does; ideographs and Hangul syllables fold to themselves.
+    if (char.code < 0x80 || char in '\u3400'..'\u9FFF' || char in '\uAC00'..'\uD7A3' || char.isSurrogate()) return char
+    if (char.code >= foldedUnits.size) return computeFoldedUnit(char)
+    val known = foldedUnits[char.code]
+    return if (known != '\u0000') known else computeFoldedUnit(char).also { foldedUnits[char.code] = it }
+}
+internal fun computeFoldedUnit(char: Char): Char {
     val folded = Normalizer.normalize(char.toString(), Normalizer.Form.NFKD).filterNot { isMark(it.code) }.lowercase()
     if (folded.length != 1) return char
     return when (folded[0]) {
@@ -238,7 +255,7 @@ private fun foldUnit(char: Char): Char {
     }
 }
 /** Case and accents folded one UTF-16 unit at a time, so offsets still read from [text]. */
-private fun foldInPlace(text: String): String = String(CharArray(text.length) { foldUnit(text[it]) }).lowercase()
+internal fun foldInPlace(text: String): String = String(CharArray(text.length) { foldUnit(text[it]) }).lowercase()
 private fun lowerInPlace(text: String): String = text.lowercase().let { if (it.length == text.length) it else foldInPlace(text) }
 private fun stripAccents(word: String): String = word.filterNot { it in '\u0300'..'\u036F' }
 
@@ -284,6 +301,12 @@ private fun endsWordAt(text: String, end: Int): Boolean {
 /** [word] as a pattern that also reads it with dropped accents on its letters. */
 private fun accentedWordPattern(word: String): String =
     word.codePoints().toArray().joinToString(INSIDE) { escapePattern(String(Character.toChars(it))) }
+
+/** Compiled words of the latest queries: every snippet of a result list is searched for the same ones. */
+@Volatile private var accentedWords: Map<String, Regex> = emptyMap()
+private fun accentedWord(word: String): Regex = accentedWords[word] ?: Regex(accentedWordPattern(word)).also { compiled ->
+    accentedWords = (if (accentedWords.size < 32) accentedWords else emptyMap()) + (word to compiled)
+}
 
 /** The [words] side by side; an exact query also allows Markdown marks between them. Null for a single word. */
 private fun wordsTogether(words: List<String>, exact: Boolean): Regex? {
@@ -348,7 +371,7 @@ private fun searchTokenRanges(text: String, query: String, separateTouching: Boo
     }
     val decomposed = DROPPED_ACCENT.containsMatchIn(text)
     for ((token, needsWordStart) in spellings) {
-        val pattern = if (decomposed) Regex(accentedWordPattern(token)) else null
+        val pattern = if (decomposed) accentedWord(token) else null
         var at = 0
         while (at <= searched.length) {
             val hit = (if (pattern != null) pattern.find(searched, at)?.range else searched.indexOf(token, at).takeIf { it >= 0 }?.let { it until it + token.length }) ?: break

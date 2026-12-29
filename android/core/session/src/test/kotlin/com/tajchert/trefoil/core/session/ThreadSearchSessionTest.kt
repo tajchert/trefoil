@@ -89,6 +89,16 @@ class ThreadSearchSessionTest {
         assertNull(threadFindResult(JsonNull))
     }
 
+    @Test fun anUnknownMethodIsReadFromEitherDefectForm() {
+        fun unknown(cause: String) = exitUnknownMethod(obj("""{"_tag":"Failure","cause":$cause}"""))
+        assertTrue(unknown("""[{"_tag":"Die","defect":"Unknown request tag: x"}]"""))
+        assertTrue(unknown("""[{"_tag":"Die","defect":{"name":"Error","message":"Unknown request tag: x"}}]"""))
+        assertTrue(unknown("""{"_tag":"Die","defect":{"message":"Unknown request tag: x"}}"""))
+        assertFalse(unknown("""[{"_tag":"Die","defect":{"message":"boom"}}]"""))
+        assertFalse(unknown("""[{"_tag":"Die","defect":{"message":7}},{"_tag":"Die","defect":null},{"_tag":"Die"}]"""))
+        assertFalse(unknown("""[{"_tag":"Fail","error":{"message":"Unknown request tag: x"}}]"""))
+    }
+
     @Test fun textIsCutToTheServersLimits() {
         assertEquals("a b", wireSearchQuery("  a b \n"))
         assertEquals(200, wireSearchQuery("x".repeat(300)).length)
