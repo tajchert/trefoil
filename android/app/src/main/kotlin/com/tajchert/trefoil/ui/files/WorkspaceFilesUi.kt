@@ -89,6 +89,7 @@ internal fun WorkspaceFilesHost(
     }
     val tree by controller.tree.collectAsState()
     val preview by controller.preview.collectAsState()
+    val revision by controller.revision.collectAsState()
     Dialog(onDismissRequest = { if (preview != null) controller.closeFile() else onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = Tf.colors.bg, contentColor = Tf.colors.text) {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -100,7 +101,7 @@ internal fun WorkspaceFilesHost(
                         onToggle = controller::toggle, onRetry = controller::retry, onOpenFile = controller::openFile,
                     )
                 } else {
-                    DocumentFolder(controller.cwd, open.path, connected, controller::openFile, controller::cachedImage, controller::loadImage) {
+                    DocumentFolder(controller.cwd, open.path, connected, controller::openFile, controller::cachedImage, controller::loadImage, revision) {
                         FilePreviewScreen(
                             preview = open, connected = connected,
                             onBack = controller::closeFile, onRetry = controller::retryPreview,

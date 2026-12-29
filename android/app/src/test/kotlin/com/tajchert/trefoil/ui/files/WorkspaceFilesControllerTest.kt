@@ -1,5 +1,9 @@
 package com.tajchert.trefoil.ui.files
 
+import com.tajchert.trefoil.core.model.FileDownloadProgress
+import com.tajchert.trefoil.core.model.DownloadedFile
+import kotlinx.coroutines.launch
+import com.tajchert.trefoil.core.model.RemoteFileReference
 import com.tajchert.trefoil.core.model.ClientState
 import com.tajchert.trefoil.core.model.ConnectionStatus
 import com.tajchert.trefoil.core.model.SavedEnvironment
@@ -23,6 +27,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Fixture data only: fake paths and contents, never a real workspace. Unconfined, so every fake answer lands before the call returns. */
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [35])
 class WorkspaceFilesControllerTest {
     private class Fake : TrefoilClient {
         override val state = MutableStateFlow(
@@ -64,6 +70,12 @@ class WorkspaceFilesControllerTest {
             gate?.await()
             failure?.let { throw WorkspaceFilesException(it, "x") }
             return WorkspaceFileContent(relativePath, "line one\nline two", 17, truncated = false, readOnly = false)
+        }
+        var downloads = 0
+        override suspend fun downloadFile(reference: RemoteFileReference, output: java.io.OutputStream, environmentId: String, threadId: String, onProgress: (FileDownloadProgress) -> Unit): DownloadedFile {
+            downloads++
+            gate?.await()
+            error("no bytes")
         }
         override suspend fun pair(pairingUrl: String, name: String, allowInsecureHttp: Boolean): SavedEnvironment = error("unused")
         override suspend fun connect(environment: SavedEnvironment) {}
@@ -179,6 +191,27 @@ class WorkspaceFilesControllerTest {
         fake.failure = WorkspaceFilesFailure.Binary
         c.openFile("notes.txt")
         assertEquals(WorkspaceFilesFailure.Binary, (c.preview.value as FilePreviewState.Failed).failure)
+    }
+
+    @Test fun onlyAFewImagesDownloadAtOnce() {
+        val fake = Fake()
+        val gate = CompletableDeferred<Unit>().also { fake.gate = it }
+        val c = controller(fake)
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        repeat(8) { scope.launch { c.loadImage("img/$it.png") } }
+        assertEquals(FILES_MAX_CONCURRENT_IMAGES, fake.downloads)
+        gate.complete(Unit)
+        assertEquals(8, fake.downloads)
+    }
+
+    @Test fun refreshAndRetryGiveImagesANewRevision() {
+        val c = controller(Fake())
+        c.start()
+        c.openFile("README.md")
+        c.retryPreview()
+        assertEquals(1, c.revision.value)
+        c.refresh()
+        assertEquals(2, c.revision.value)
     }
 
     @Test fun nothingIsAppliedOnceTheMachineThreadOrConnectionMoved() {

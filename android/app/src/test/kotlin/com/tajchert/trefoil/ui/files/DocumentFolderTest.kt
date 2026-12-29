@@ -17,6 +17,13 @@ class DocumentFolderTest {
         assertEquals("src/a.kt", path("/repo/src/a.kt"))
     }
 
+    @Test fun aNameThatReadsLikeAHostIsNoFileUnlessWrittenAsAPath() {
+        assertNull(path("example.com"))
+        assertNull(path("www.example.com/page"))
+        assertEquals("docs/guide/example.com", path("./example.com"))
+        assertEquals("docs/example.com", path("../example.com"))
+    }
+
     @Test fun nothingLeavesTheWorkspace() {
         listOf(
             "../../../secret.txt", "..%2F..%2F..%2Fetc/passwd", "..\\..\\..\\secret.txt", "/etc/passwd", "file:///etc/passwd",

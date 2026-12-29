@@ -59,6 +59,9 @@ internal fun WorkspaceFilesFailure.userMessage(): String = when (this) {
 /** At most this many directory reads run at once, so a refresh of many open folders stays under the rpc pending limit. */
 internal const val FILES_MAX_CONCURRENT_LISTS = 4
 
+/** A document can name many images; at most this many are downloaded at once. */
+internal const val FILES_MAX_CONCURRENT_IMAGES = 3
+
 /** The tree: directories are loaded one level at a time, so [directories] holds only what was opened. */
 internal data class FilesTreeState(
     val directories: Map<String, List<WorkspaceEntry>> = emptyMap(),
@@ -117,8 +120,10 @@ internal class WorkspaceFilesController(
     private var watchJob: Job? = null
     private var closed = false
     private val listPermits = Semaphore(FILES_MAX_CONCURRENT_LISTS)
-    /** Bumped by [refresh]; part of an image's identity, so a refreshed file is downloaded again. */
-    private var generation = 0
+    private val imagePermits = Semaphore(FILES_MAX_CONCURRENT_IMAGES)
+    private val _revision = MutableStateFlow(0)
+    /** Bumped by [refresh] and [retryPreview]; part of an image's identity, so a reloaded file is downloaded again. */
+    val revision: StateFlow<Int> = _revision.asStateFlow()
 
     /** Whether the browser's machine and thread are still the selection and connected. Safe from any thread. */
     fun isLive(state: ClientState = client.state.value): Boolean =
@@ -145,7 +150,7 @@ internal class WorkspaceFilesController(
 
     /** Reloads the root and every open directory (the refresh action); other directories' listings are dropped and read again when opened. */
     fun refresh() {
-        generation++
+        _revision.value++
         val open = _tree.value.expanded
         _tree.update { it.copy(errors = emptyMap(), directories = it.directories.filterKeys { dir -> dir.isEmpty() || dir in open }) }
         loadDirectory("", force = true)
@@ -310,6 +315,7 @@ internal class WorkspaceFilesController(
 
     fun retryPreview() {
         val path = _preview.value?.path ?: return
+        _revision.value++
         if (path == linkedName) openLinked(path) else openFile(path)
     }
 
@@ -321,10 +327,11 @@ internal class WorkspaceFilesController(
     fun cachedImage(path: String): Bitmap? = images.cached(imageReference(path), environmentId, threadId)
 
     /** A workspace image, through the signed `workspace-file` download of the existing loader; null when it cannot be read. */
-    suspend fun loadImage(path: String): Bitmap? = images.load(imageReference(path), environmentId, threadId)
+    suspend fun loadImage(path: String): Bitmap? =
+        cachedImage(path) ?: imagePermits.withPermit { images.load(imageReference(path), environmentId, threadId) }
 
     private fun imageReference(path: String) =
-        RemoteFileReference(path = absolutePath(path), fileName = path.substringAfterLast('/'), revision = generation.toString(), workspaceFile = true)
+        RemoteFileReference(path = absolutePath(path), fileName = path.substringAfterLast('/'), revision = _revision.value.toString(), workspaceFile = true)
 
     /** The absolute host path of a workspace-relative [path]: the asset service resolves host paths only. */
     private fun absolutePath(path: String): String = cwd.trimEnd('/', '\\') + "/" + path

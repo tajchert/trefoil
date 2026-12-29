@@ -76,7 +76,7 @@ internal fun InlineOrCard(reference: RemoteFileReference, modifier: Modifier = M
 }
 
 /** A workspace image a previewed Markdown file names: [path] is workspace-relative, [load] fetches it. */
-internal class DocumentImage(val path: String, val connected: Boolean, val cached: () -> Bitmap?, val load: suspend () -> Bitmap?)
+internal class DocumentImage(val path: String, val connected: Boolean, val cached: () -> Bitmap?, val load: suspend () -> Bitmap?, val revision: Int = 0)
 
 /** How the previewed Markdown file draws the image at a destination; null (no document, or not a workspace image) keeps the label line. */
 internal val LocalDocumentImages = staticCompositionLocalOf<((destination: String) -> DocumentImage?)?> { null }
@@ -84,8 +84,8 @@ internal val LocalDocumentImages = staticCompositionLocalOf<((destination: Strin
 /** The image once loaded, tappable full screen; [failed] when it cannot be read. */
 @Composable
 internal fun DocumentImageContent(source: DocumentImage, modifier: Modifier, failed: @Composable () -> Unit) {
-    var load by remember(source.path) { mutableStateOf(source.cached()?.let { ImageLoad.Ready(it) } ?: ImageLoad.Loading) }
-    LaunchedEffect(source.path, source.connected) {
+    var load by remember(source.path, source.revision) { mutableStateOf(source.cached()?.let { ImageLoad.Ready(it) } ?: ImageLoad.Loading) }
+    LaunchedEffect(source.path, source.revision, source.connected) {
         if (load is ImageLoad.Ready || !source.connected) return@LaunchedEffect
         val bitmap = source.load()
         load = if (bitmap != null) ImageLoad.Ready(bitmap) else ImageLoad.Failed

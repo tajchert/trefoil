@@ -23,6 +23,8 @@ internal fun documentLinkPath(destination: String, cwd: String, documentPath: St
     val target = unwrapLinkDestination(destination)
     if (target.isEmpty()) return null
     if (notRelative.containsMatchIn(target)) return workspaceFileLinkPath(target, cwd)
+    // As in the conversation, a name that reads like a host (`example.com`) is no file; `./` and `../` say it is one.
+    if (!target.startsWith("./") && !target.startsWith("../") && workspaceFileLinkPath(target, cwd) == null) return null
     val folder = documentPath.substringBeforeLast('/', "")
     // The folder is a real name, not a URL: its `%`, `#` and `?` must survive the destination's decoding.
     val base = listOf(cwd.trimEnd('/', '\\'), folder).filter { it.isNotEmpty() }.joinToString("/")
@@ -39,13 +41,14 @@ internal fun DocumentFolder(
     open: (path: String) -> Unit,
     cachedImage: (path: String) -> Bitmap?,
     loadImage: suspend (path: String) -> Bitmap?,
+    revision: Int = 0,
     content: @Composable () -> Unit,
 ) {
     val links = remember(cwd, documentPath, open) { FileLinks({ documentLinkPath(it, cwd, documentPath) }, open) }
-    val images: (String) -> DocumentImage? = remember(cwd, documentPath, connected, cachedImage, loadImage) {
+    val images: (String) -> DocumentImage? = remember(cwd, documentPath, connected, cachedImage, loadImage, revision) {
         { destination ->
             documentLinkPath(destination, cwd, documentPath)?.takeIf { workspaceFileKind(it) == WorkspaceFileKind.Image }
-                ?.let { path -> DocumentImage(path, connected, { cachedImage(path) }, { loadImage(path) }) }
+                ?.let { path -> DocumentImage(path, connected, { cachedImage(path) }, { loadImage(path) }, revision) }
         }
     }
     CompositionLocalProvider(LocalFileLinks provides links, LocalDocumentImages provides images, content = content)

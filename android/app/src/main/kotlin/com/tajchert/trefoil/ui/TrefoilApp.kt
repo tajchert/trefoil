@@ -461,20 +461,23 @@ fun TrefoilApp(
                 else snackbar.showSnackbar("Could not open that thread")
             }
         }
-        // A thread link in the conversation opens on the machine it is read from; nothing else is ever launched for it.
-        val followThreadLink by rememberUpdatedState<(ThreadLink) -> Unit> { link ->
+        // A thread link in the conversation opens on the machine it is read from.
+        val openThreadLink by rememberUpdatedState<(ThreadLink) -> Unit> { link ->
             val owner = state.environment?.id
-            val ids = link.threadIds
-            val known = ids.firstNotNullOfOrNull { id -> state.threads.firstOrNull { it.id == id } }
-            if (owner == null || (link.environmentId != null && link.environmentId != owner)) uiScope.launch { snackbar.showSnackbar("That thread is on another machine") }
-            else if (known?.archived == true) uiScope.launch { snackbar.showSnackbar("That thread is archived") }
-            else uiScope.launch {
-                // A slim shell leaves older threads out, so the server is asked before giving up.
-                if (ids.any { issues.onOpenThread(owner, it) }) { navigate(ShellDestination.Threads); onClosePortBrowser(); showThread = true }
-                else snackbar.showSnackbar("Could not open that thread")
+            val threads = state.threads
+            uiScope.launch {
+                followThreadLink(
+                    link, owner,
+                    isArchived = { ids -> ids.firstNotNullOfOrNull { id -> threads.firstOrNull { it.id == id } }?.archived == true },
+                    open = { environmentId, threadId ->
+                        issues.onOpenThread(environmentId, threadId).also { if (it) { navigate(ShellDestination.Threads); onClosePortBrowser(); showThread = true } }
+                    },
+                    say = { snackbar.showSnackbar(it) },
+                    browse = { url -> runCatching { uriHandler.openUri(url) } },
+                )
             }
         }
-        val threadLinks = remember<(ThreadLink) -> Unit> { { followThreadLink(it) } }
+        val threadLinks = remember<(ThreadLink) -> Unit> { { openThreadLink(it) } }
         val shellThreadIds = remember(state.threads, state.shellLive, state.connection, state.selectedThreadId, state.familiesRead) { completeShellThreadIds(state) }
         val roster = remember(state.runs, state.subagents, shellThreadIds) { if (state.subagents.isEmpty()) null else subagentRoster(state.runs, state.subagents, shellThreadIds) }
         val pill = remember(roster) { roster?.let { subagentPill(it) } }

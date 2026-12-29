@@ -7,6 +7,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performFirstLinkClick
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
@@ -37,7 +38,7 @@ class ThreadLinksTest {
         compose.onNodeWithText("Other work").performFirstLinkClick()
         compose.onNodeWithText("t3-thread://v2/e/b").performFirstLinkClick()
         compose.onNodeWithText("See https", substring = true).performFirstLinkClick()
-        assertEquals(listOf(ThreadLink(null, "a"), ThreadLink("e", "b"), ThreadLink("e", "c", hosted = true)), opened)
+        assertEquals(listOf(ThreadLink(null, "a"), ThreadLink("e", "b"), ThreadLink("e", "c", "https://app.t3.codes/threads/e/c")), opened)
         assertEquals(emptyList<String>(), external)
     }
 
@@ -56,10 +57,46 @@ class ThreadLinksTest {
     @Test fun readsAllThreeForms() {
         assertEquals(ThreadLink(null, "t-1"), parseThreadLink("t3-thread://v1/t-1"))
         assertEquals(ThreadLink("env-1", "a/b"), parseThreadLink("t3-thread://v2/env-1/a/b"))
-        assertEquals(ThreadLink("env-1", "t:1", hosted = true), parseThreadLink("https://app.t3.codes/threads/env-1/t%3A1"))
+        assertEquals(ThreadLink("env-1", "t:1", "https://app.t3.codes/threads/env-1/t%3A1"), parseThreadLink("https://app.t3.codes/threads/env-1/t%3A1"))
         assertEquals(listOf("t%3A1", "t:1"), parseThreadLink("t3-thread://v1/t%3A1")!!.threadIds)
         assertEquals(listOf("a%zz"), parseThreadLink("t3-thread://v1/a%zz")!!.threadIds)
-        assertEquals(listOf("a%2541"), listOf(ThreadLink("e", "a%2541", hosted = true).threadIds.single()))
+        assertEquals(listOf("a%2541"), listOf(ThreadLink("e", "a%2541", "https://app.t3.codes/threads/e/a%2541").threadIds.single()))
+    }
+
+    private class Followed(val opened: List<String>, val said: List<String>, val browsed: List<String>)
+
+    private fun follow(href: String, owner: String? = "e", archived: Boolean = false, opens: Boolean = true): Followed {
+        val opened = mutableListOf<String>()
+        val said = mutableListOf<String>()
+        val browsed = mutableListOf<String>()
+        runBlocking {
+            followThreadLink(parseThreadLink(href)!!, owner, { archived }, { _, id -> opened += id; opens }, { said += it }, { browsed += it })
+        }
+        return Followed(opened, said, browsed)
+    }
+
+    @Test fun aThreadThatOpensHereStaysInTheApp() {
+        val followed = follow("https://app.t3.codes/threads/e/t")
+        assertEquals(listOf("t"), followed.opened)
+        assertEquals(emptyList<String>(), followed.browsed + followed.said)
+    }
+
+    @Test fun aHostedLinkThatCannotOpenHereGoesToTheBrowserAsWritten() {
+        val url = "https://app.t3.codes/threads/other/t%3A1"
+        listOf(follow(url), follow(url, owner = null), follow(url, owner = "other", archived = true), follow(url, owner = "other", opens = false)).forEach {
+            assertEquals(listOf(url), it.browsed)
+            assertEquals(emptyList<String>(), it.said)
+        }
+    }
+
+    @Test fun aThreadSchemeLinkThatCannotOpenOnlySaysWhy() {
+        val elsewhere = follow("t3-thread://v2/other/t")
+        val archived = follow("t3-thread://v1/t", archived = true)
+        val missing = follow("t3-thread://v1/t", opens = false)
+        assertEquals(listOf("That thread is on another machine"), elsewhere.said)
+        assertEquals(listOf("That thread is archived"), archived.said)
+        assertEquals(listOf("Could not open that thread"), missing.said)
+        assertEquals(emptyList<String>(), elsewhere.browsed + archived.browsed + missing.browsed)
     }
 
     @Test fun rejectsEverythingElse() {

@@ -21,7 +21,7 @@ class StopReadingOnLeaveTest {
         var open by mutableStateOf(true)
         val stops = mutableListOf<List<String>>()
         compose.setContent {
-            if (open) StopReadingOnLeave(thread, messages) { matches -> stops += listOf("a1", "a2", "b1").filter(matches) }
+            if (open) StopReadingOnLeave(thread, messages, { it }) { matches -> stops += listOf("a1", "a2", "b1").filter(matches) }
         }
         compose.runOnIdle { messages = listOf("a1", "a2") }
         compose.runOnIdle { assertEquals(emptyList<List<String>>(), stops); thread = "b"; messages = listOf("b1") }

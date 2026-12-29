@@ -34,19 +34,26 @@ internal fun rememberReadAloud(): ReadAloudUi? {
 
 /**
  * Stops the reading of a message of [threadKey] when the view shows another thread or closes. Rotation keeps it, and so
- * does anything drawn over the conversation (a file preview). [messageIds] are the messages the view has shown.
+ * does anything drawn over the conversation (a file preview). [messages] are the ones the view shows.
  */
 @Composable
-internal fun StopReadingOnLeave(
+internal fun <T> StopReadingOnLeave(
     threadKey: Any?,
-    messageIds: List<String>,
+    messages: List<T>,
+    id: (T) -> String,
     stop: (matches: (String) -> Boolean) -> Unit = { ReadAloud.existing()?.stopMatching(it) },
 ) {
     val activity = LocalActivity.current
-    val shown = remember(threadKey) { mutableSetOf<String>() }
-    SideEffect { shown.addAll(messageIds) }
+    // Only the list is kept while the thread streams; its ids are read once, on leaving.
+    val shown = remember(threadKey) { arrayOf(messages) }
+    SideEffect { if (messages.isNotEmpty()) shown[0] = messages }
     DisposableEffect(threadKey) {
-        onDispose { if (activity?.isChangingConfigurations != true) stop { it in shown } }
+        onDispose {
+            if (activity?.isChangingConfigurations != true) {
+                val ids = shown[0].mapTo(HashSet(), id)
+                stop { it in ids }
+            }
+        }
     }
 }
 
