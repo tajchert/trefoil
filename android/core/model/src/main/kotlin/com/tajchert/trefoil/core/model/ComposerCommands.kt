@@ -403,5 +403,8 @@ fun applyComposerMenuSelection(text: String, trigger: ComposerTrigger, item: Com
     return ComposerMenuSelection(text.substring(0, start) + replacement + text.substring(absorbedEnd), start + replacement.length)
 }
 
+/** `/reload-skills` and `/reload-plugins` change what the provider offers: an accepted one makes the cached menu stale. */
+fun isSkillReloadCommand(prompt: String): Boolean = prompt.trim().lowercase().let { it == "/reload-skills" || it == "/reload-plugins" }
+
 /** Keyboards type curly apostrophes; folder names, commands and searches match the straight one. */
 fun String.straightApostrophes(): String = replace('\u2018', '\'').replace('\u2019', '\'')

@@ -26,6 +26,8 @@ import com.tajchert.trefoil.ui.loadSwipeActions
 import com.tajchert.trefoil.ui.saveSwipeActions
 import com.tajchert.trefoil.ui.threadWriteReport
 import com.tajchert.trefoil.ui.stopKey
+import com.tajchert.trefoil.ui.ComposerCatalogTarget
+import com.tajchert.trefoil.ui.composerCatalogTarget
 import com.tajchert.trefoil.core.session.EnvironmentProbe
 import com.tajchert.trefoil.core.session.EnvironmentTokenRenewer
 import com.tajchert.trefoil.core.session.T3Client
@@ -1027,7 +1029,11 @@ class TrefoilViewModel internal constructor(
         val key = client.state.value.environment?.id?.let { environment -> drafts.draft.value?.let { ComposerDraftKey.NewThread(environment, it.projectId) } }
         val files = if (key == null) emptyList() else attachments.ready(key) ?: run { _notice.value = "Wait for attachments to finish uploading"; return }
         if (key != null && !attachments.begin(key, files)) return
-        drafts.send(text, files) { accepted -> if (key != null) attachments.settle(key, files, accepted) }
+        val catalog = composerCatalogTarget(client.state.value, drafts.draft.value)
+        drafts.send(text, files) { accepted ->
+            if (key != null) attachments.settle(key, files, accepted)
+            if (accepted) refreshCommandsAfter(text, catalog)
+        }
     }
     /**
      * A composer message for an existing thread: [mode] null on an idle thread, else the follow-up delivery. Sent once through
@@ -1040,6 +1046,7 @@ class TrefoilViewModel internal constructor(
         viewModelScope.launch {
             _notice.value = null
             val current = client.state.value
+            val catalog = composerCatalogTarget(current, null)
             val key = submission.environmentId?.let { environment -> submission.threadId?.let { ComposerDraftKey.Reply(environment, it) } }
             val files = key?.let { attachments.ready(it) }
             val failure = if (current.environment?.id != submission.environmentId || current.selectedThreadId != submission.threadId) {
@@ -1056,11 +1063,16 @@ class TrefoilViewModel internal constructor(
             catch (e: CancellationException) { if (key != null && files != null) attachments.settle(key, files, accepted = false); coroutineContext.ensureActive(); UNCERTAIN_MESSAGE }
             catch (_: UncertainOutcomeException) { if (key != null && files != null) attachments.settle(key, files, accepted = false); UNCERTAIN_MESSAGE }
             catch (e: Exception) { if (key != null && files != null) attachments.settle(key, files, accepted = false); e.message ?: "Could not send the message." }
-            if (failure != null) _notice.value = failure
+            if (failure != null) _notice.value = failure else refreshCommandsAfter(submission.text, catalog)
             // Outcome first, so there is never a moment when the id is in neither set.
             _sendOutcomes.update { it + (submission.id to if (failure == null) SendOutcome.Accepted else SendOutcome.Failed) }
             _sendsInFlight.update { it - submission.id }
         }
+    }
+    /** Rereads the command menu once after an accepted `/reload-skills` or `/reload-plugins` (a read; [target] is from before the send). */
+    private fun refreshCommandsAfter(prompt: String, target: ComposerCatalogTarget?) {
+        if (target == null || !isSkillReloadCommand(prompt)) return
+        viewModelScope.launch { client.providerCommandCatalog(target.instanceId, target.cwd, fresh = true) }
     }
     /** Thread moves to linked machines (`threadHandoff.*`); each start or answer is a counted mutation, sent once. */
     val handoff = HandoffController(viewModelScope, client, track = { block -> mutationsInFlight.tracked { block() } }, notify = { _notice.value = it })

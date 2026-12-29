@@ -270,6 +270,11 @@ class ComposerCommandsTest {
         assertEquals(listOf("skill:notes"), keys(composerMenuItems(ComposerTrigger(ComposerTriggerKind.Skill, "dad's", 0, 6), named, typed)))
     }
 
+    @Test fun skillReloadCommandsAreRecognised() {
+        listOf("/reload-skills", " /Reload-Plugins\n").forEach { assertTrue(it, isSkillReloadCommand(it)) }
+        listOf("/reload", "please /reload-skills", "/reload-skills now").forEach { assertFalse(it, isSkillReloadCommand(it)) }
+    }
+
     @Test fun anExactNameTypedWithAccentsStillRanksFirst() {
         val twins = ProviderCommandCatalog(
             "claude", "/repo", listOf(ProviderSlashCommand("resume"), ProviderSlashCommand("résumé")),
