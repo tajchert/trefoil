@@ -45,6 +45,7 @@ import com.tajchert.trefoil.ui.adaptive.TfIconButton
 import com.tajchert.trefoil.ui.adaptive.focusRing
 import com.tajchert.trefoil.ui.adaptive.handPointer
 import com.tajchert.trefoil.ui.adaptive.maxContentWidth
+import com.tajchert.trefoil.ui.pr.rememberMinuteClock
 import java.time.Instant
 import java.time.ZoneOffset
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -289,9 +290,10 @@ private fun Rows(state: IssueListUiState, selected: IssueRef?, actions: IssueLis
     LaunchedEffect(state.nextCursors, state.loadingMore, state.moreFailures, state.moreErrored) {
         if (canLoadMore && (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) >= count - LOAD_MORE_AHEAD) onLoadMore()
     }
+    val now = rememberMinuteClock(state.entries, LocalIssueClock.current)
     LazyColumn(Modifier.fillMaxSize(), listState) {
         items(state.entries, key = { IssuesController.rowKey(it.ref) }) { issue ->
-            IssueRow(issue, selectedKey != null && selectedKey == IssuesController.rowKey(issue.ref)) { actions.onOpen(issue) }
+            IssueRow(issue, selectedKey != null && selectedKey == IssuesController.rowKey(issue.ref), now) { actions.onOpen(issue) }
             HorizontalDivider(color = c.line)
         }
         item("footer") {
@@ -316,9 +318,8 @@ private fun Rows(state: IssueListUiState, selected: IssueRef?, actions: IssueLis
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun IssueRow(issue: IssueSummary, selected: Boolean, onClick: () -> Unit) {
+private fun IssueRow(issue: IssueSummary, selected: Boolean, now: Long, onClick: () -> Unit) {
     val c = Tf.colors
-    val now = LocalIssueClock.current()
     val age = issueAge(issue.updatedAt, now)
     val description = buildString {
         append(if (issue.state.open) "Open" else "Closed").append(", ").append(issue.displayKey).append(", ").append(issue.title)

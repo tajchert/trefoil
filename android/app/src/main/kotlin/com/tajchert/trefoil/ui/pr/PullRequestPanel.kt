@@ -221,7 +221,7 @@ internal fun PullRequestPanel(
         PrActionHandlers(onRun = { action, method -> ui.runAction(key, action, method) }, onComment = { body -> ui.comment(key, body) })
     }
     val fixedClock = LocalFixedClock.current
-    val nowMillis = remember(panel.lastUpdatedMillis, live) { fixedClock ?: System.currentTimeMillis() }
+    val nowMillis = rememberMinuteClock(panel.lastUpdatedMillis to live) { fixedClock ?: System.currentTimeMillis() }
     val env = PrPanelEnv(
         live = live, nowMillis = nowMillis, actions = prActionsModel(panel, state, key.number), files = loader.state, artifacts = artifactsLoader.state, viewed = viewedLoader.state, hideViewed = hideViewed, canMarkViewed = canMarkViewedFiles(state),
         checksSupported = state.pullRequestChecksSupported, localError = errors[key], busy = key in busyKeys,

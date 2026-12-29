@@ -159,7 +159,8 @@ private fun RowsList(
     failure: PrBrowseFailure?, connected: Boolean, onRefresh: () -> Unit,
 ) {
     val c = Tf.colors
-    val now = LocalFixedClock.current ?: System.currentTimeMillis()
+    val fixedClock = LocalFixedClock.current
+    val now = rememberMinuteClock(list.entries) { fixedClock ?: System.currentTimeMillis() }
     LazyColumn(Modifier.fillMaxSize()) {
         if (failure != null) item("failure") {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
