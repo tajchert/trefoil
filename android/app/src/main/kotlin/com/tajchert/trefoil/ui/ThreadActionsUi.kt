@@ -8,6 +8,7 @@ import android.app.TimePickerDialog
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -64,7 +65,55 @@ internal fun ThreadActionsMenu(
     }
 }
 
-/** Thread action menu plus its rename/snooze dialogs, anchored to the caller's enclosing Box. */
+/**
+ * Which thread is being renamed (with the title typed so far) or snoozed. A list holds one above its rows
+ * ([LocalThreadDialogs]), so the dialog and the typed title outlive the row, which is replaced when the thread changes section.
+ */
+@Stable
+internal class ThreadDialogs(renaming: String? = null, title: String = "", snoozing: String? = null) {
+    var renaming by mutableStateOf(renaming)
+        private set
+    var title by mutableStateOf(title)
+    var snoozing by mutableStateOf(snoozing)
+        private set
+
+    fun rename(thread: ThreadSummary) { title = thread.title; renaming = thread.id }
+    fun snooze(thread: ThreadSummary) { snoozing = thread.id }
+    fun close() { renaming = null; snoozing = null }
+
+    companion object {
+        val Saver = listSaver<ThreadDialogs, String?>(save = { listOf(it.renaming, it.title, it.snoozing) }, restore = { ThreadDialogs(it[0], it[1].orEmpty(), it[2]) })
+    }
+}
+
+/** The enclosing list's dialogs; null where a menu shows its own (the conversation header). */
+internal val LocalThreadDialogs = compositionLocalOf<ThreadDialogs?> { null }
+
+@Composable
+internal fun rememberThreadDialogs(environmentId: String?): ThreadDialogs = rememberSaveable(environmentId, saver = ThreadDialogs.Saver) { ThreadDialogs() }
+
+/** Shows [dialogs]; [threadOf] finds their thread as it is now. They close once it is archived or deleted. */
+@Composable
+internal fun ThreadDialogsHost(dialogs: ThreadDialogs, state: ClientState, threadOf: (String) -> ThreadSummary?, onAction: (ThreadTarget, ThreadAction, String?) -> Unit) {
+    val environmentId = state.environment?.id ?: return
+    val id = dialogs.renaming ?: dialogs.snoozing ?: return
+    val thread = threadOf(id)?.takeIf { it.deletedAt == null && !it.archived && it.archivedAt == null }
+    if (thread == null) {
+        // An empty list is a shell being read again, not a deleted thread.
+        if (state.threads.isNotEmpty()) SideEffect { dialogs.close() }
+        return
+    }
+    val target = ThreadTarget(environmentId, id)
+    val writable = threadRowWritable(state, thread)
+    if (dialogs.renaming != null) RenameThreadDialog(dialogs.title, { dialogs.title = it }, enabled = writable, onDismiss = dialogs::close) {
+        dialogs.close()
+        onAction(target, ThreadAction.Rename, dialogs.title)
+    } else SnoozeDialog("Snooze thread", enabled = writable && state.threadActionsConfigured, onDismiss = dialogs::close) { until ->
+        onAction(target, ThreadAction.Snooze, until)
+    }
+}
+
+/** Thread action menu, anchored to the caller's enclosing Box. Its rename and snooze dialogs are the list's, or its own outside one. */
 @Composable
 internal fun ThreadActionsDropdown(
     state: ClientState, thread: ThreadSummary, onAction: (ThreadTarget, ThreadAction, String?) -> Unit,
@@ -81,9 +130,8 @@ internal fun ThreadActionsDropdown(
     val environmentId = state.environment?.id ?: return
     val target = ThreadTarget(environmentId, thread.id)
     key(target) {
-        var rename by rememberSaveable { mutableStateOf(false) }
-        var title by rememberSaveable(thread.title) { mutableStateOf(thread.title) }
-        var snooze by rememberSaveable { mutableStateOf(false) }
+        val listDialogs = LocalThreadDialogs.current
+        val dialogs = listDialogs ?: rememberThreadDialogs(environmentId)
         val clipboard = LocalClipboardManager.current
         val writable = threadRowWritable(state, thread)
         val configured = writable && state.threadActionsConfigured
@@ -111,17 +159,16 @@ internal fun ThreadActionsDropdown(
                 onClick = { act(if (thread.settledOverride == "settled") ThreadAction.Unsettle else ThreadAction.Settle) })
             DropdownMenuItem(text = { Text(if (thread.pinnedAt != null) "Unpin" else "Pin") }, enabled = configured,
                 onClick = { act(if (thread.pinnedAt != null) ThreadAction.Unpin else ThreadAction.Pin) })
-            DropdownMenuItem(text = { Text("Rename") }, enabled = writable, onClick = { close(); rename = true })
+            DropdownMenuItem(text = { Text("Rename") }, enabled = writable, onClick = { close(); dialogs.rename(thread) })
             val sleeping = runCatching { Instant.parse(thread.snoozedUntil).isAfter(Instant.now()) }.getOrDefault(false)
             DropdownMenuItem(text = { Text(if (sleeping) "Wake" else "Snooze…") }, enabled = configured && (sleeping || canSnoozeThread(thread)),
-                onClick = { if (sleeping) act(ThreadAction.Wake) else { close(); snooze = true } })
+                onClick = { if (sleeping) act(ThreadAction.Wake) else { close(); dialogs.snooze(thread) } })
             if (thread.canMarkUnread()) DropdownMenuItem(text = { Text("Mark unread") }, enabled = writable, onClick = { act(ThreadAction.MarkUnread) })
             HorizontalDivider()
             DropdownMenuItem(text = { Text("Copy thread") }, onClick = { clipboard.setText(AnnotatedString(threadCopyReference(target))); close() })
             DropdownMenuItem(text = { Text("Copy thread ID") }, onClick = { clipboard.setText(AnnotatedString(target.threadId)); close() })
         }
-        if (rename) RenameThreadDialog(title, { title = it }, enabled = writable, onDismiss = { rename = false }) { rename = false; act(ThreadAction.Rename, title) }
-        if (snooze) SnoozeDialog("Snooze thread", enabled = configured, onDismiss = { snooze = false }) { until -> act(ThreadAction.Snooze, until) }
+        if (listDialogs == null) ThreadDialogsHost(dialogs, state, { thread }, onAction)
     }
 }
 

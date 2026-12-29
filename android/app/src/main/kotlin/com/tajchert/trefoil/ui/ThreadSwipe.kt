@@ -14,7 +14,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -65,7 +64,7 @@ internal fun saveSwipeActions(prefs: SharedPreferences, actions: SwipeActions) {
 
 /**
  * [content] with this device's swipes for [thread]. An action the row menu would have disabled leaves its side inert;
- * snoozing and renaming open the menu's own dialogs.
+ * snoozing and renaming open the same dialogs as the menu.
  */
 @Composable
 internal fun ThreadSwipeRow(
@@ -75,9 +74,8 @@ internal fun ThreadSwipeRow(
     val environmentId = state.environment?.id
     if (environmentId == null || swipes == SwipeActions()) { content(); return }
     val target = ThreadTarget(environmentId, thread.id)
-    var rename by rememberSaveable { mutableStateOf(false) }
-    var title by rememberSaveable(thread.title) { mutableStateOf(thread.title) }
-    var snooze by rememberSaveable { mutableStateOf(false) }
+    val listDialogs = LocalThreadDialogs.current
+    val dialogs = listDialogs ?: rememberThreadDialogs(environmentId)
     val clipboard = LocalClipboardManager.current
     val writable = threadRowWritable(state, thread)
     val configured = writable && state.threadActionsConfigured
@@ -91,13 +89,12 @@ internal fun ThreadSwipeRow(
         }
         SwipeAction.Snooze -> if (runCatching { Instant.parse(thread.snoozedUntil).isAfter(Instant.now()) }.getOrDefault(false)) {
             RowSwipe("Wake") { onAction(target, ThreadAction.Wake, null) }.takeIf { configured }
-        } else RowSwipe("Snooze") { snooze = true }.takeIf { configured && canSnoozeThread(thread) }
-        SwipeAction.Rename -> RowSwipe("Rename") { rename = true }.takeIf { writable }
+        } else RowSwipe("Snooze") { dialogs.snooze(thread) }.takeIf { configured && canSnoozeThread(thread) }
+        SwipeAction.Rename -> RowSwipe("Rename") { dialogs.rename(thread) }.takeIf { writable }
         SwipeAction.Copy -> RowSwipe("Copy thread") { clipboard.setText(AnnotatedString(threadCopyReference(target))) }
     }
     SwipeableRow(rowSwipe(swipes.right), rowSwipe(swipes.left), content)
-    if (rename) RenameThreadDialog(title, { title = it }, enabled = writable, onDismiss = { rename = false }) { rename = false; onAction(target, ThreadAction.Rename, title) }
-    if (snooze) SnoozeDialog("Snooze thread", enabled = configured, onDismiss = { snooze = false }) { until -> onAction(target, ThreadAction.Snooze, until) }
+    if (listDialogs == null) ThreadDialogsHost(dialogs, state, { thread }, onAction)
 }
 
 /** A swipe as one row offers it: what releasing past the threshold does, and what the revealed strip says. */

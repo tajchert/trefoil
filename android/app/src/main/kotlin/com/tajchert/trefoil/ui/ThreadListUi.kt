@@ -551,6 +551,7 @@ internal fun ThreadList(
     val writable = threadsWritable(state)
     val groupsWritable = writable && state.threadGroupsEnabled
     // A dialog belongs to the machine it was opened on and closes when the machine changes.
+    val threadDialogs = rememberThreadDialogs(state.environment?.id)
     var bulkSnoozing by rememberSaveable(state.environment?.id) { mutableStateOf(false) }
     var addingToGroup by rememberSaveable(state.environment?.id) { mutableStateOf(false) }
     var renamingGroup by rememberSaveable(state.environment?.id) { mutableStateOf<String?>(null) }
@@ -565,7 +566,7 @@ internal fun ThreadList(
         if (writes.isNotEmpty()) onWrite(writes)
     }
     val bulk = bulkSelection(chosen)
-    Column(Modifier.fillMaxSize().background(c.bg)) {
+    CompositionLocalProvider(LocalThreadDialogs provides threadDialogs) { Column(Modifier.fillMaxSize().background(c.bg)) {
         if (selecting) {
             ThreadSelectionHeader(chosen.size, allSelected = chosen.size == visible.size, compactHeight = LocalCompactHeight.current,
                 onClose = { selection = emptySet() }, onToggleAll = { selection = if (chosen.size == visible.size) emptySet() else visible.mapTo(HashSet()) { it.id } }) {
@@ -650,8 +651,9 @@ internal fun ThreadList(
                 .padding(start = 16.dp, end = if (railBeside) 16.dp else 88.dp, bottom = 16.dp).avoidSnackbar())
             if (!railBeside && !selecting) NewThreadFab(canCreate, create, Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 16.dp, bottom = 16.dp).avoidSnackbar())
         }
-    }
+    } }
     val environment = state.environment?.id ?: return
+    ThreadDialogsHost(threadDialogs, state, { id -> state.threads.firstOrNull { it.id == id } }) { target, action, value -> selection = emptySet(); onAction(target, action, value) }
     if (bulkSnoozing) {
         val picked = bulk.snooze.mapTo(HashSet()) { it.id }
         SnoozeDialog("Snooze ${if (bulk.snooze.size == 1) "1 thread" else "${bulk.snooze.size} threads"}",
