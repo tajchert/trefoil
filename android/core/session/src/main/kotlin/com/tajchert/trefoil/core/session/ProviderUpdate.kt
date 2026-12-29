@@ -39,6 +39,7 @@ internal fun providerVersionAdvisory(value: JsonElement?): ProviderVersionAdviso
         canInstallVersion = advisory.advisoryFlag("canInstallVersion") == true,
         checkedAt = advisory.text("checkedAt"),
         message = advisory.text("message"),
+        checkFailed = advisory.advisoryFlag("checkFailed") == true,
     )
 }
 

@@ -55,6 +55,12 @@ private fun Card(
 @PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 640)
 @Composable fun AgentUpdate_UpdateAll_Dark() = Card(listOf(codexBehind, claudeBehind), dark = true)
 
+/** The server could not look up Claude's newest version: it is named instead of being left out as up to date. */
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 640)
+@Composable fun AgentUpdate_CheckFailed_Light() = Card(
+    listOf(codexBehind, claudeBehind.copy(versionAdvisory = ProviderVersionAdvisory("unknown", "2.1.4", null, null, true, checkFailed = true))),
+)
+
 @PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 300)
 @Composable fun AgentUpdate_ManualCommand_Light() = Card(listOf(codexManual))
 

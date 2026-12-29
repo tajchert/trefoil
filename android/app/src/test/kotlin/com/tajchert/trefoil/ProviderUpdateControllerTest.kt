@@ -89,6 +89,19 @@ class ProviderUpdateControllerTest {
         assertTrue(agentUpdateRows(listOf(codex(advisory(status = "current"), ProviderUpdateState("queued")))).single().active)
     }
 
+    @Test fun aFailedLookupIsSaidUnlessAnEarlierUpdateStillCounts() {
+        val failed = advisory(status = "unknown", latest = null).copy(checkFailed = true)
+        val row = agentUpdateRows(listOf(codex(failed))).single()
+        assertTrue(row.checkFailed); assertFalse(row.behind); assertFalse(row.oneClick)
+        assertTrue("Nothing this app could update", agentUpdateRows(listOf(codex(failed.copy(canUpdate = false)))).isEmpty())
+        val known = agentUpdateRows(listOf(codex(advisory().copy(checkFailed = true)))).single()
+        assertTrue(known.behind); assertTrue(known.oneClick); assertFalse(known.checkFailed)
+        for (compatibility in listOf("broken", "unsupported")) {
+            val bad = agentUpdateRows(listOf(codex(advisory().copy(checkFailed = true)).copy(latestVersionCompatibility = compatibility))).single()
+            assertTrue(compatibility, bad.checkFailed); assertFalse(compatibility, bad.behind)
+        }
+    }
+
     // --- controller ---
 
     @Test fun updatesOneConfirmedAgentOnceThroughTheTrackedMutation() = runTest {

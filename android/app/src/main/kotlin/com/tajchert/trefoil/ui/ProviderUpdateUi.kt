@@ -157,6 +157,7 @@ private fun AgentRow(row: AgentUpdateRow, run: AgentRun?, enabled: Boolean, acti
                 if (run is AgentRun.Failed || run is AgentRun.Unknown) TextButton(onClick = { actions.onDismiss(row.driver) }, modifier = Modifier.handPointer()) { Text("Dismiss") }
             }
             row.behind -> AgentStatus(agentAvailableText(row), c.text)
+            row.checkFailed -> AgentStatus("Could not check for updates.", c.muted)
             else -> AgentStatus("${row.name} is up to date.", c.muted)
         }
         row.updateOutput?.takeIf { it.isNotBlank() && !row.active && run !is AgentRun.Sending }?.let { output ->

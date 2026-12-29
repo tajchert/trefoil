@@ -13,6 +13,8 @@ data class ProviderVersionAdvisory(
     val canInstallVersion: Boolean = false,
     val checkedAt: String? = null,
     val message: String? = null,
+    /** The last lookup failed, so [latestVersion] is missing or left from an earlier one. */
+    val checkFailed: Boolean = false,
 ) {
     val isBehind: Boolean get() = status == "behind_latest"
 }

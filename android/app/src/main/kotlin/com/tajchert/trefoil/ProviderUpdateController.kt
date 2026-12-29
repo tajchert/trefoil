@@ -40,6 +40,8 @@ data class AgentUpdateRow(
     val updateMessage: String?,
     val updateOutput: String?,
     val updateFinishedAt: String? = null,
+    /** The latest version could not be looked up and no usable update is known from before. */
+    val checkFailed: Boolean = false,
 )
 
 /** What the controller knows about an update it sent for [AgentUpdateRow.instanceId]. */
@@ -75,28 +77,35 @@ data class ProviderUpdateViewState(val environmentId: String? = null, val runs: 
 private fun ProviderInstance.isCandidate() = enabled && versionAdvisory?.isBehind == true && versionAdvisory?.latestVersion != null &&
     latestVersionCompatibility != "broken" && latestVersionCompatibility != "unsupported"
 
+/** T3 `providerUpdateCheckFailed`: an update known from before still counts unless that release is broken or unsupported. */
+private fun ProviderInstance.lookupFailed() = versionAdvisory?.checkFailed == true && (versionAdvisory?.isBehind != true ||
+    latestVersionCompatibility == "broken" || latestVersionCompatibility == "unsupported")
+
 /** Upstream `chooseRepresentativeProvider`: the default instance (id equals driver), else the most recently checked. */
 private fun representative(instances: List<ProviderInstance>): ProviderInstance =
     instances.firstOrNull { it.instanceId == it.driver } ?: instances.maxByOrNull { it.versionAdvisory?.checkedAt.orEmpty() } ?: instances.first()
 
 /**
  * The agents of a machine that an update card shows (upstream `collectProviderUpdateCandidates`, one per driver): enabled agents behind their
- * latest version, plus agents with an update running or one this app sent ([runs], keyed by driver, so its result can be read and dismissed).
+ * latest version, agents whose updatable CLI could not be checked, plus agents with an update running or one this app sent ([runs], keyed by driver, so its result can be read and dismissed).
  */
 fun agentUpdateRows(providers: List<ProviderInstance>, runs: Map<String, AgentRun> = emptyMap()): List<AgentUpdateRow> =
     providers.groupBy { it.driver }.mapNotNull { (driver, all) ->
         val enabled = all.filter { it.enabled }
         val candidates = enabled.filter { it.isCandidate() }
         val active = enabled.any { it.updateState?.isActive == true }
+        // Upstream `uncheckedProviderNames`: only an agent this app could otherwise update is worth a line.
+        val unchecked = enabled.filter { it.versionAdvisory?.canUpdate == true && it.lookupFailed() }
         val rep = representative(candidates.ifEmpty {
-            (if (driver in runs) enabled else enabled.filter { it.updateState?.isActive == true }).ifEmpty { return@mapNotNull null }
+            (if (driver in runs) enabled else enabled.filter { it.updateState?.isActive == true }).ifEmpty { unchecked }.ifEmpty { return@mapNotNull null }
         })
         val advisory = rep.versionAdvisory
         // Upstream `hasOneClickUpdateProviderCandidate`: the rep can update, and every behind instance of the driver can and uses one command.
         val oneClick = rep.isCandidate() && !active && advisory?.canUpdate == true &&
             candidates.all { it.versionAdvisory?.canUpdate == true } && candidates.mapTo(HashSet()) { it.versionAdvisory?.updateCommand }.size == 1
         AgentUpdateRow(driver, rep.instanceId, providerDisplayName(rep), advisory?.currentVersion, advisory?.latestVersion, rep.isCandidate(),
-            advisory?.updateCommand?.takeIf { it.isNotBlank() }, oneClick, active, rep.updateState?.status, rep.updateState?.message, rep.updateState?.output, rep.updateState?.finishedAt)
+            advisory?.updateCommand?.takeIf { it.isNotBlank() }, oneClick, active, rep.updateState?.status, rep.updateState?.message, rep.updateState?.output, rep.updateState?.finishedAt,
+            checkFailed = rep.lookupFailed())
     }.sortedBy { it.name.lowercase() }
 
 internal const val AGENT_UPDATE_UNCERTAIN_MESSAGE = "The update may have started. Check the agent's version before trying again."

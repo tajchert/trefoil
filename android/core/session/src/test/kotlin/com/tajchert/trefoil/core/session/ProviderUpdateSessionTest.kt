@@ -37,6 +37,8 @@ class ProviderUpdateSessionTest {
         assertFalse(cursor.updateState!!.isActive)
 
         assertNull(providerVersionAdvisory(JsonPrimitive("behind_latest")))
+        assertTrue(providerVersionAdvisory(json("""{"status":"unknown","checkFailed":true}"""))!!.checkFailed)
+        assertFalse(providerVersionAdvisory(json("""{"status":"unknown"}"""))!!.checkFailed)
         assertNull(providerVersionAdvisory(json("""{"currentVersion":"1.0.0"}""")))
         assertNull(providerUpdateState(json("""{"status":"exploded"}""")))
         assertEquals("unchanged", providerUpdateState(json("""{"status":"unchanged"}"""))?.status)
