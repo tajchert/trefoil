@@ -304,6 +304,19 @@ fun WorkGroup_Expanded_Light() = WorkFrame { WorkGroup(fx.mixedActivities, initi
 fun WorkGroup_Expanded_Dark() = WorkFrame(dark = true) { WorkGroup(fx.mixedActivities, initiallyExpanded = true) }
 
 /** A command notification whose detail the snapshot cut (`detailTruncated`): expanded it offers the full-text read. */
+private fun step(id: String, kind: String, status: String, notRun: String? = null, input: String? = null, file: String? = null) =
+    ToolActivity(id, kind, kind = kind, status = status, input = input, fileName = file, toolNonExecutionKind = notRun)
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400)
+@Composable
+fun WorkGroup_NotDone_Light() = WorkFrame {
+    WorkGroup(listOf(step("e1", "file_change", "failed", file = "a.kt"), step("e2", "file_change", "declined", file = "b.kt")))
+    WorkGroup(listOf(step("c1", "command_execution", "failed", "user-rejected", "rm -rf build"), step("c2", "command_execution", "declined", input = "git push")))
+    WorkGroup(listOf(step("k1", "file_search", "completed", input = "needle"), step("k2", "dynamic_tool", "completed"),
+        step("k3", "web_search", "completed", input = "compose")))
+}
+
 private val truncatedNotification = ToolActivity("n-trunc", "Command \"./gradlew test\" finished (exit 1)", detail = "> Task :core:model:test FAILED\n12 tests completed, 1 failed",
     kind = "notification", status = "completed", runId = "r", detailTruncated = true)
 
