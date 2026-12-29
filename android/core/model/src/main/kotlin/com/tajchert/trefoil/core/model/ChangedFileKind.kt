@@ -1,6 +1,8 @@
 // Adapted from T3 Code (MIT), packages/shared/src/changedFileKind.ts @ 33d3f5594d
 package com.tajchert.trefoil.core.model
 
+// Upstream's `\w` and `\d` are ASCII; Android's ICU would match any Unicode letter or digit, so the classes are spelled out.
+
 /** How a changed file is sorted for review, decided from its path alone. */
 enum class ChangedFileKind { Code, Tests, Mocks, Generated, Docs }
 
@@ -34,15 +36,15 @@ private val GENERATED_DIRS = setOf("__generated__", "_generated", "generated")
 // The schema state Entity Framework and Drizzle Kit write beside each migration, and the dump Rails rewrites after one
 // (`db/queue_schema.rb` for an extra database).
 private val MIGRATION_SNAPSHOT_PATH = Regex(
-    """ContextModelSnapshot\.cs$|(^|/)meta/(?:\d{4,}_snapshot|_journal)\.json$|(^|/)\d{14}_[^/]+/snapshot\.json$|""" +
-        """(^|/)db/(?:\w+_)?(?:schema\.rb|structure\.sql)$""",
+    """ContextModelSnapshot\.cs$|(^|/)meta/(?:[0-9]{4,}_snapshot|_journal)\.json$|(^|/)[0-9]{14}_[^/]+/snapshot\.json$|""" +
+        """(^|/)db/(?:[A-Za-z0-9_]+_)?(?:schema\.rb|structure\.sql)$""",
 )
 
 // Android's Room exports each database version, such as `schemas/com.shop.AppDatabase/3.json`.
-private val ROOM_SCHEMA_PATH = Regex("""(^|/)schemas/\w+(?:\.\w+)+/\d+\.json$""")
+private val ROOM_SCHEMA_PATH = Regex("""(^|/)schemas/[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+/[0-9]+\.json$""")
 
 // `cargo sqlx prepare` saves one file per query for offline builds.
-private val SQLX_QUERY_PATH = Regex("""(^|/)\.sqlx/query-[\da-f]+\.json$""")
+private val SQLX_QUERY_PATH = Regex("""(^|/)\.sqlx/query-[0-9a-f]+\.json$""")
 
 private val MOCK_NAME = Regex("""(\.snap$|\.(mocks?|fixtures?|stubs?|fakes?)\.[^.]+$|_(mocks?|fakes?)\.go$)""", RegexOption.IGNORE_CASE)
 
@@ -88,7 +90,7 @@ private val PERL_TEST_PATH = Regex("""(^|/)x?t/(?:.+/)?[^/]+\.t$""")
 
 // Gradle source sets such as `src/androidTest/kotlin`. `src/speedTest/index.ts` can be product code.
 private val GRADLE_TEST_PATH =
-    Regex("""(^|/)src/[a-z]\w*Test/(?:(?:assets|groovy|java|kotlin|res|resources|scala)/|AndroidManifest\.xml$)""")
+    Regex("""(^|/)src/[a-z][A-Za-z0-9_]*Test/(?:(?:assets|groovy|java|kotlin|res|resources|scala)/|AndroidManifest\.xml$)""")
 private val TEST_DIRS = setOf("__tests__", "__test__", "cypress", "e2e", "evals", "test", "tests")
 
 // Rails keeps the code that writes integration tests in `generators/rails/integration_test/`.
@@ -100,7 +102,7 @@ private val SPEC_DOC_NAME = Regex("""\.(mdx?|markdown|rst|adoc)$""", RegexOption
 
 // Product code in Maven, Gradle and Kotlin Multiplatform projects, where `PodSpec.java` or a `spec` package is a
 // specification. Groovy and Scala test kits do keep `FooSpec` tests in `src/main`.
-private val JVM_MAIN_SOURCE = Regex("""(^|/)src/(?:main|[a-z]\w*Main)/(?:java|kotlin)/.+\.(?:java|kts?)$""")
+private val JVM_MAIN_SOURCE = Regex("""(^|/)src/(?:main|[a-z][A-Za-z0-9_]*Main)/(?:java|kotlin)/.+\.(?:java|kts?)$""")
 
 // .NET keeps tests in a project beside the code, such as `Shop.Tests/` or `Shop.Api.IntegrationTests/`.
 private val DOTNET_TEST_DIR = Regex("""\.(?:[A-Z][A-Za-z0-9]*)?Tests?$""")
@@ -114,7 +116,7 @@ private val DOCS_NAME = Regex(
 )
 
 // `LICENSE-MIT`, `LICENSE-APACHE-2.0`. Case-sensitive: `license-check` is a script.
-private val LICENSE_VARIANT_NAME = Regex("""^(?:LICEN[SC]E|Licen[sc]e|COPYING)[-_][\w-]+(?:\.\d+)*$""")
+private val LICENSE_VARIANT_NAME = Regex("""^(?:LICEN[SC]E|Licen[sc]e|COPYING)[-_][A-Za-z0-9_-]+(?:\.[0-9]+)*$""")
 
 // Plain-text files that tools read as config or input, not prose.
 private val NOT_DOCS_NAME = Regex(
@@ -128,7 +130,7 @@ private val TAPIOCA_RBI_PATH = Regex("""(^|/)sorbet/rbi/(?:gems|dsl|annotations)
 
 // `go mod vendor` copies modules under their host, such as `vendor/github.com/spf13/cobra/`. Only `.go` files count: a
 // folder such as `vendor/acme.ui/` can hold product code in another language.
-private val GO_VENDOR_PATH = Regex("""(^|/)vendor/(?:modules\.txt$|[a-z\d.-]+\.[a-z]+/.+\.go$)""")
+private val GO_VENDOR_PATH = Regex("""(^|/)vendor/(?:modules\.txt$|[a-z0-9.-]+\.[a-z]+/.+\.go$)""")
 
 /**
  * Sorts a changed file by its path alone, using common naming conventions. Lockfiles and build output count as

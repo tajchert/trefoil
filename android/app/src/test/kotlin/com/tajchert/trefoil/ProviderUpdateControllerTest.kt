@@ -98,7 +98,7 @@ class ProviderUpdateControllerTest {
         assertTrue(known.behind); assertTrue(known.oneClick); assertFalse(known.checkFailed)
         for (compatibility in listOf("broken", "unsupported")) {
             val bad = agentUpdateRows(listOf(codex(advisory().copy(checkFailed = true)).copy(latestVersionCompatibility = compatibility))).single()
-            assertTrue(compatibility, bad.checkFailed); assertFalse(compatibility, bad.behind)
+            assertTrue(compatibility, bad.checkFailed); assertFalse(compatibility, bad.behind); assertNull(compatibility, bad.latestVersion)
         }
     }
 

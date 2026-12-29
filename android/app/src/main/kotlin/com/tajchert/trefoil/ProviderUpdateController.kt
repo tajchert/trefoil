@@ -103,7 +103,7 @@ fun agentUpdateRows(providers: List<ProviderInstance>, runs: Map<String, AgentRu
         // Upstream `hasOneClickUpdateProviderCandidate`: the rep can update, and every behind instance of the driver can and uses one command.
         val oneClick = rep.isCandidate() && !active && advisory?.canUpdate == true &&
             candidates.all { it.versionAdvisory?.canUpdate == true } && candidates.mapTo(HashSet()) { it.versionAdvisory?.updateCommand }.size == 1
-        AgentUpdateRow(driver, rep.instanceId, providerDisplayName(rep), advisory?.currentVersion, advisory?.latestVersion, rep.isCandidate(),
+        AgentUpdateRow(driver, rep.instanceId, providerDisplayName(rep), advisory?.currentVersion, advisory?.latestVersion.takeUnless { rep.lookupFailed() }, rep.isCandidate(),
             advisory?.updateCommand?.takeIf { it.isNotBlank() }, oneClick, active, rep.updateState?.status, rep.updateState?.message, rep.updateState?.output, rep.updateState?.finishedAt,
             checkFailed = rep.lookupFailed())
     }.sortedBy { it.name.lowercase() }

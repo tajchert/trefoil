@@ -108,7 +108,8 @@ internal fun parseSkills(value: JsonElement?): List<ProviderSkill> =
  * [ProviderCommandCatalog.pending] so a caller asks again after the cooldown. A changed provider basis drops the entry.
  * At most [COMMAND_CATALOG_MAX_ENTRIES] entries are kept, least recently used evicted first; in-flight requests are kept
  * apart from that limit, so an eviction never makes a second request for a key whose request is still running.
- * Concurrent callers for one key share its in-flight request.
+ * Concurrent callers for one key share its in-flight request, except that a `fresh` caller never joins one sent without
+ * `fresh`: it sends its own, which replaces the older one, whose reply then records nothing.
  */
 internal class ProviderCommandCatalogs(private val clock: () -> Long) {
     private data class Key(val instanceId: String, val cwd: String)
@@ -123,12 +124,14 @@ internal class ProviderCommandCatalogs(private val clock: () -> Long) {
         var windowStart: Long? = null
         var failedAttempts = 0
         var retryNotBefore: Long? = null
+        /** A `fresh` request has brought a snapshot. */
+        var freshRecorded = false
         val complete get() = catalog?.pending == false
         /** Another attempt is allowed in this window (after the cooldown). */
         val retryLeft get() = failedAttempts < COMMAND_CATALOG_MAX_ATTEMPTS
     }
 
-    private class InFlight(val basis: JsonObject, val sentAt: Long, val request: Deferred<ProviderCommandCatalog?>)
+    private class InFlight(val basis: JsonObject, val sentAt: Long, val fresh: Boolean, val request: Deferred<ProviderCommandCatalog?>)
 
     /** What to answer with: [catalog] (null: nothing held) and whether another attempt will follow the cooldown. */
     data class Held(val catalog: ProviderCommandCatalog?, val retry: Boolean)
@@ -148,8 +151,8 @@ internal class ProviderCommandCatalogs(private val clock: () -> Long) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, Entry>): Boolean = size > COMMAND_CATALOG_MAX_ENTRIES
     }
     private val inFlight = HashMap<Key, InFlight>()
-    /** Keys whose [Plan.Fetch] was handed out and not yet [started], with the send time. */
-    private val fetching = HashMap<Key, Long>()
+    /** Keys whose [Plan.Fetch] was handed out and not yet [started], with the send time and whether it asks `fresh`. */
+    private val fetching = HashMap<Key, Pair<Long, Boolean>>()
 
     val size: Int get() = entries.size
     val inFlightCount: Int get() = inFlight.size
@@ -163,35 +166,42 @@ internal class ProviderCommandCatalogs(private val clock: () -> Long) {
     fun plan(instanceId: String, cwd: String, basis: JsonObject, fresh: Boolean): Plan {
         val key = Key(instanceId, cwd)
         val entry = current(key, basis) ?: Entry(basis).also { entries[key] = it }
-        inFlight[key]?.let { if (it.basis == basis) return Plan.Join(it.request) else inFlight.remove(key) }
+        inFlight[key]?.let {
+            if (it.basis == basis && (it.fresh || !fresh)) return Plan.Join(it.request)
+            inFlight.remove(key)
+        }
         val now = clock()
-        if (fresh) return startWindow(key, entry, now)
+        if (fresh) return startWindow(key, entry, now, fresh = true)
         if (entry.complete && (entry.checkedAt.isFresh(now) || entry.requestedAt.isFresh(now))) return Plan.Cached(entry.catalog!!)
         entry.retryNotBefore?.let { if (now < it) return Plan.Hold(Held(entry.catalog, retry = true)) else entry.retryNotBefore = null }
         val windowOpen = entry.windowStart?.let { now - it in 0 until COMMAND_CATALOG_TTL_MS } == true
         if (windowOpen && !entry.retryLeft) return Plan.Hold(Held(entry.catalog, retry = false))
-        return startWindow(key, entry, now)
+        return startWindow(key, entry, now, fresh = false)
     }
 
     /** Registers the request a [Plan.Fetch] sent for the key under [basis]. */
     fun started(instanceId: String, cwd: String, basis: JsonObject, request: Deferred<ProviderCommandCatalog?>) {
         val key = Key(instanceId, cwd)
-        inFlight[key] = InFlight(basis, fetching.remove(key) ?: clock(), request)
+        val (sentAt, fresh) = fetching.remove(key) ?: (clock() to false)
+        inFlight[key] = InFlight(basis, sentAt, fresh, request)
     }
 
     /**
      * Records the outcome of [request] for the key: [snapshot] from the reply, or null when the reply had none or the
-     * request failed. Returns what to answer with. A request no longer registered for the key (the basis changed or the
-     * cache was cleared meanwhile) records nothing.
+     * request failed. Returns what to answer with. A request no longer registered for the key (replaced by a `fresh` one,
+     * or the basis changed or the cache was cleared meanwhile) records nothing, and answers a `fresh` result held by then.
      */
     fun finished(instanceId: String, cwd: String, request: Deferred<ProviderCommandCatalog?>, snapshot: CommandCatalogSnapshot?): Held {
         val key = Key(instanceId, cwd)
-        val flight = inFlight[key]?.takeIf { it.request === request } ?: return Held(snapshot?.catalog, retry = snapshot?.catalog?.pending == true)
+        val flight = inFlight[key]?.takeIf { it.request === request } ?: run {
+            val catalog = entries[key]?.takeIf { it.freshRecorded }?.catalog ?: snapshot?.catalog
+            return Held(catalog, retry = catalog?.pending == true)
+        }
         inFlight.remove(key)
         // An entry evicted while its request ran comes back for the answer.
         val entry = current(key, flight.basis) ?: Entry(flight.basis).also { entries[key] = it }
         val now = clock()
-        if (snapshot != null) entry.catalog = snapshot.catalog
+        if (snapshot != null) { entry.catalog = snapshot.catalog; if (flight.fresh) entry.freshRecorded = true }
         if (snapshot != null && !snapshot.catalog.pending) {
             entry.checkedAt = snapshot.checkedAtMillis
             entry.requestedAt = flight.sentAt
@@ -216,9 +226,9 @@ internal class ProviderCommandCatalogs(private val clock: () -> Long) {
         return null
     }
 
-    private fun startWindow(key: Key, entry: Entry, now: Long): Plan {
+    private fun startWindow(key: Key, entry: Entry, now: Long, fresh: Boolean): Plan {
         if (entry.windowStart?.let { now - it in 0 until COMMAND_CATALOG_TTL_MS } != true) { entry.windowStart = now; entry.failedAttempts = 0 }
-        fetching[key] = now
+        fetching[key] = now to fresh
         return Plan.Fetch
     }
 

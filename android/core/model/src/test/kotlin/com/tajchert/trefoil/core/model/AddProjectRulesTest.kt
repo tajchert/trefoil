@@ -3,6 +3,7 @@ package com.tajchert.trefoil.core.model
 import com.tajchert.trefoil.core.model.AddProjectRules as R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -55,6 +56,8 @@ class AddProjectRulesTest {
         assertEquals("git@github.com:o/r.git", R.normalizePastedCloneUrl("git  clone git@github.com:o/r.git"))
         assertEquals("https://github.com/octocat/Hello-World.git", R.normalizePastedCloneUrl("gh repo clone octocat/Hello-World"))
         assertEquals("https://github.com/octocat_acme/notes.git", R.normalizePastedCloneUrl("gh repo clone octocat_acme/notes"))
+        // JavaScript's `\s` counts NBSP and Unicode spaces.
+        assertEquals(url, R.normalizePastedCloneUrl("git\u00a0clone\u3000$url"))
         listOf("git clone --depth 1 $url", "gh repo clone $url folder", "git clone demo.git", "gh repo clone _org/repo")
             .forEach { assertEquals(it, R.normalizePastedCloneUrl(it)) }
     }
@@ -118,6 +121,7 @@ class AddProjectRulesTest {
             .forEach { assertEquals(it, spaced, R.resolvePathError(it, windowsHost = false)) }
         assertNull(R.resolvePathError("/srv/demo ", windowsHost = false))
         assertNull(R.resolvePathError("/workspace/demo /child/", windowsHost = false))
+        listOf("demo /..", "/workspace/demo /..", "./demo /../").forEach { assertNotEquals(it, spaced, R.resolvePathError(it, windowsHost = false)) }
         assertEquals("app", R.titleFromPath("/home/me/app/"))
         assertEquals("app", R.titleFromPath("C:\\code\\app"))
         assertEquals("/", R.titleFromPath("/"))

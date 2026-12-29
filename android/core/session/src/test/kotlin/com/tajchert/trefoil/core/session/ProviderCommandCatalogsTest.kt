@@ -106,13 +106,29 @@ class ProviderCommandCatalogsTest {
         val request = CompletableDeferred<ProviderCommandCatalog?>()
         cache.started("claude", "/repo", basis, request)
         assertEquals(ProviderCommandCatalogs.Plan.Join(request), cache.plan("claude", "/repo", basis, false))
-        assertEquals(ProviderCommandCatalogs.Plan.Join(request), cache.plan("claude", "/repo", basis, fresh = true))
         // The basis changed while it flew: its answer goes to its callers, not into the new entry.
         val changed = buildJsonObject { put("enabled", false) }
         assertEquals(ProviderCommandCatalogs.Plan.Fetch, cache.plan("claude", "/repo", changed, false))
         assertEquals(held(catalog()), cache.finished("claude", "/repo", request, snapshot(1_000L)))
         assertNull(cache.peek("claude", "/repo", changed))
         assertNull(cache.peek("claude", "/repo", basis))
+    }
+
+    @Test fun aFreshRequestReplacesAPlainOneAndKeepsItsOwnResult() {
+        val cache = ProviderCommandCatalogs { 1_000L }
+        fun start(fresh: Boolean): CompletableDeferred<ProviderCommandCatalog?> {
+            assertEquals(ProviderCommandCatalogs.Plan.Fetch, cache.plan("claude", "/repo", basis, fresh))
+            return CompletableDeferred<ProviderCommandCatalog?>().also { cache.started("claude", "/repo", basis, it) }
+        }
+        val plain = start(fresh = false)
+        val forced = start(fresh = true)
+        // Both kinds of caller join the fresh one.
+        assertEquals(ProviderCommandCatalogs.Plan.Join(forced), cache.plan("claude", "/repo", basis, false))
+        assertEquals(ProviderCommandCatalogs.Plan.Join(forced), cache.plan("claude", "/repo", basis, fresh = true))
+        val newer = catalog(name = "newer")
+        assertEquals(held(newer), cache.finished("claude", "/repo", forced, CommandCatalogSnapshot(newer, 1_000L)))
+        assertEquals(held(newer), cache.finished("claude", "/repo", plain, snapshot(500L)))
+        assertEquals(newer, cache.peek("claude", "/repo", basis))
     }
 
     @Test fun evictingAnEntryNeverDuplicatesItsInFlightRequest() {

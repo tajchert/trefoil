@@ -171,8 +171,9 @@ class ServerUpdateController(
         val environmentId = checked.environmentId
         val maintenance = maintenance.value
         if (updating != null || liveEnvironmentId() != environmentId || maintenance?.environmentId != environmentId || !maintenance.canSelfUpdate) return
-        if (target in maintenance.refusedUpdates) return
         val from = checked.check.fromVersion
+        // Refused since it was offered: say why rather than ignore the tap.
+        maintenance.refusedUpdates[target]?.let { fail(environmentId, from, target, it); return }
         updating = environmentId
         _state.value = ServerUpdateViewState(ServerUpdateState.Running(environmentId, ServerUpdateStage.Downloading, from, target))
         resuming = scope.launch {

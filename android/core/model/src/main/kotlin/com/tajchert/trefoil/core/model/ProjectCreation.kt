@@ -73,15 +73,20 @@ object AddProjectRules {
     /** T3 default source control host: offered unless switched off. */
     const val DEFAULT_PROVIDER = "github"
     private const val UNAVAILABLE_HINT = "Provider status unavailable. Open Source Control settings and rescan."
+    /**
+     * The characters JavaScript's `\s` matches, for use inside a class: upstream counts Unicode spaces and NBSP, while `\s`
+     * here is ASCII on the JVM and differs on Android's ICU.
+     */
+    private const val JS_SPACE = "\\t\\n\\u000B\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff"
     private val REPOSITORY_SHORTHAND = Regex("^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,37}[A-Za-z0-9-])?/[A-Za-z0-9._-]+(?:\\.git)?$")
     /** `git clone` or `gh repo clone` in front of a single URL, as copied from a README; anything with arguments stays. */
-    private val CLONE_COMMAND = Regex("^(?:git|gh\\s+repo)\\s+clone\\s+(?=(?:https?://|ssh://|git@)[^\\s\"'&;|]+$)")
-    private val GH_CLONE_ARGUMENT = Regex("^gh\\s+repo\\s+clone\\s+(\\S+)$")
+    private val CLONE_COMMAND = Regex("^(?:git|gh[$JS_SPACE]+repo)[$JS_SPACE]+clone[$JS_SPACE]+(?=(?:https?://|ssh://|git@)[^$JS_SPACE\"'&;|]+$)")
+    private val GH_CLONE_ARGUMENT = Regex("^gh[$JS_SPACE]+repo[$JS_SPACE]+clone[$JS_SPACE]+([^$JS_SPACE]+)$")
     private val CHECKOUT_GIT_FOLDER = Regex("(?:^|[/\\\\:])([^/\\\\:]+)[/\\\\]+\\.git[/\\\\]*$")
     private val INCOMPLETE_GITHUB_OWNER_PATH = Regex("^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})/+$")
     private val WINDOWS_DRIVE = Regex("^[a-zA-Z]:([/\\\\]|$)")
-    private val SCP_LIKE_URL = Regex("^(?:[^@/\\s]+@)?(\\[[^\\]@/\\s]+\\]|[^:/\\s\\[\\]]+):(?!//)(.+)$")
-    private val URL_WITH_HOST = Regex("^(?:ssh|https?|git)://(?:[^/\\s]*@)?(\\[[^\\]@/\\s]+\\]|[^@:/\\s]+)(?::\\d+)?/(.+)$", RegexOption.IGNORE_CASE)
+    private val SCP_LIKE_URL = Regex("^(?:[^@/$JS_SPACE]+@)?(\\[[^\\]@/$JS_SPACE]+\\]|[^:/$JS_SPACE\\[\\]]+):(?!//)(.+)$")
+    private val URL_WITH_HOST = Regex("^(?:ssh|https?|git)://(?:[^/$JS_SPACE]*@)?(\\[[^\\]@/$JS_SPACE]+\\]|[^@:/$JS_SPACE]+)(?::[0-9]+)?/(.+)$", RegexOption.IGNORE_CASE)
     private val PAGE_URL = Regex("^https?://(?:www\\.)?(github\\.com|gitlab\\.com)/([^?#]+?)/?(?:[?#].*)?$", RegexOption.IGNORE_CASE)
     private val WINDOWS_RESERVED_NAME = Regex("^(con|prn|aux|nul|com[1-9]|lpt[1-9])$")
     private val UNSAFE_SEGMENT = Regex("^\\.{1,2}$|[\\\\:*?\"<>|\\p{Cntrl}]|[ .]$")
@@ -213,7 +218,6 @@ object AddProjectRules {
      * or a dot segment can follow the name.
      */
     private fun endsInWhitespace(path: String): Boolean {
-        if (path.trimEnd('/').lastOrNull()?.isWhitespace() == true) return true
         val names = ArrayDeque<String>()
         path.split('/').forEach { if (it == "..") names.removeLastOrNull() else if (it.isNotEmpty() && it != ".") names.addLast(it) }
         return names.lastOrNull()?.lastOrNull()?.isWhitespace() == true

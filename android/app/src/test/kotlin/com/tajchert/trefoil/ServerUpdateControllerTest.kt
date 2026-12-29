@@ -121,6 +121,7 @@ class ServerUpdateControllerTest {
         r.controller.update(); runCurrent()
         assertTrue(r.client.installs.isEmpty())
         assertEquals(0, r.tracked[0])
+        assertEquals("old launcher", (r.controller.state.value.update as ServerUpdateState.Failed).message)
         r.scope.cancel()
     }
 
