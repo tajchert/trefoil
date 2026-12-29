@@ -620,6 +620,7 @@ internal fun toolActivities(projection: JsonObject, items: List<JsonObject> = pr
             outputTruncated = kind == "command_execution" && "savedOutputPath" in item,
             savedOutputPath = if (kind == "command_execution") item.optionalText("savedOutputPath") else null,
             providerRetry = if (kind == "error") providerRetry(item) else null,
+            toolNonExecutionKind = item.optionalText("toolNonExecutionKind"),
             detailsOmitted = fileDetailsOmitted(item),
             fileName = item.optionalText("fileName"), diffStr = item.detailText("diffStr") ?: item.objects("changes").mapNotNull { it.detailText("diffStr") }.takeIf { it.isNotEmpty() }?.joinToString("\n\n"),
             oldStr = item.detailText("oldStr"), newStr = item.detailText("newStr"),

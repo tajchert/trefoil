@@ -47,6 +47,18 @@ class WorkLogPresentationTest {
         assertEquals(WorkIcon.Edit, summarizeWorkGroup(listOf(edit("a.kt"), edit("b.kt"))).icon)
     }
 
+    @Test fun editsAndCommandsThatDidNotHappenAreNotCounted() {
+        fun edit(file: String, status: String) = edit(file).copy(status = status)
+        fun label(vararg activities: ToolActivity) = summarizeWorkGroup(activities.toList()).label
+        assertEquals("Tried to change 2 files", label(edit("a", "failed"), edit("b", "declined"), edit("a", "failed")))
+        assertEquals("Changed 1 file", label(edit("a", "failed"), edit("b", "failed"), edit("a", "completed")))
+        assertEquals("Changed 3 files", label(edit("a", "running"), edit("b", "stopped"), edit("c", "")))
+        assertEquals("Tried to change 1 file", singleWorkLabel(edit("a", "failed")))
+        assertEquals("Tried to run 1 command", label(command(status = "failed", exitCode = null).copy(toolNonExecutionKind = "user-rejected")))
+        assertEquals("Ran 1 command", label(command(status = "failed", exitCode = 1), command(status = "declined", exitCode = null)))
+        assertTrue(summarizeWorkGroup(listOf(edit("a", "failed"))).hasFailure)
+    }
+
     @Test fun htmlPreviewPhrasingFollowsCompletedCalls() {
         assertEquals("Previewed 2 HTML pages", summarizeWorkGroup(listOf(preview(), preview())).label)
         assertEquals("Previewed 1 HTML page", summarizeWorkGroup(listOf(preview(), preview("failed"))).label)
@@ -206,7 +218,7 @@ class WorkLogPresentationTest {
     @Test fun commandsThatDidNotRunAreNotLabelledAsDone() {
         assertEquals("Declined cat", workEntryLabel(command(input = "cat a.txt", status = "declined", exitCode = null)))
         assertEquals("Stopped gradlew", singleWorkLabel(command(status = "interrupted", exitCode = null)))
-        assertEquals("Ran 1 command", summarizeWorkGroup(listOf(command(input = "cat a.txt", status = "declined", exitCode = null))).label)
+        assertEquals("Tried to run 1 command", summarizeWorkGroup(listOf(command(input = "cat a.txt", status = "declined", exitCode = null))).label)
     }
 
     @Test fun liveCommandsShowTheDescriptionButKeepAFailureVerb() {

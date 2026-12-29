@@ -98,7 +98,7 @@ internal fun summarizeWorkGroup(activities: List<ToolActivity>): WorkGroupSummar
     tools.forEach { buckets.getOrPut(it.workAction) { mutableListOf() } += it }
     val summaries = buckets.entries.mapIndexed { index, (action, entries) -> Triple(index, action, entries) }
     val selected = summaries.sortedWith(compareBy({ it.second.priority }, { it.first })).take(2).sortedBy { it.first }
-    val labels = selected.map { (_, action, entries) -> actionLabel(action, entries) }.toMutableList()
+    val labels = selected.map { (_, action, entries) -> groupActionLabel(action, entries) }.toMutableList()
     val remaining = tools.size - selected.sumOf { it.third.size }
     if (remaining > 0) labels += "Performed $remaining other ${if (remaining == 1) "action" else "actions"}"
     val sentence = labels.mapIndexed { index, label -> if (index == 0) label else label.replaceFirstChar { it.lowercaseChar() } }
@@ -110,6 +110,23 @@ internal fun summarizeWorkGroup(activities: List<ToolActivity>): WorkGroupSummar
         else -> actions.first().icon
     }
     return WorkGroupSummary(summary, icon, tools.any { it.displayFailure })
+}
+
+/** A command that exits with an error still ran, so only a declined one, or one marked as never executed, did not happen. */
+private fun ToolActivity.didNotHappen(action: WorkAction): Boolean = when (lifecycle) {
+    Lifecycle.Declined -> true
+    // Claude reports a declined call as failed and marks it with why it never ran.
+    Lifecycle.Failed -> action == WorkAction.Edit || toolNonExecutionKind != null
+    else -> false
+}
+
+/** [actionLabel], but edits and commands count only what happened; when nothing did, the group says it was tried. */
+private fun groupActionLabel(action: WorkAction, entries: List<ToolActivity>): String {
+    if (action != WorkAction.Edit && action != WorkAction.Command) return actionLabel(action, entries)
+    val happened = entries.filterNot { it.didNotHappen(action) }
+    if (happened.isNotEmpty()) return actionLabel(action, happened)
+    val (done, tried) = if (action == WorkAction.Edit) "Changed " to "Tried to change " else "Ran " to "Tried to run "
+    return tried + actionLabel(action, entries).removePrefix(done)
 }
 
 /** Label for a group holding exactly one visible activity (no header): T3 `singleToolCallLabel`, with edits summarised ("Changed 1 file"). */

@@ -125,6 +125,13 @@ class PresentationProjectionTest {
         }
     }
 
+    @Test fun toolNonExecutionKindIsReadWhenTheServerSendsIt() {
+        fun kind(fields: String) =
+            toolActivities(fixture("""{"turnItems":[{"id":"i","type":"command_execution","status":"failed","input":"q"$fields}]}""")).single().toolNonExecutionKind
+        assertNull(kind(""))
+        assertEquals("user-rejected", kind(""","toolNonExecutionKind":"user-rejected""""))
+    }
+
     @Test fun providerRetryIsReadFromErrorItems() {
         fun retry(fields: String, type: String = "error", failureClass: String = "provider_error") =
             toolActivities(fixture("""{"turnItems":[{"id":"i","type":"$type","status":"running","failure":{"class":"$failureClass","message":"Overloaded"}$fields}]}""")).single().providerRetry
