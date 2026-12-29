@@ -128,10 +128,28 @@ internal fun modelPillDescription(model: ModelOption?, explicit: ModelOptionValu
 internal fun modelDriver(model: ModelOption?, providers: List<ProviderInstance>): String? =
     model?.let { m -> providers.firstOrNull { it.instanceId == m.instanceId }?.driver ?: m.instanceId.takeIf { providerMonoIcon(it) != null } }
 
-/** Pill leading icon: the provider mark of [driver], or the generic sparkle while no model or provider is known. */
+/** The account [model] runs on, when the model pill has to say which one; null otherwise. */
+internal fun modelAccount(model: ModelOption?, providers: List<ProviderInstance>): ProviderInstance? =
+    providers.firstOrNull { it.instanceId == model?.instanceId }?.takeIf { showsAccountBadge(it, providers) }
+
+/** [description] with the name of the badged [account], as the badge itself is only initials. */
+internal fun withAccountName(description: String, account: ProviderInstance?): String =
+    if (account == null) description else "$description, ${providerDisplayName(account)}"
+
+/**
+ * Pill leading icon: the provider mark of [driver], or the generic sparkle while no model or provider is known, with the
+ * [account]'s badge in its corner.
+ */
 @Composable
-internal fun ModelPillIcon(driver: String?, size: Dp) {
-    if (driver != null) ProviderMark(driver, null, Modifier.size(size)) else Icon(TfIcons.Sparkle, null, Modifier.size(size))
+internal fun ModelPillIcon(driver: String?, size: Dp, account: ProviderInstance? = null) {
+    val mark = @Composable {
+        if (driver != null) ProviderMark(driver, null, Modifier.size(size)) else Icon(TfIcons.Sparkle, null, Modifier.size(size))
+    }
+    if (account == null) return mark()
+    Box(Modifier.size(size + 4.dp)) {
+        Box(Modifier.align(Alignment.TopStart)) { mark() }
+        AccountBadge(account)
+    }
 }
 
 /** Whether picking [model] leaves the sheet open for effort/Fast choices; [showFast] false means Fast mode has no control. */

@@ -33,6 +33,7 @@ import com.tajchert.trefoil.ui.VoiceDictationUi
 import com.tajchert.trefoil.ui.VoiceSettingsContent
 import com.tajchert.trefoil.ui.dictationTarget
 import com.tajchert.trefoil.core.model.DictationLanguage
+import com.tajchert.trefoil.core.model.ProviderInstance
 import com.tajchert.trefoil.core.session.ComposerDraftKey
 import com.tajchert.trefoil.voice.CredentialCheck
 import com.tajchert.trefoil.voice.DictationController
@@ -396,3 +397,10 @@ fun Conversation_ForkableReply_Light() = ForkableReply(dark = false)
 @Preview(showBackground = true, widthDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 fun Conversation_ForkableReply_Dark() = ForkableReply(dark = true)
+
+/** A second account on the model's driver: the model pill badges the one it runs on. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400)
+@Composable
+fun Composer_AccountBadge_Light() = Composer(fx.chatState().copy(providers = listOf(
+    ProviderInstance("codex", "codex", accentColor = "#2F6FEB"), ProviderInstance("codex_work", "codex", displayName = "Work"))))

@@ -66,24 +66,33 @@ internal fun ProviderMark(driver: String, description: String?, modifier: Modifi
     }
 }
 
+private fun accentColorOf(provider: ProviderInstance): Color? =
+    provider.accentColor?.trim()?.takeIf { Regex("#[0-9a-fA-F]{6}").matches(it) }?.let { Color(android.graphics.Color.parseColor(it)) }
+
+/** An accent colour, or a second account on the same driver, tells which account is meant. */
+internal fun showsAccountBadge(provider: ProviderInstance, catalog: List<ProviderInstance>): Boolean =
+    accentColorOf(provider) != null || catalog.count { it.driver == provider.driver && (!provider.enabled || it.enabled) } > 1
+
+/** The account's initials in the bottom corner of its provider mark. */
+@Composable
+internal fun BoxScope.AccountBadge(provider: ProviderInstance) {
+    val background = accentColorOf(provider) ?: MaterialTheme.colorScheme.surfaceContainerHigh
+    val foreground = if (background.luminance() > .179f) Color.Black else Color.White
+    Text(providerInitials(providerDisplayName(provider)), Modifier.align(Alignment.BottomEnd).background(background, CircleShape).padding(horizontal = 2.dp),
+        fontSize = 7.sp, lineHeight = 9.sp, color = foreground)
+}
+
 @Composable
 internal fun ThreadProviderStack(stack: List<ProviderInstance>, catalog: List<ProviderInstance>) {
     if (stack.isEmpty()) return
     val current = stack.last()
     val displayName = providerDisplayName(current)
-    val accent = current.accentColor?.trim()?.takeIf { Regex("#[0-9a-fA-F]{6}").matches(it) }?.let { Color(android.graphics.Color.parseColor(it)) }
-    val showBadge = accent != null || catalog.count { it.driver == current.driver && (!current.enabled || it.enabled) } > 1
     Row(Modifier.semantics { contentDescription = "Agent: $displayName" }, verticalAlignment = Alignment.CenterVertically) {
         stack.dropLast(1).forEach { provider -> ProviderMark(provider.driver, null, Modifier.size(14.dp).alpha(.3f)) }
         // Fixed slot so the current agent mark lands in the same spot on every row, badge or not.
         Box(Modifier.size(24.dp)) {
             ProviderMark(current.driver, null, Modifier.size(20.dp).alpha(.85f).align(Alignment.Center))
-            if (showBadge) {
-                val background = accent ?: MaterialTheme.colorScheme.surfaceContainerHigh
-                val foreground = if (background.luminance() > .179f) Color.Black else Color.White
-                Text(providerInitials(displayName), Modifier.align(Alignment.BottomEnd).background(background, CircleShape).padding(horizontal = 2.dp),
-                    fontSize = 7.sp, lineHeight = 9.sp, color = foreground)
-            }
+            if (showsAccountBadge(current, catalog)) AccountBadge(current)
         }
     }
 }

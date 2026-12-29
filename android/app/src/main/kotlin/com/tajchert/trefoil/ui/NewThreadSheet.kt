@@ -546,8 +546,9 @@ internal fun NewThreadSheetContent(
             Box {
                 val modelsLoading = modelPickerLoading(state.models, state.connection)
                 val driver = modelDriver(model, state.providers)
-                SheetPill(modelPillLabel(model, explicitOptions, modelsLoading, empty = "No models"), TfIcons.Sparkle, modelPillDescription(model, explicitOptions, modelsLoading), enabled = state.models.isNotEmpty() || modelsLoading,
-                    leading = { ModelPillIcon(driver, 16.dp) }) { modelMenu = true }
+                val account = modelAccount(model, state.providers)
+                SheetPill(modelPillLabel(model, explicitOptions, modelsLoading, empty = "No models"), TfIcons.Sparkle, withAccountName(modelPillDescription(model, explicitOptions, modelsLoading), account), enabled = state.models.isNotEmpty() || modelsLoading,
+                    leading = { ModelPillIcon(driver, 16.dp, account) }) { modelMenu = true }
             }
             if (model != null && reasoning != null) {
                 val choices = reasoning.selectableChoices

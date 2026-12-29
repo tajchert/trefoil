@@ -1390,8 +1390,9 @@ private fun ComposerPickers(state: ClientState, draft: ThreadDraft?, onSetRuntim
             val loading = modelPickerLoading(state.models, state.connection)
             val pillLabel = modelPillLabel(shown, explicit, loading)
             val driver = modelDriver(shown, state.providers)
-            TfPill(pillLabel, { modelOpen = true }, enabled = loading || (enabled && state.models.isNotEmpty()), contentDescription = modelPillDescription(shown, explicit, loading),
-                leading = { ModelPillIcon(driver, 16.dp) })
+            val account = modelAccount(shown, state.providers)
+            TfPill(pillLabel, { modelOpen = true }, enabled = loading || (enabled && state.models.isNotEmpty()),
+                contentDescription = withAccountName(modelPillDescription(shown, explicit, loading), account), leading = { ModelPillIcon(driver, 16.dp, account) })
             if (modelOpen) ModelPickerSheet(
                 models = pickerModels(state.models, model, state.selectedProviderLocked, draft != null), providers = state.providers,
                 current = shown, explicit = explicit, enabled = enabled, dismiss = { modelOpen = false },
