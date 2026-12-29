@@ -4,6 +4,7 @@ import com.tajchert.trefoil.core.model.ModelKey
 import com.tajchert.trefoil.core.model.ModelOption
 import com.tajchert.trefoil.core.model.ModelPreferences
 import com.tajchert.trefoil.core.model.ProviderInstance
+import com.tajchert.trefoil.core.model.straightApostrophes
 
 // ---------- Model catalog presentation (pure, unit-tested) ----------
 
@@ -140,12 +141,12 @@ internal fun buildModelCatalog(models: List<ModelOption>, providers: List<Provid
  * provider name): favourites first, then catalog order (sections, families, newest version first). Empty query gives none.
  */
 internal fun searchModels(models: List<ModelOption>, providers: List<ProviderInstance>, prefs: ModelPreferences, query: String): List<ModelOption> {
-    val tokens = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val tokens = query.lowercase().straightApostrophes().split(Regex("\\s+")).filter { it.isNotEmpty() }
     if (tokens.isEmpty()) return emptyList()
     val catalog = buildModelCatalog(models, providers, prefs, null)
     val ordered = catalog.favorites + catalog.sections.flatMap { s -> s.families.flatMap { it.versions } }
     return ordered.distinctBy { ModelKey.of(it) }.filter { m ->
-        val fields = listOfNotNull(m.label, m.model, m.shortName, parseName(m).name, instanceHeader(m.instanceId, providers)).map { it.lowercase() }
+        val fields = listOfNotNull(m.label, m.model, m.shortName, parseName(m).name, instanceHeader(m.instanceId, providers)).map { it.lowercase().straightApostrophes() }
         tokens.all { t -> fields.any { t in it } }
     }
 }

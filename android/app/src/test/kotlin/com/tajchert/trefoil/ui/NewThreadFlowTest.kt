@@ -106,6 +106,7 @@ class NewThreadFlowTest {
         assertEquals(listOf("Gamma", "Zeta", "alpha", "Beta"), ordered.map { it.title })
         assertEquals(listOf("alpha", "Beta"), searchProjects(ordered, "alp").map { it.title })
         assertEquals(listOf("Beta"), searchProjects(ordered, "be tools").map { it.title })
+        assertEquals(listOf("q"), searchProjects(listOf(Project("q", "Dad\u2019s app")), "dad's").map { it.id })
         assertEquals("work/trefoil", shortProjectPath("/Users/me/work/trefoil/"))
     }
 

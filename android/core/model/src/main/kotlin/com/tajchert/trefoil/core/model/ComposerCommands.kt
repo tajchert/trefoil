@@ -240,7 +240,7 @@ private val COMBINING_DIACRITIC = Regex("""[\u0300-\u036f]""")
 
 /**
  * T3 `foldSearchText` (packages/shared/src/path.ts): lowercases and folds accented Latin letters ("Zażółć" -> "zazolc"),
- * leaving marks on other scripts intact. A final ς reads as σ.
+ * leaving marks on other scripts intact. A final ς reads as σ, a curly apostrophe as a straight one.
  */
 private fun foldSearchText(text: String): String {
     if (text.all { it.code < 128 }) return text.lowercase()
@@ -250,11 +250,13 @@ private fun foldSearchText(text: String): String {
             Normalizer.normalize(plain, Normalizer.Form.NFKD).replace(COMBINING_DIACRITIC, "")
         }
         .replace('ς', 'σ')
+        .straightApostrophes()
 }
 
 /** Whether [name] is [query] as typed, accents included: "/résumé" typed in full ranks above "/resume". */
 private fun isExactName(name: String, query: String): Boolean =
-    Normalizer.normalize(name.lowercase(), Normalizer.Form.NFC) == Normalizer.normalize(query.lowercase(), Normalizer.Form.NFC)
+    Normalizer.normalize(name.lowercase().straightApostrophes(), Normalizer.Form.NFC) ==
+        Normalizer.normalize(query.lowercase().straightApostrophes(), Normalizer.Form.NFC)
 
 private fun slashMenuItems(typed: String, commands: List<ProviderSlashCommand>, skills: List<ProviderSkill>, context: ComposerMenuContext): List<ComposerMenuItem> {
     val query = foldSearchText(typed)
@@ -286,16 +288,17 @@ private fun skillMenuItems(rawQuery: String, skills: List<ProviderSkill>): List<
     val enabled = userInvocableSkills(skills)
     var leading = rawQuery.trim()
     while (leading.isNotEmpty() && isCurrencySymbol(leading.codePointAt(0))) leading = leading.substring(Character.charCount(leading.codePointAt(0)))
-    val query = leading.lowercase()
+    fun fold(text: String) = text.lowercase().straightApostrophes()
+    val query = fold(leading)
     if (query.isEmpty()) return enabled.take(SKILL_MENU_LIMIT).map(ComposerMenuItem::Skill)
     data class Ranked(val skill: ProviderSkill, val score: Int, val tieBreaker: String)
     return enabled.mapNotNull { skill ->
-        val label = (skill.displayName ?: skill.name).lowercase()
+        val label = fold(skill.displayName ?: skill.name)
         listOfNotNull(
-            scoreQueryMatch(skill.name.lowercase(), query, 0, 2, 4, 6, fuzzyBase = 100, boundaryMarkers = NAME_BOUNDARIES),
+            scoreQueryMatch(fold(skill.name), query, 0, 2, 4, 6, fuzzyBase = 100, boundaryMarkers = NAME_BOUNDARIES),
             scoreQueryMatch(label, query, 1, 3, 5, 7, fuzzyBase = 110),
-            scoreQueryMatch(skill.shortDescription?.lowercase().orEmpty(), query, 20, 22, 24, 26),
-            scoreQueryMatch(skill.description?.lowercase().orEmpty(), query, 30, 32, 34, 36),
+            scoreQueryMatch(fold(skill.shortDescription.orEmpty()), query, 20, 22, 24, 26),
+            scoreQueryMatch(fold(skill.description.orEmpty()), query, 30, 32, 34, 36),
         ).minOrNull()?.let { Ranked(skill, it, "$label\u0000${skill.name}") }
     }.sortedWith(compareBy<Ranked> { it.score }.thenBy { it.tieBreaker })
         .take(SKILL_MENU_LIMIT)

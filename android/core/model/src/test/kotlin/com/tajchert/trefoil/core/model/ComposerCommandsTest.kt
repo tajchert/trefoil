@@ -262,6 +262,14 @@ class ComposerCommandsTest {
         assertNotNull(scoreSlashSkillQuery(ProviderSkill("a", "/", description = "ΟΔΟΣ"), "οδος"))
     }
 
+    @Test fun curlyApostrophesMatchStraightOnes() {
+        val named = ProviderCommandCatalog("claude", "/repo", listOf(ProviderSlashCommand("dad's")),
+            listOf(ProviderSkill("notes", "/a", description = "Read Dad\u2019s notes")))
+        val typed = start.copy(offersModel = false, offersSideChat = false)
+        assertEquals(listOf("pcmd:dad's", "skill:notes"), keys(composerMenuItems(slash("dad\u2019s"), named, typed)))
+        assertEquals(listOf("skill:notes"), keys(composerMenuItems(ComposerTrigger(ComposerTriggerKind.Skill, "dad's", 0, 6), named, typed)))
+    }
+
     @Test fun anExactNameTypedWithAccentsStillRanksFirst() {
         val twins = ProviderCommandCatalog(
             "claude", "/repo", listOf(ProviderSlashCommand("resume"), ProviderSlashCommand("résumé")),

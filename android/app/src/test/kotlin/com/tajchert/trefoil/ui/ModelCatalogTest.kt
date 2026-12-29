@@ -168,6 +168,8 @@ class ModelCatalogTest {
         assertEquals(listOf("gpt-6.2-sol", "gpt-6.1-sol"), searchModels(models, providers, none, "GPT SOL").map { it.model })
         assertEquals(listOf("gpt-6.2-sol", "gpt-6.1-sol"), searchModels(models, providers, none, "  sol   gpt ").map { it.model })
         assertTrue(searchModels(models, providers, none, "sol haiku").isEmpty())
+        val curly = listOf(m("p", "slug-a", "Dad\u2019s model"))
+        assertEquals(listOf("slug-a"), searchModels(curly, emptyList(), none, "dad's").map { it.model })
     }
 
     @Test fun searchMatchesSlugShortNameAndProviderName() {

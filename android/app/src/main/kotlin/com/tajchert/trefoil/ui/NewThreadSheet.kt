@@ -133,11 +133,12 @@ internal fun projectsByRecentActivity(projects: List<Project>, activity: Map<Str
  * three ranks: title starts with the query, title contains every term, then the rest (path matches).
  */
 internal fun searchProjects(projects: List<Project>, query: String): List<Project> {
-    val q = query.trim()
+    val q = query.trim().straightApostrophes()
     if (q.isEmpty()) return projects
     val terms = q.split(Regex("\\s+"))
-    return projects.filter { p -> terms.all { p.title.contains(it, ignoreCase = true) || p.path.contains(it, ignoreCase = true) } }
-        .sortedBy { p -> when { p.title.startsWith(q, ignoreCase = true) -> 0; terms.all { p.title.contains(it, ignoreCase = true) } -> 1; else -> 2 } }
+    fun has(text: String, term: String) = text.straightApostrophes().contains(term, ignoreCase = true)
+    return projects.filter { p -> terms.all { has(p.title, it) || has(p.path, it) } }
+        .sortedBy { p -> when { p.title.straightApostrophes().startsWith(q, ignoreCase = true) -> 0; terms.all { has(p.title, it) } -> 1; else -> 2 } }
 }
 
 /** Index in [ClientState.models] of the model a stored draft may bring back; -1 when it is gone or may not be a default. */

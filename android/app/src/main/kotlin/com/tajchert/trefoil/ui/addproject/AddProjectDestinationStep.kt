@@ -87,7 +87,7 @@ internal fun FolderBrowser(
         }
         if (browse.loading && browse.result == null) Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.Center) { WorkingSpinner(color = c.muted) }
         val filter = browseFilterOf(path, windows).takeIf { !it.equals(pinnedName, ignoreCase = windows) }.orEmpty()
-        val entries = browse.result?.entries.orEmpty().filter { it.name.startsWith(filter, ignoreCase = true) && (filter.startsWith(".") || !it.name.startsWith(".")) }
+        val entries = browse.result?.entries.orEmpty().filter { it.name.straightApostrophes().startsWith(filter.straightApostrophes(), ignoreCase = true) && (filter.startsWith(".") || !it.name.startsWith(".")) }
         entries.take(MAX_BROWSE_ROWS).forEach { entry ->
             FolderRow(entry.name, "Open ${entry.name}", TfIcons.Folder, enabled) {
                 onPath(pickedDirectory(directory, entry.name, pinnedName, windows))
