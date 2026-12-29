@@ -461,6 +461,20 @@ fun TrefoilApp(
                 else snackbar.showSnackbar("Could not open that thread")
             }
         }
+        // A thread link in the conversation opens on the machine it is read from; nothing else is ever launched for it.
+        val followThreadLink by rememberUpdatedState<(ThreadLink) -> Unit> { link ->
+            val owner = state.environment?.id
+            val ids = link.threadIds
+            val known = ids.firstNotNullOfOrNull { id -> state.threads.firstOrNull { it.id == id } }
+            if (owner == null || (link.environmentId != null && link.environmentId != owner)) uiScope.launch { snackbar.showSnackbar("That thread is on another machine") }
+            else if (known?.archived == true) uiScope.launch { snackbar.showSnackbar("That thread is archived") }
+            else uiScope.launch {
+                // A slim shell leaves older threads out, so the server is asked before giving up.
+                if (ids.any { issues.onOpenThread(owner, it) }) { navigate(ShellDestination.Threads); onClosePortBrowser(); showThread = true }
+                else snackbar.showSnackbar("Could not open that thread")
+            }
+        }
+        val threadLinks = remember<(ThreadLink) -> Unit> { { followThreadLink(it) } }
         val shellThreadIds = remember(state.threads, state.shellLive, state.connection, state.selectedThreadId, state.familiesRead) { completeShellThreadIds(state) }
         val roster = remember(state.runs, state.subagents, shellThreadIds) { if (state.subagents.isEmpty()) null else subagentRoster(state.runs, state.subagents, shellThreadIds) }
         val pill = remember(roster) { roster?.let { subagentPill(it) } }
@@ -836,7 +850,7 @@ fun TrefoilApp(
                         .then(if (twoPane) Modifier.paneGroup(detailPaneTitle(destination, detailTitle), PaneOrder.Detail).then(trackFocus(PaneFocus.Conversation)) else Modifier)) {
                         if (!twoPane || split) ConnectionBanner(shellState, onReconnect, signInRejection = signInRejection, pairAgain = pairAgain)
                         Box(Modifier.weight(1f)) {
-                            CompositionLocalProvider(LocalTimelineFoldMemo provides timelineFolds, LocalChangesEntry provides changesEntry, LocalFileLinks provides fileLinks) { conversationState.SaveableStateProvider("${state.environment?.id}:${if (draft != null) draftComposerKey(draft) else state.selectedThreadId}") {
+                            CompositionLocalProvider(LocalTimelineFoldMemo provides timelineFolds, LocalChangesEntry provides changesEntry, LocalFileLinks provides fileLinks, LocalThreadLinks provides threadLinks) { conversationState.SaveableStateProvider("${state.environment?.id}:${if (draft != null) draftComposerKey(draft) else state.selectedThreadId}") {
                                 if (twoPane && draft == null && state.selectedThreadId == null) EmptyDetail(
                                     needsYou = if (state.connection == ConnectionStatus.Connected) needsYouThreads else emptyList(),
                                     newThreadEnabled = navModel.entries.newThreadEnabled, onOpenThread = select, onNewThread = { creatingProject = null; creating = true },

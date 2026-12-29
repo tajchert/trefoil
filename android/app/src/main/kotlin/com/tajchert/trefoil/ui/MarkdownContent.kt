@@ -324,18 +324,20 @@ internal object MarkdownParseCache {
 }
 
 private const val INLINE_IMAGE_ALT = 13
+/** What a URL written on its own starts with: the web, or a T3 thread link. */
+private const val URL_START = "(?:https?://|t3-thread://v[12]/)"
+private const val BARE_URL = "(?<![\\w/])$URL_START[^\\s<>`]+"
 private val inlineRegex = Regex(
     "\\\\([\\\\`*_{}\\[\\]()#+\\-.!|~>])" +                      // 1 escape
         "|`([^`]+)`" +                                            // 2 code
         "|\\[((?:[^\\[\\]]|\\[[^\\]]*])+)]\\(\\s*([^)\\s]+)(?:\\s+\"[^\"]*\")?\\s*\\)" + // 3,4 link
-        "|<(https?://[^\\s<>]+)>|((?<![\\w/])https?://[^\\s<>`]+)" + // 5,6 autolink, bare URL
+        "|<($URL_START[^\\s<>]+)>|($BARE_URL)" +                    // 5,6 autolink, bare URL
         "|\\*\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*\\*" +                // 7 bold italic
         "|\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*|(?<!\\w)__(?=\\S)(.+?)(?<=\\S)__(?!\\w)" + // 8,9 bold
         "|~~(?=\\S)(.+?)(?<=\\S)~~" +                              // 10 strike
         "|\\*(?=\\S)([^*]+?)(?<=\\S)\\*|(?<!\\w)_(?=\\S)([^_]+?)(?<=\\S)_(?!\\w)" + // 11,12 italic
         "|$MARKDOWN_IMAGE")                                        // 13 alt, 14-16 destination
 
-private const val BARE_URL = "(?<![\\w/])https?://[^\\s<>`]+"
 private val bareUrlRegex = Regex(BARE_URL, RegexOption.IGNORE_CASE)
 
 /** Drops sentence punctuation, markdown markers and unbalanced closers a bare URL match swallowed. */
@@ -351,7 +353,7 @@ internal fun trimBareUrl(raw: String): String {
     return raw.substring(0, end)
 }
 
-/** Ranges of bare http(s) URLs in plain text. */
+/** Ranges of bare http(s) and thread link URLs in plain text. */
 internal fun bareUrlRanges(text: String): List<IntRange> = if (!text.contains("://")) emptyList() else bareUrlRegex.findAll(text).mapNotNull { m ->
     val url = trimBareUrl(m.value)
     if (url.substringAfter("://").isEmpty()) null else m.range.first until m.range.first + url.length
@@ -360,18 +362,32 @@ internal fun bareUrlRanges(text: String): List<IntRange> = if (!text.contains(":
 private fun AnnotatedString.Builder.appendLink(url: String, c: TrefoilColors, onLink: (String) -> Unit, content: AnnotatedString.Builder.() -> Unit) =
     withLink(LinkAnnotation.Clickable(url, TextLinkStyles(SpanStyle(color = c.accent)), { onLink(url) })) { content() }
 
+/**
+ * A link to [url]: a thread link opens in the app when [threads] can, a web link goes to [onLink], and anything else (a
+ * `t3-thread:` link nothing here can open) is left as its text.
+ */
+private fun AnnotatedString.Builder.appendUrl(url: String, c: TrefoilColors, threads: ((ThreadLink) -> Unit)?, onLink: (String) -> Unit, content: AnnotatedString.Builder.() -> Unit) {
+    val thread = if (threads != null) parseThreadLink(url) else null
+    when {
+        thread != null -> appendLink(url, c, { threads?.invoke(thread) }, content)
+        isSafeLink(url) -> appendLink(url, c, onLink, content)
+        else -> content()
+    }
+}
+
 /** Plain text (no markdown) with bare URLs made tappable. */
 @Composable
 internal fun rememberLinkified(text: String): AnnotatedString {
     val c = Tf.colors
     val uri = LocalUriHandler.current
-    return remember(text, c) {
+    val threads = LocalThreadLinks.current
+    return remember(text, c, threads) {
         buildAnnotatedString {
             var cursor = 0
             bareUrlRanges(text).forEach { r ->
                 append(text.substring(cursor, r.first))
                 val url = text.substring(r)
-                appendLink(url, c, { runCatching { uri.openUri(it) } }) { append(url) }
+                appendUrl(url, c, threads, { runCatching { uri.openUri(it) } }) { append(url) }
                 cursor = r.last + 1
             }
             append(text.substring(cursor))
@@ -390,31 +406,31 @@ private fun mayHaveInlineMarkup(text: String): Boolean {
     return text.contains("://")
 }
 
-private fun AnnotatedString.Builder.appendInline(text: String, c: TrefoilColors, codeSize: TextUnit, codeBg: Color, files: FileLinks? = null, onLink: (String) -> Unit) {
+private fun AnnotatedString.Builder.appendInline(text: String, c: TrefoilColors, codeSize: TextUnit, codeBg: Color, files: FileLinks? = null, threads: ((ThreadLink) -> Unit)? = null, onLink: (String) -> Unit) {
     if (!mayHaveInlineMarkup(text)) { append(text); return }
     var cursor = 0
     inlineRegex.findAll(text).forEach { m ->
         append(text.substring(cursor, m.range.first))
         val g = m.groups
-        fun inner(s: String) = appendInline(s, c, codeSize, codeBg, files, onLink)
+        fun inner(s: String) = appendInline(s, c, codeSize, codeBg, files, threads, onLink)
         when {
             g[1] != null -> append(g[1]!!.value)
             g[2] != null -> withStyle(SpanStyle(fontFamily = MonoFamily, fontSize = codeSize, background = codeBg)) { append(g[2]!!.value) }
             g[3] != null -> {
                 val url = unwrapLinkDestination(g[4]!!.value)
-                if (isSafeLink(url)) {
-                    appendLink(url, c, onLink) { inner(g[3]!!.value) }
+                if (isSafeLink(url) || parseThreadLink(url) != null) {
+                    appendUrl(url, c, threads, onLink) { inner(g[3]!!.value) }
                 } else {
                     val file = files?.resolve?.invoke(url)
                     // A file link opens in the app; it never reaches [onLink], which hands links to the platform.
                     if (file != null) appendLink(file, c, { files.open(file) }) { inner(g[3]!!.value) } else inner(g[3]!!.value)
                 }
             }
-            g[5] != null -> g[5]!!.value.let { url -> appendLink(url, c, onLink) { append(url) } }
+            g[5] != null -> g[5]!!.value.let { url -> appendUrl(url, c, threads, onLink) { append(url) } }
             g[6] != null -> {
                 // Trimmed punctuation and markers go back to the scanner, so `**https://x**` still closes its bold.
                 val url = trimBareUrl(g[6]!!.value)
-                if (url.substringAfter("://").isEmpty()) append(url) else appendLink(url, c, onLink) { append(url) }
+                if (url.substringAfter("://").isEmpty()) append(url) else appendUrl(url, c, threads, onLink) { append(url) }
                 cursor = m.range.first + url.length
                 return@forEach
             }
@@ -438,7 +454,8 @@ private fun rememberInline(text: String, codeSize: TextUnit = 13.sp, codeBg: Col
     val c = Tf.colors
     val uri = LocalUriHandler.current
     val files = LocalFileLinks.current
-    return remember(text, c, codeSize, codeBg, files) { buildAnnotatedString { appendInline(text, c, codeSize, codeBg, files) { runCatching { uri.openUri(it) } } } }
+    val threads = LocalThreadLinks.current
+    return remember(text, c, codeSize, codeBg, files, threads) { buildAnnotatedString { appendInline(text, c, codeSize, codeBg, files, threads) { runCatching { uri.openUri(it) } } } }
 }
 
 @Composable
