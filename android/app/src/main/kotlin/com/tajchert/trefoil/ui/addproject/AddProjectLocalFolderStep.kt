@@ -23,7 +23,8 @@ internal fun AddProjectLocalFolderStep(state: ClientState, flow: AddProjectFlow,
         if (!enabled) return
         val typed = path.text.trim()
         val windows = state.addProjectConfig?.windowsHost == true
-        val folder = typed.dropLastWhile { it == '/' || (windows && it == '\\') }
+        // "demo /" keeps its separator: without it the space would be trimmed away, naming the sibling "demo".
+        val folder = typed.dropLastWhile { it == '/' || (windows && it == '\\') }.takeUnless { it.lastOrNull()?.isWhitespace() == true }.orEmpty()
         // "~/", "/" and a drive root keep their separator.
         actions.addFolder(flow.id, folder.takeIf { it.isNotEmpty() && it != "~" && !it.endsWith(":") } ?: typed)
     }

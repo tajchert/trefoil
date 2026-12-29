@@ -46,6 +46,8 @@ internal val PROJECT_CREATION_ERROR_TAGS = setOf(
 )
 
 private fun JsonObject.wireText(key: String): String? = get(key).optionText()
+private fun JsonObject.untrimmedText(key: String): String? =
+    (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
 private fun JsonObject.wireTrue(key: String): Boolean = (get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true
 
 /**
@@ -109,7 +111,8 @@ internal fun browseResult(reply: JsonElement, partialPath: String): BrowseResult
     val row = reply as? JsonObject ?: error("Invalid folder listing")
     val entries = (row["entries"] as? JsonArray).orEmpty().mapNotNull { element ->
         val entry = element as? JsonObject ?: return@mapNotNull null
-        BrowseEntry(entry.wireText("name") ?: return@mapNotNull null, entry.wireText("fullPath") ?: return@mapNotNull null)
+        // Untrimmed: `demo ` and `demo` are different folders.
+        BrowseEntry(entry.untrimmedText("name") ?: return@mapNotNull null, entry.untrimmedText("fullPath") ?: return@mapNotNull null)
     }
     return BrowseResult(row.wireText("parentPath") ?: partialPath, entries)
 }

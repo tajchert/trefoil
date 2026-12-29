@@ -53,6 +53,8 @@ class ProjectCreationSessionTest {
         val f = fixture()
         assertEquals(RepositoryInfo("github", "octo/demo", "https://github.com/octo/demo.git", "git@github.com:octo/demo.git"), repositoryInfo(f["lookupRepository"]))
         assertNull(repositoryInfo(json("""{"provider":"github"}""")))
+        val spaced = browseResult(json("""{"parentPath":"/srv","entries":[{"name":"demo ","fullPath":"/srv/demo "}]}"""), "/srv/")
+        assertEquals("demo " to "/srv/demo ", spaced.entries.single().let { it.name to it.fullPath })
         val browse = browseResult(f.getValue("browse"), "~/code")
         assertEquals("/home/dev/code", browse.parentPath)
         assertEquals(listOf("alpha", "beta"), browse.entries.map { it.name })

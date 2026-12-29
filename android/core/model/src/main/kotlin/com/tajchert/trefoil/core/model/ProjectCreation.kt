@@ -180,6 +180,8 @@ object AddProjectRules {
     fun initialBase(baseDirectory: String): String {
         val trimmed = baseDirectory.trim()
         if (trimmed.isEmpty()) return "~/"
+        // `~\dev` as typed on a Windows host.
+        if (trimmed.startsWith("~\\")) return directoryPath(trimmed.replace('\\', '/'))
         val anchored = trimmed == "~" || trimmed.startsWith("~/") || isAbsolutePath(trimmed) || isExplicitRelativePath(trimmed)
         return directoryPath(if (anchored) trimmed else "~/$trimmed")
     }
@@ -198,10 +200,23 @@ object AddProjectRules {
         val path = input.trim()
         return when {
             path.isEmpty() -> "Enter a project path."
+            !windowsHost && endsInWhitespace(path) ->
+                "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again."
             isWindowsAbsolutePath(path) && !windowsHost -> "Windows-style paths are only supported on Windows environments."
             isExplicitRelativePath(path) -> "Relative paths require an active project in this environment."
             else -> null
         }
+    }
+
+    /**
+     * Project roots are stored trimmed, so a POSIX folder named `demo ` cannot be added without naming its sibling. A separator
+     * or a dot segment can follow the name.
+     */
+    private fun endsInWhitespace(path: String): Boolean {
+        if (path.trimEnd('/').lastOrNull()?.isWhitespace() == true) return true
+        val names = ArrayDeque<String>()
+        path.split('/').forEach { if (it == "..") names.removeLastOrNull() else if (it.isNotEmpty() && it != ".") names.addLast(it) }
+        return names.lastOrNull()?.lastOrNull()?.isWhitespace() == true
     }
 
     /** T3 `inferProjectTitleFromPath`: the last path segment. */
@@ -217,7 +232,8 @@ object AddProjectRules {
     fun newProjectFolderName(name: String): String {
         val folded = java.text.Normalizer.normalize(name.map { LATIN_FOLDS[it] ?: it.toString() }.joinToString(""), java.text.Normalizer.Form.NFKD)
             .replace(Regex("[\\u0300-\\u036f]"), "")
-        val slug = folded.lowercase().replace(Regex("[^a-z0-9]+"), "-").trimStart('-').take(64).trimEnd('-')
+        // Apostrophes join a word: "Dad's" is "dads", not "dad-s".
+        val slug = folded.lowercase().straightApostrophes().replace("'", "").replace(Regex("[^a-z0-9]+"), "-").trimStart('-').take(64).trimEnd('-')
         if (slug.isEmpty()) return "project"
         return if (WINDOWS_RESERVED_NAME.matches(slug)) "$slug-project" else slug
     }
