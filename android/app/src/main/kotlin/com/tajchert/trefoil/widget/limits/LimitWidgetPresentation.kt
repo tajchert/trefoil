@@ -35,15 +35,18 @@ internal fun orderedGauges(providers: List<UsageWidgetProvider>, now: Long): Lis
         )
 
 internal fun limitNotice(provider: UsageWidgetProvider): String =
-    if (provider.limits?.needsUsageAccess == true) WIDGET_USAGE_ACCESS_TEXT
+    if (provider.limits?.asksUsageAccess == true) WIDGET_USAGE_ACCESS_TEXT
+    else if (provider.limits?.needsUsageAccess == true) "Usage access is off"
     else when (provider.limits?.unavailableReason) {
         "unsupported" -> provider.limits.unavailableMessage ?: "No subscription limits"
         else -> provider.limits?.notice ?: "Limits not available"
     }
 
-/** What a widget without gauges says: the usage access ask when any agent waits for it, else the first agent's notice. */
+/** What a widget without gauges says: the usage access ask when any agent waits for it, else the first notice of an agent not turned off. */
 internal fun limitsEmptyNotice(providers: List<UsageWidgetProvider>): String? =
-    providers.firstOrNull { it.limits?.needsUsageAccess == true }?.let(::limitNotice) ?: providers.firstOrNull()?.let(::limitNotice)
+    (providers.firstOrNull { it.limits?.asksUsageAccess == true }
+        ?: providers.firstOrNull { it.limits?.usageAccessDenied != true }
+        ?: providers.firstOrNull())?.let(::limitNotice)
 
 /** Height of one compact limit row (mark, label, meter, percent on one line). */
 internal fun compactLimitRowDp(fontScale: Float): Float = 20f * fontScale.coerceAtLeast(1f)

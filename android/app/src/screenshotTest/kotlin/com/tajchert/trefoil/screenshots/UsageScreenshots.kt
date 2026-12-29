@@ -101,6 +101,17 @@ fun Usage_Cost_Offline_NoMonth() {
     UsageShot(1, usage = cached.copy(reports = cached.reports - UsageRange.Month), offline = true)
 }
 
+/** Usage access turned off for an agent: its card says so and nothing asks again. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 800)
+@Composable
+fun Usage_Access_Denied() = UsageShot(
+    0, providers = UsageFixtures.providers.map {
+        if (it.instanceId != "codex") it
+        else it.copy(usageLimits = it.usageLimits?.copy(windows = emptyList(), needsUsageAccess = true, usageAccessDenied = true))
+    },
+)
+
 // Usage access consent: updated T3 servers read nothing until the user allows it.
 @PreviewTest
 @Preview(showBackground = true, widthDp = 400, heightDp = 800)

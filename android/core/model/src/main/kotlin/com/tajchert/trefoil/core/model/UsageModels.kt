@@ -115,15 +115,20 @@ data class ProviderUsageLimits(
     val unavailableMessage: String? = null,
     /** T3 `needsUsageAccess`: limits need the provider's sign-in and the user has not allowed usage access yet. */
     val needsUsageAccess: Boolean = false,
+    /** T3 `usageAccessDenied`: the user turned usage access off (not merely unanswered), so nothing asks again. */
+    val usageAccessDenied: Boolean = false,
 ) {
+    /** Limits wait for an answer the user has not given yet. */
+    val asksUsageAccess: Boolean get() = needsUsageAccess && !usageAccessDenied
     /** T3 `limitsNotice`. */
-    val notice: String? get() = if (needsUsageAccess) USAGE_ACCESS_LIMITS_NOTICE else when (unavailableReason) {
+    val notice: String? get() = if (needsUsageAccess) { if (usageAccessDenied) USAGE_ACCESS_OFF_NOTICE else USAGE_ACCESS_LIMITS_NOTICE } else when (unavailableReason) {
         "unsupported" -> unavailableMessage ?: "This account has no subscription limits."
         "probeFailed" -> unavailableMessage ?: "Could not read limits."
         else -> if (windows.isEmpty()) "No limits reported." else null
     }
 }
 
+const val USAGE_ACCESS_OFF_NOTICE = "Usage access is off."
 const val USAGE_ACCESS_LIMITS_NOTICE = "Allow usage access to show this agent's limits."
 
 enum class UsageFailure { NotConnected, NoPermission, Unsupported, Failed, TimedOut }

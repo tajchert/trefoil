@@ -24,7 +24,8 @@ internal fun providerUsageLimits(value: JsonObject): ProviderUsageLimits? {
         )
     }
     return ProviderUsageLimits(checkedAt, windows, value.obj("unavailable").text("reason"), value.obj("unavailable").text("message"),
-        needsUsageAccess = (value["needsUsageAccess"] as? JsonPrimitive)?.booleanOrNull == true)
+        needsUsageAccess = (value["needsUsageAccess"] as? JsonPrimitive)?.booleanOrNull == true,
+        usageAccessDenied = (value["usageAccessDenied"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true)
 }
 
 /** `UsageSummary.accessRequests`: malformed elements are skipped; the folder list is deliberately not read. */

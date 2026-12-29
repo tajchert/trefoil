@@ -20,17 +20,18 @@ fun unansweredUsageAccessRequests(
 ): List<UsageAccessRequest> {
     if (!canAnswer || answers == null) return emptyList()
     val enabled = providers.filter { it.enabled }.associateBy { it.instanceId }
-    val fromLimits = enabled.values.filter { it.usageLimits?.needsUsageAccess == true }
+    val fromLimits = enabled.values.filter { it.usageLimits?.asksUsageAccess == true }
         .map { UsageAccessRequest(it.instanceId, it.driver, it.driver) }
+    val denied = enabled.values.filter { it.usageLimits?.usageAccessDenied == true }.mapTo(HashSet()) { it.instanceId }
     return (requests + fromLimits)
         .distinctBy { it.instanceId }
         // An agent removed or turned off since the scan must not be saved back into settings.
-        .filter { it.instanceId !in answers && it.instanceId in enabled }
+        .filter { it.instanceId !in answers && it.instanceId in enabled && it.instanceId !in denied }
 }
 
-/** True when an enabled instance's limits wait for usage access ([ProviderUsageLimits.needsUsageAccess]). */
+/** True when an enabled instance's limits wait for usage access ([ProviderUsageLimits.asksUsageAccess]). */
 fun anyLimitsNeedUsageAccess(providers: List<ProviderInstance>): Boolean =
-    providers.any { it.enabled && it.usageLimits?.needsUsageAccess == true }
+    providers.any { it.enabled && it.usageLimits?.asksUsageAccess == true }
 
 /** What usage access lets T3 Code read for an agent, as the short note beside its switch. */
 fun usageAccessReadsLabel(driver: String): String = when (driver) {

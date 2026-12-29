@@ -83,6 +83,13 @@ class UsageProjectionTest {
         assertFalse(providerUsageLimits(obj("""{"checkedAt":"now","windows":[],"needsUsageAccess":"yes"}"""))!!.needsUsageAccess)
     }
 
+    @Test fun limitsTellTurnedOffFromUnanswered() {
+        val denied = providerUsageLimits(obj("""{"checkedAt":"now","windows":[],"needsUsageAccess":true,"usageAccessDenied":true}"""))!!
+        assertFalse(denied.asksUsageAccess)
+        assertEquals(USAGE_ACCESS_OFF_NOTICE, denied.notice)
+        assertTrue(providerUsageLimits(obj("""{"checkedAt":"now","windows":[],"needsUsageAccess":true}"""))!!.asksUsageAccess)
+    }
+
     companion object {
         fun obj(value: String) = Json.parseToJsonElement(value).jsonObject
         fun summary(refreshing: Boolean = true) = obj("""{"readAt":"now","sinceDay":"2026-01-01","untilDay":"2026-01-07","timeZone":"UTC",

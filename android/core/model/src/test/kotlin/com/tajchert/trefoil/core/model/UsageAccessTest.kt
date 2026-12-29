@@ -41,6 +41,13 @@ class UsageAccessTest {
         assertEquals("boom", limits.copy(needsUsageAccess = false).notice)
     }
 
+    @Test fun agentsWithUsageTurnedOffAreNotAsked() {
+        val denied = ProviderUsageLimits(checkedAt = "x", needsUsageAccess = true, usageAccessDenied = true)
+        val off = listOf(ProviderInstance("claudeAgent", "claudeAgent", usageLimits = denied))
+        assertTrue(unansweredUsageAccessRequests(true, listOf(claude), emptyMap(), off).isEmpty())
+        assertFalse(anyLimitsNeedUsageAccess(off))
+    }
+
     @Test fun readsLabelNamesWhatTheServerReads() {
         assertEquals("Session history and sign-in", usageAccessReadsLabel("claudeAgent"))
         assertEquals("Usage database and Go key", usageAccessReadsLabel("opencode"))

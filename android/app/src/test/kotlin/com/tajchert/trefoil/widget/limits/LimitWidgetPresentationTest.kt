@@ -80,5 +80,9 @@ class LimitWidgetPresentationTest {
         assertNull(limitsEmptyNotice(emptyList()))
         val plain = needs.copy(limits = needs.limits!!.copy(needsUsageAccess = false))
         assertNotEquals("Allow usage access in Trefoil", limitsEmptyNotice(listOf(plain)))
+        val denied = needs.copy(limits = needs.limits!!.copy(usageAccessDenied = true))
+        assertEquals("Usage access is off", limitNotice(denied))
+        assertEquals("Usage access is off", limitsEmptyNotice(listOf(denied)))
+        assertEquals("No subscription limits", limitsEmptyNotice(listOf(denied, sample.providers.last())))
     }
 }
