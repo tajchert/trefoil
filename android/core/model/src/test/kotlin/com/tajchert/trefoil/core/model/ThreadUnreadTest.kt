@@ -31,6 +31,24 @@ class ThreadUnreadTest {
         assertFalse("read only while the latest run is quiet", done.copy(lastResultAt = "2026-11-12T11:00:00.000Z").hasUnseenCompletion())
     }
 
+    @Test fun aPermissionDenialIsUnseenUntilTheThreadIsOpenedAfterTheRun() {
+        assertFalse(done.copy(lastVisitedAt = null).hasUnseenPermissionDenial())
+        val denied = done.copy(latestRunPermissionDenied = true)
+        assertFalse("visited as it ended", denied.hasUnseenPermissionDenial())
+        assertFalse(denied.copy(lastVisitedAt = "2026-11-12T12:00:00.000Z").hasUnseenPermissionDenial())
+        assertTrue(denied.copy(lastVisitedAt = "2026-11-12T09:00:00.000Z").hasUnseenPermissionDenial())
+        assertTrue("never visited", denied.copy(lastVisitedAt = null).hasUnseenPermissionDenial())
+        assertTrue(denied.copy(lastVisitedAt = "soon").hasUnseenPermissionDenial())
+        assertTrue(denied.copy(latestRunCompletedAt = null).hasUnseenPermissionDenial())
+    }
+
+    @Test fun aDeniedOrFailedRunIsNotParkedOnBackgroundWork() {
+        val held = done.copy(completionHeldBackgroundWork = true)
+        assertTrue(held.parkedOnBackgroundWork)
+        assertFalse(held.copy(status = "failed").parkedOnBackgroundWork)
+        assertFalse(held.copy(latestRunPermissionDenied = true).parkedOnBackgroundWork)
+    }
+
     @Test fun aNullVisitStillTellsACurrentServerFromAnOlderOne() {
         assertTrue(done.tracksVisits)
         assertTrue(done.copy(lastVisitedAt = null, lastVisitedAtPresent = true).tracksVisits)

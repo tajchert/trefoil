@@ -78,6 +78,20 @@ private fun needsYouThreads() = listOf(
     ScreenshotFixtures.thread("t-bare", "Rotate pairing tokens", pendingRequestKind = "approval", updatedMinutesAgo = 20),
 )
 
+/** A run that ended on blocked tool calls asks for the user until the thread is opened, also while its background work goes on. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 420)
+@Composable
+fun ThreadList_PermissionDenied_Light() {
+    PinnedTheme(darkTheme = false) { ThreadList(ScreenshotFixtures.connectedState(deniedThreads()), select = {}, create = {}) }
+}
+
+private fun deniedThreads() = listOf(
+    ScreenshotFixtures.thread("t-denied", "Clean up old release branches", status = "completed", updatedMinutesAgo = 4, latestMessage = "I could not delete the remote branches.", branch = "chore/branches")
+        .copy(latestRunId = "r1", latestRunCompletedAt = ScreenshotFixtures.ago(4), lastVisitedAt = ScreenshotFixtures.ago(30), latestRunPermissionDenied = true, completionHeldBackgroundWork = true),
+    ScreenshotFixtures.thread("t-seen", "Tidy the release notes", status = "completed", updatedMinutesAgo = 90, latestMessage = "Notes are updated."),
+)
+
 /** Unsent prompts: a "Drafts" block above the threads, and a thread with an unsent reply shows a pencil "Draft:" preview. */
 private fun draftsUi(): ComposerDraftUi {
     val env = ScreenshotFixtures.workstation.id

@@ -7,6 +7,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ThreadPresentationTest {
+    @Test fun blockedToolCallsNeedTheUserUntilTheThreadIsOpened() {
+        val denied = ThreadSummary("d", "p", "D", "completed", latestRunId = "r", latestRunCompletedAt = "2026-12-01T11:30:00Z",
+            latestRunPermissionDenied = true, lastVisitedAt = "2026-12-01T11:00:00Z")
+        val seen = denied.copy(lastVisitedAt = "2026-12-01T12:00:00Z")
+        listOf(false, true).forEach { held ->
+            listOf(denied, denied.copy(lastVisitedAt = null), denied.copy(status = "idle")).forEach {
+                val row = it.copy(completionHeldBackgroundWork = held)
+                assertEquals(ThreadIndicator("Needs you", "input"), threadIndicator(row))
+                assertFalse(threadIsWorking(row))
+                assertEquals(RowMark.None, threadRowMark(row))
+                val shelves = threadShelves(listOf(row))
+                assertEquals("Needs you", threadSections(shelves).single().title)
+                assertEquals(1, threadFilterCounts(shelves)[ThreadFilter.NeedsYou])
+            }
+            val row = seen.copy(completionHeldBackgroundWork = held)
+            assertEquals("ready", threadIndicator(row).kind)
+            assertEquals("Recent", threadSections(threadShelves(listOf(row))).single().title)
+        }
+        assertEquals("working", threadIndicator(denied.copy(activityRunStatus = "running")).kind)
+        assertEquals("error", threadIndicator(denied.copy(status = "failed")).kind)
+        assertEquals("Needs approval", threadIndicator(denied.copy(pendingRequestKind = "approval")).label)
+    }
+
     @Test fun fullWireShapedRosterMatchesDesktopCountsWithoutListingChildrenOrSideChats() {
         val rows = (0 until 3).map { ThreadSummary("open-$it", "p", "Open $it", relationshipToParent = if (it == 2) "fork" else null, parentThreadId = if (it == 2) "open-0" else null) } +
             (0 until 2).map { ThreadSummary("working-$it", "p", "Work $it", "running", latestRunId = "run-$it") } +

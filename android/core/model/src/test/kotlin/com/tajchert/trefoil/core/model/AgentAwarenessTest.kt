@@ -164,6 +164,28 @@ class AgentAwarenessTest {
 
     private fun AgentAlertStep.kinds() = alerts.map { it.threadId to it.kind }
 
+    @Test fun blockedToolCallsAlertAsInputAndStayUntilTheThreadIsOpened() {
+        val at = "1970-01-01T00:00:01Z"
+        val denied = thread("a", "completed").copy(latestRunId = "r", latestRunCompletedAt = at, latestRunPermissionDenied = true,
+            completionHeldBackgroundWork = true, monitorHoldsWakeCompletion = true)
+        val due = 1_000 + AGENT_COMPLETION_CONFIRM_MS
+        val steps = run(0L to listOf(thread("a", "running")), 1_000L to listOf(denied), due to listOf(denied), due + 1 to listOf(denied),
+            due + 2 to listOf(denied.copy(lastVisitedAt = "1970-01-01T00:01:00Z")))
+        assertEquals(emptyList<Any>(), steps[1].kinds())
+        assertEquals(listOf("a" to Input), steps[2].kinds())
+        assertEquals(emptyList<Any>(), steps[3].kinds()); assertEquals(emptySet<String>(), steps[3].clear)
+        assertEquals(emptyList<Any>(), steps[4].kinds()); assertEquals("opened", setOf("a"), steps[4].clear)
+        // A reconnect keeps it, a new run clears it, and a real request still alerts over it.
+        val offline = agentAlertStep(steps[3].track, env, false, false, listOf(denied), due + 2).track
+        assertEquals(emptySet<String>(), agentAlertStep(offline, env, true, true, listOf(denied), due + 3).clear)
+        assertEquals(setOf("a"), run(due + 2 to listOf(thread("a", "running").copy(latestRunId = "r2")), start = steps[3].track).single().clear)
+        val asked = run(due + 2 to listOf(denied.copy(pendingRequestKind = "user_input", pendingRequestId = "q")), start = steps[3].track).single()
+        assertEquals(listOf("a" to Input), asked.kinds()); assertEquals(setOf("a"), asked.clear)
+        // Opened before the completion confirmed: only a finished run is left to tell.
+        assertEquals(listOf("a" to Finished), run(due to listOf(denied.copy(lastVisitedAt = at)), start = steps[1].track).single().kinds())
+        assertNull("settled", phase(denied.copy(settledOverride = "settled")))
+    }
+
     @Test fun aSideChatAnnouncesItsResultButNotItsWaits() {
         fun side(status: String, request: String? = null) = thread("side", status).copy(
             parentThreadId = "parent", relationshipToParent = "fork", sideChat = true, pendingRequestKind = request,

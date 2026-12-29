@@ -50,6 +50,14 @@ class ThreadActionsTest {
         assertTrue(applyThreadSummaryPatch(older, Json.parseToJsonElement("""{"lastVisitedAt":null}""").jsonObject).tracksVisits)
         assertTrue(threadSummary(Json.parseToJsonElement("""{"id":"row","projectId":"p","title":"T","status":"idle","lastVisitedAt":null}""").jsonObject).tracksVisits)
     }
+    @Test fun permissionDenialParsesAndPatches() {
+        fun json(text: String) = Json.parseToJsonElement(text).jsonObject
+        assertFalse(threadSummary(json("""{"id":"row","projectId":"p","title":"T"}""")).latestRunPermissionDenied)
+        val denied = threadSummary(json("""{"id":"row","projectId":"p","title":"T","latestRunPermissionDenied":true}"""))
+        assertTrue(denied.latestRunPermissionDenied)
+        assertTrue("An omitted key keeps it", applyThreadSummaryPatch(denied, json("""{"title":"U"}""")).latestRunPermissionDenied)
+        assertFalse(applyThreadSummaryPatch(denied, json("""{"latestRunPermissionDenied":false}""")).latestRunPermissionDenied)
+    }
     @Test fun indefiniteSnoozeUsesT3SentinelAndLabelsInfinity() {
         val target = ThreadTarget("env", "row")
         assertEquals("9999-12-31T23:59:59.000Z", INDEFINITE_SNOOZE_UNTIL)

@@ -168,7 +168,8 @@ fun agentAlertStep(
         fun holdCompletion(firstSeen: Long, run: String) {
             if (now >= firstSeen + AGENT_COMPLETION_CONFIRM_MS) {
                 working = false
-                if (terminalIsFresh(row, now)) kind = AgentAlertKind.Finished
+                // A run that ended on blocked tool calls alerts like a finished one, but asks for the user.
+                if (terminalIsFresh(row, now)) kind = if (row.hasUnseenPermissionDenial()) AgentAlertKind.Input else AgentAlertKind.Finished
             } else { pending[id] = firstSeen; pendingRuns[id] = run }
         }
 
@@ -289,12 +290,17 @@ private fun attentionOf(row: ThreadSummary, child: WaitingChild?, phase: Awarene
     return AgentAttention(kind, requestId)
 }
 
-/** A finished or failed alert applies only to the run in [alertedRun] (unknown: any run); [row] is the thread now, if listed. */
+/**
+ * A finished or failed alert applies only to the run in [alertedRun] (unknown: any run); [row] is the thread now, if listed.
+ * An input alert with a run instead of a request is about that run's blocked tool calls, until the user opens the thread.
+ */
 private fun alertStillApplies(
     kind: AgentAlertKind, alertedFor: AgentAttention?, phase: AwarenessPhase?, waiting: AgentAttention?, alertedRun: String?,
     row: ThreadSummary?,
 ) = when (kind) {
-    AgentAlertKind.Approval, AgentAlertKind.Input -> waiting != null && (alertedFor ?: AgentAttention(kind, null)).sameAs(waiting)
+    AgentAlertKind.Approval, AgentAlertKind.Input -> if (alertedFor == null && alertedRun != null) {
+        phase == AwarenessPhase.Completed && sameRunAs(alertedRun, row) && row?.hasUnseenPermissionDenial() == true
+    } else waiting != null && (alertedFor ?: AgentAttention(kind, null)).sameAs(waiting)
     AgentAlertKind.Finished -> phase == AwarenessPhase.Completed && sameRunAs(alertedRun, row)
     AgentAlertKind.Failed -> phase == AwarenessPhase.Failed && sameRunAs(alertedRun, row)
 }
@@ -418,7 +424,7 @@ private fun awarenessOf(thread: ThreadSummary, childKind: String?, includeSideCh
         else -> when (runStatus) {
             "preparing", "starting" -> AwarenessPhase.Starting
             "running", "waiting" -> AwarenessPhase.Running
-            "completed" -> if (thread.completionHeldBackgroundWork || thread.monitorHoldsWakeCompletion) AwarenessPhase.Running else AwarenessPhase.Completed
+            "completed" -> if (thread.parkedOnBackgroundWork || (thread.monitorHoldsWakeCompletion && !thread.latestRunPermissionDenied)) AwarenessPhase.Running else AwarenessPhase.Completed
             "failed" -> AwarenessPhase.Failed
             else -> null
         }
@@ -427,7 +433,7 @@ private fun awarenessOf(thread: ThreadSummary, childKind: String?, includeSideCh
     if (thread.delegatedFrom != null && (phase == AwarenessPhase.Completed || phase == AwarenessPhase.Failed)) return null
     // A stopped run, or a scheduled check that said nothing, has no result to announce.
     if (phase == AwarenessPhase.Completed && (thread.latestRunStopRequested || thread.latestRunQuiet)) return null
-    if (thread.settledOverride == "settled" && !thread.completionHeldBackgroundWork &&
+    if (thread.settledOverride == "settled" && !thread.parkedOnBackgroundWork &&
         (phase == AwarenessPhase.Completed || phase == AwarenessPhase.Failed || (phase == AwarenessPhase.Running && runStatus == "completed"))
     ) return null
     if (phase == AwarenessPhase.Completed && snoozedCompletion(thread)) return null

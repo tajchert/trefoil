@@ -102,6 +102,8 @@ data class ThreadSummary(
     val latestRunQuiet: Boolean = false,
     /** T3 shell `lastResultAt`: when the last result before the latest quiet runs came in; read only while [latestRunQuiet]. */
     val lastResultAt: String? = null,
+    /** T3 shell `latestRunPermissionDenied`: the latest run ended on tool calls the provider blocked; see [hasUnseenPermissionDenial]. */
+    val latestRunPermissionDenied: Boolean = false,
     /** Derived from child shells for presentation; never supplied by a shell row, so never cached. */
     @Transient val pendingChildRequestKind: String? = null,
     /** `modelSelection.options` by option id (reasoning effort and so on). Defaults keep old shell caches decodable. */

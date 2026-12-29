@@ -58,7 +58,7 @@ internal val ThreadConnectionKinds = setOf("connecting", "reconnecting", "offlin
  * connection is live or the thread is not active.
  */
 internal fun threadConnectionIndicator(thread: ThreadSummary, connection: ConnectionStatus): ThreadIndicator? {
-    val held = thread.completionHeldBackgroundWork && thread.status != "failed"
+    val held = thread.parkedOnBackgroundWork
     val status = (thread.activityRunStatus ?: thread.status).lowercase(Locale.ROOT)
     if (!held && status !in setOf("preparing", "queued", "starting", "running", "waiting")) return null
     return when (connection) {
@@ -73,7 +73,7 @@ internal fun threadConnectionIndicator(thread: ThreadSummary, connection: Connec
 internal fun threadIndicator(thread: ThreadSummary, connection: ConnectionStatus = ConnectionStatus.Connected): ThreadIndicator {
     val own = thread.pendingRequestKind?.lowercase(Locale.ROOT)
     val child = thread.pendingChildRequestKind?.lowercase(Locale.ROOT)
-    val status = (if (thread.completionHeldBackgroundWork && thread.status != "failed") "idle" else thread.activityRunStatus ?: thread.status).lowercase(Locale.ROOT)
+    val status = (if (thread.parkedOnBackgroundWork) "idle" else thread.activityRunStatus ?: thread.status).lowercase(Locale.ROOT)
     val offline = threadConnectionIndicator(thread, connection)
     return when {
         own == "user_input" -> ThreadIndicator("Needs input", "input")
@@ -88,7 +88,9 @@ internal fun threadIndicator(thread: ThreadSummary, connection: ConnectionStatus
         thread.blockedOnThreadWait == true -> ThreadIndicator("Waiting", "waiting")
         status in setOf("preparing", "queued", "starting", "running", "waiting", "working", "streaming") -> ThreadIndicator(if (status == "queued") "Queued" else "Working", "working")
         status in setOf("failed", "error", "interrupted") -> ThreadIndicator(if (status == "interrupted") "Interrupted" else "Failed", "error")
-        status == "idle" -> ThreadIndicator("Waiting", "waiting")
+        // T3 `resolveThreadListRowStatus`: where the row would be ready or parked, blocked tool calls nobody has seen ask for the user.
+        thread.hasUnseenPermissionDenial() -> ThreadIndicator("Needs you", "input")
+        status == "idle" && !thread.latestRunPermissionDenied -> ThreadIndicator("Waiting", "waiting")
         else -> ThreadIndicator("Ready", "ready")
     }
 }
@@ -167,7 +169,7 @@ private fun threadIsSnoozed(thread: ThreadSummary, now: Long): Boolean {
         if (question == null || snoozed == null || question > snoozed) return false
     }
     if (thread.pendingChildRequestKind != null || thread.pendingGuestMessageCount > 0) return false
-    val runtimeStatus = if (thread.completionHeldBackgroundWork && thread.status != "failed") "idle" else thread.activityRunStatus ?: thread.status
+    val runtimeStatus = if (thread.parkedOnBackgroundWork) "idle" else thread.activityRunStatus ?: thread.status
     if (runtimeStatus in setOf("failed", "error")) {
         val failed = if (thread.latestRunId != null && thread.status == "failed") parsedTimestamp(thread.latestRunCompletedAt) else parsedTimestamp(thread.updatedAt)
         val snoozed = parsedTimestamp(thread.snoozedAt)
@@ -179,16 +181,16 @@ private fun threadIsSnoozed(thread: ThreadSummary, now: Long): Boolean {
 internal fun threadIsWorking(thread: ThreadSummary): Boolean {
     if (thread.pendingGuestMessageCount > 0) return false
     if (thread.pendingRequestKind != null && thread.pendingRequestKind != "auth_refresh" || thread.backgroundWorkNeedsUserAction || thread.pendingChildRequestKind != null) return false
-    val status = if (thread.completionHeldBackgroundWork && thread.status != "failed") "idle" else thread.activityRunStatus ?: thread.status
+    val status = if (thread.parkedOnBackgroundWork) "idle" else thread.activityRunStatus ?: thread.status
     val active = status in setOf("preparing", "queued", "starting", "running", "waiting", "working", "streaming")
-    val idle = status == "idle" && (thread.latestRunId != null || thread.activeProviderThreadId != null || thread.completionHeldBackgroundWork)
+    val idle = status == "idle" && !thread.latestRunPermissionDenied && (thread.latestRunId != null || thread.activeProviderThreadId != null || thread.completionHeldBackgroundWork)
     if (!active && !idle) return false
     val terminalRun = thread.latestRunId != null && thread.status !in setOf("preparing", "queued", "starting", "running", "waiting") && thread.activeRunId != thread.latestRunId
     return !(thread.interactionMode == "plan" && thread.hasActionableProposedPlan && terminalRun)
 }
 
 private fun threadHasFailure(thread: ThreadSummary): Boolean {
-    val status = (if (thread.completionHeldBackgroundWork && thread.status != "failed") "idle" else thread.activityRunStatus ?: thread.status)
+    val status = (if (thread.parkedOnBackgroundWork) "idle" else thread.activityRunStatus ?: thread.status)
         .lowercase(Locale.ROOT)
     return status in setOf("failed", "error")
 }

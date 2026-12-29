@@ -26,6 +26,24 @@ fun ThreadSummary.hasUnseenCompletion(): Boolean {
     return completed.isAfter(visited)
 }
 
+/**
+ * T3 `hasUnseenPermissionDenial`: the latest run ended on tool calls the provider blocked, and the user has not opened the
+ * thread since. Unlike [hasUnseenCompletion], a missing or unreadable visit counts as unseen: the agent still needs the user.
+ */
+fun ThreadSummary.hasUnseenPermissionDenial(): Boolean {
+    if (!latestRunPermissionDenied) return false
+    val ended = instantOrNull(latestRunCompletedAt) ?: return true
+    val visited = instantOrNull(lastVisitedAt) ?: return true
+    return visited.isBefore(ended)
+}
+
+/**
+ * T3 `shellRuntime`'s parked state: background work holds the thread's completion. A run that failed or ended on blocked
+ * tool calls is over whatever still runs behind it.
+ */
+val ThreadSummary.parkedOnBackgroundWork: Boolean get() =
+    completionHeldBackgroundWork && status != "failed" && !latestRunPermissionDenied
+
 /** Whether the server records visits at all: it sends `lastVisitedAt`, null until the first one. Older servers omit it. */
 val ThreadSummary.tracksVisits: Boolean get() = lastVisitedAtPresent || lastVisitedAt != null
 
