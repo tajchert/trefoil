@@ -19,11 +19,15 @@ internal val LocalFixedClock = staticCompositionLocalOf<Long?> { null }
 internal val LocalClockEnvironment = compositionLocalOf<String?> { null }
 
 /**
- * The clock for one thread row: the host's while the row shows how long a turn has worked, the device's [now] otherwise
+ * The clock for one thread row: the host's while the row shows how long a turn has worked or waited, the device's [now] otherwise
  * (an age is not a running timer). [fixed] marks a frozen screenshot clock.
  */
 internal fun threadRowClock(thread: ThreadSummary, connection: ConnectionStatus, environmentId: String?, now: Long, fixed: Boolean): Long =
-    if (!fixed && threadIndicator(thread, connection).kind == "working" && threadWorkStartedAt(thread) != null) HostClock.toHost(environmentId, now) else now
+    if (!fixed && when (threadIndicator(thread, connection).kind) {
+            "working" -> threadWorkStartedAt(thread)
+            "waiting" -> thread.latestRunCompletedAt
+            else -> null
+        } != null) HostClock.toHost(environmentId, now) else now
 
 /** Reads the clock of [environmentId]'s host. Detail routes stop clock work while backgrounded; returning immediately reads wall time. */
 @Composable

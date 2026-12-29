@@ -28,6 +28,16 @@ class HostClockTest {
         assertEquals(0L, offset(null)); assertEquals(0L, offset("clock-unknown"))
     }
 
+    @Test fun aLiveUpdateOnlyRaisesAKnownOffset() {
+        HostClock.observe("clock-d", 9_000, receivedAt = 1_000)
+        assertEquals("No reading yet", 0L, offset("clock-d"))
+        HostClock.record("clock-d", 3_000, requestedAt = 0, receivedAt = 1_000)
+        HostClock.observe("clock-d", 6_000, receivedAt = 5_000)
+        assertEquals("An older stamp proves nothing", 2_000L, offset("clock-d"))
+        HostClock.observe("clock-d", 9_000, receivedAt = 5_000)
+        assertEquals(4_000L, offset("clock-d"))
+    }
+
     @Test fun serverTimeParsesLeniently() {
         assertEquals(Instant.parse("2026-01-01T10:00:00.250Z").toEpochMilli(), HostClock.parse(JsonPrimitive("2026-01-01T10:00:00.250Z")))
         listOf(null, JsonNull, JsonPrimitive(5), JsonPrimitive("soon")).forEach { assertNull(HostClock.parse(it)) }

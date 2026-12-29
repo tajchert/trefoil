@@ -28,6 +28,14 @@ object HostClock {
         }
     }
 
+    /**
+     * T3 `observeServerTime`: a live update received at [receivedAt] cannot be stamped later than the host's clock, so a
+     * [serverTime] ahead of the kept offset raises it. Never lowers one, and does nothing for an environment without one.
+     */
+    fun observe(environmentId: String, serverTime: Long, receivedAt: Long) {
+        offsets.computeIfPresent(environmentId) { _, offset -> maxOf(offset, serverTime - receivedAt) }
+    }
+
     /** T3 `toServerClock`: [deviceMillis] on the environment's clock; unchanged when its offset is unknown. */
     fun toHost(environmentId: String?, deviceMillis: Long): Long = deviceMillis + (environmentId?.let(offsets::get) ?: 0L)
 

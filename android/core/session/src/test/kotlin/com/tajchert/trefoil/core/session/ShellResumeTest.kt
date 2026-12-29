@@ -144,6 +144,8 @@ class ShellResumeTest {
         val interrupts = Channel<String>(Channel.UNLIMITED)
         @Volatile var environmentId = "env"
         @Volatile var serverVersion: String? = "1.2.3"
+        /** The config reports the host's time, running with this device's clock. */
+        @Volatile var reportsTime = false
         @Volatile var sessionDown = false
         /** When set, the WebSocket upgrade waits for it: the connect is in progress and has not planned the shell. */
         @Volatile var ticketHold: java.util.concurrent.CountDownLatch? = null
@@ -201,7 +203,8 @@ class ShellResumeTest {
         }
         fun answerConfig(request: Pair<WebSocket, String>) {
             val environment = serverVersion?.let { """"environment":{"environmentId":"$environmentId","serverVersion":"$it","databaseMigration":40,"capabilities":{}},""" }.orEmpty()
-            val config = """{$environment"providers":[]}"""
+            val time = if (reportsTime) """"serverTime":"${java.time.Instant.now()}",""" else ""
+            val config = """{$time$environment"providers":[]}"""
             if (request.second in configStreams && malformedCompactConfig) request.first.send("""{"_tag":"Chunk","requestId":"${request.second}","values":[{"version":1,"type":"compactSnapshot","config":{"providers":[]}}]}""")
             else if (request.second in configStreams) request.first.send("""{"_tag":"Chunk","requestId":"${request.second}","values":[{"version":1,"type":"snapshot","config":$config}]}""")
             else request.first.send("""{"_tag":"Exit","requestId":"${request.second}","exit":{"_tag":"Success","value":$config}}""")
@@ -261,6 +264,33 @@ class ShellResumeTest {
             assertEquals(f.rows(), afterResume)
             f.client.disconnect()
             assertEquals(17L, f.connect().afterSequence)
+        }
+    }
+
+    @Test fun onlyLiveShellDeltasRaiseTheHostClock() = runBlocking {
+        Fixture().use { f ->
+            f.environmentId = "env-shell-clock"; f.reportsTime = true
+            fun offset() = HostClock.toHost("env-shell-clock", 0L)
+            fun ahead(millis: Long) = java.time.Instant.ofEpochMilli(System.currentTimeMillis() + millis).toString()
+            fun updated(sequence: Int, at: String) = """{"kind":"thread.updated","sequence":$sequence,"location":"active","thread":{"id":"a","projectId":"p","title":"a","status":"idle","updatedAt":"$at"}}"""
+            fun patched(sequence: Int, patch: String) = """{"kind":"thread.patched","sequence":$sequence,"location":"active","threadId":"a","patch":{$patch}}"""
+            val first = f.connect()
+            f.chunk(first, """${Fixture.shell(10, Fixture.project, Fixture.thread("a"))}, {"kind":"synchronized"}""")
+            f.chunk(first, updated(11, ahead(60_000)))
+            assertTrue("${offset()}", offset() in 50_000L..60_000L)
+            f.chunk(first, patched(12, """"updatedAt":"${ahead(120_000)}""""))
+            assertTrue("${offset()}", offset() in 110_000L..120_000L)
+            f.chunk(first, patched(13, """"title":"b""""))
+            f.client.disconnect()
+
+            val resumed = f.connect()
+            assertEquals(13L, resumed.afterSequence)
+            withTimeout(30_000) { while (offset() > 1_000) delay(10) }
+            f.chunk(resumed, "${updated(14, ahead(60_000))}, ${patched(15, """"updatedAt":"${ahead(60_000)}"""")}")
+            f.chunk(resumed, """${updated(16, ahead(60_000))}, {"kind":"synchronized"}""")
+            assertTrue("A replay may predate a correction: ${offset()}", offset() < 1_000)
+            f.chunk(resumed, updated(17, ahead(60_000)))
+            assertTrue("${offset()}", offset() in 50_000L..60_000L)
         }
     }
 

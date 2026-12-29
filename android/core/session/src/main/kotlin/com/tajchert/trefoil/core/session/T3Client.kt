@@ -1122,6 +1122,15 @@ class T3Client(
     }
 
     /**
+     * Raises the host's clock to a live update's [stamp], received with the socket message being handled ([frameAt]). Replayed
+     * updates are left out: they may predate a backward correction of that clock. Caller holds [lifecycleLock].
+     */
+    private fun observeHostTime(stamp: JsonElement?) {
+        if (!hostReportsTime) return
+        HostClock.observe(state.value.environment?.id ?: return, HostClock.parse(stamp) ?: return, frameAt)
+    }
+
+    /**
      * T3 `server.probe` after a resumed or re-checked link: the host's clock may have moved while this device or the host
      * slept. A read that is never awaited; no answer keeps the last reading.
      */
@@ -2144,6 +2153,7 @@ class T3Client(
                     else -> when (val outcome = live.receive(item, projection, historyWindow.takeIf { heldHistory.expanded }, heldHistory.hasMore || heldHistory.cursor != null)) {
                         ThreadLiveApply.Outcome.Skip -> Unit
                         is ThreadLiveApply.Outcome.Applied -> {
+                            if (synchronizedSeen) observeHostTime(if (item.string("kind") == "event") (item["event"] as? JsonObject)?.get("occurredAt") else item["occurredAt"])
                             if (heldHistory.expanded) historyWindow = outcome.window
                             applyStreamed(outcome.projection, item)
                             if (!heldHistory.expanded) historyWindow = projection
@@ -2873,6 +2883,10 @@ class T3Client(
         for (delta in deltas) {
             val deltaSeq = (delta["sequence"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull?.takeIf { it >= 0 }
             if (deltaSeq != null && sequence != null && deltaSeq <= sequence) continue
+            if (!shellReplaying) when (delta.string("kind")) {
+                "thread.updated" -> observeHostTime((delta["thread"] as? JsonObject)?.get("updatedAt"))
+                "thread.patched" -> observeHostTime((delta["patch"] as? JsonObject)?.get("updatedAt"))
+            }
             when (delta.string("kind")) {
                 "cursor" -> Unit
                 "project.updated" -> projectEdits.upsert(project(delta.obj("project")))
@@ -4889,8 +4903,10 @@ class T3Client(
         if (!state.value.canWrite) withTimeoutOrNull(FRESH_THREAD_WAIT_MS) { state.first { it.canWrite || it.connection != ConnectionStatus.Connected } }
         if (!writableSession(session)) throw CommandNotSent()
         mutation(session.epoch, subject) {
-            val send = suspend { requireReceipt(rpc("orchestration.dispatchCommand", payload, session.epoch, guard = { writableSession(session) && stillOffered() })) }
-            if (payload.string("type") == "message.dispatch" && payload.string("deliveryIntent") == "steer")
+            val steer = payload.string("type") == "message.dispatch" && payload.string("deliveryIntent") == "steer"
+            // An abandoned steer is never interrupted: the host may still be finishing it, and an older one would leave its attachments behind.
+            val send = suspend { requireReceipt(rpc("orchestration.dispatchCommand", payload, session.epoch, guard = { writableSession(session) && stillOffered() }, interruptOnAbandon = !steer)) }
+            if (steer)
                 replyOrRecord(send) { delay(LATE_STEER_REPLY_MS); steerRecorded(session, payload.string("messageId")) }
             else send()
         }

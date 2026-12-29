@@ -67,7 +67,7 @@ class FollowUpQueueTest {
 
   private fun connected(
     projection: String, threadStop: Boolean? = null, reject: Set<String> = emptySet(), child: String = childProjection,
-    childGate: CompletableDeferred<Unit>? = null, receipt: String? = """{"sequence":9}""", serverTime: (() -> String)? = null, block: suspend Harness.() -> Unit,
+    childGate: CompletableDeferred<Unit>? = null, receipt: String? = """{"sequence":9}""", serverTime: (() -> String)? = null, replay: String = "", block: suspend Harness.() -> Unit,
   ) = runBlocking {
     val server = MockWebServer(); server.start()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default); val client = T3Client(scope)
@@ -87,7 +87,7 @@ class FollowUpQueueTest {
           "subscribeServerConfig" -> webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"version":1,"type":"snapshot","config":{${serverTime?.let { """"serverTime":"${it()}",""" }.orEmpty()}"providers":[],"environment":{"capabilities":$capabilities}}}]}""")
           "orchestration.subscribeShell" -> webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","snapshot":{"projects":[],"threads":[]}},{"kind":"synchronized"}]}""")
           "server.probe" -> success("""{"serverTime":"${serverTime!!()}"}""")
-          "orchestration.subscribeThread" -> { wire.threadStream = id; webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","projection":$projection},{"kind":"synchronized"}]}""") }
+          "orchestration.subscribeThread" -> { wire.threadStream = id; webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","snapshotSequence":10,"projection":$projection},$replay{"kind":"synchronized"}]}""") }
           "orchestration.getThreadProjection" -> { val threadId = frame.obj("payload").string("threadId"); reads.trySend(threadId); if (threadId == "child") scope.launch { childGate?.await(); success(child) } }
           "orchestration.dispatchCommand" -> {
             val payload = frame.obj("payload"); wire.dispatchId = id; dispatched.trySend(payload)
@@ -138,11 +138,11 @@ class FollowUpQueueTest {
     wire.thread(steerSnapshot(messageId, "turn-1", "pending"))
     withTimeout(10_000) { send.await() }.getOrThrow()
     assertEquals(ConnectionStatus.Connected, client.state.value.connection)
-    withTimeout(10_000) { while (!wire.interrupted()) delay(10) }
     // The abandoned reply changes nothing when it does come.
     wire.exit("""{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"OrchestrationCommandRejected"}}]}""")
     delay(200)
     assertEquals(ConnectionStatus.Connected, client.state.value.connection); assertTrue(sent().isEmpty())
+    assertFalse("The host may still be finishing it", wire.interrupted())
   }
 
   @Test fun aRefusalThatArrivesFirstBeatsTheRecordedSteer() = connected(busy(), receipt = null) {
@@ -177,6 +177,30 @@ class FollowUpQueueTest {
       assertEquals("A host that reports no time has no offset", 0L, offset())
       assertTrue(client.verifyLink(10_000)); delay(100)
       assertTrue(wire.frames.none { it.string("tag") == "server.probe" })
+    }
+  }
+
+  @Test fun onlyLiveThreadUpdatesRaiseTheHostClock() {
+    fun offset() = HostClock.toHost("env-1", 0L)
+    fun ahead(millis: Long) = java.time.Instant.ofEpochMilli(System.currentTimeMillis() + millis).toString()
+    fun event(sequence: Int, occurredAt: String) = """{"kind":"event","sequence":$sequence,"event":{"type":"turn-item.updated","threadId":"parent","occurredAt":"$occurredAt",
+      "payload":{"id":"b","type":"assistant_message","threadId":"parent","runId":"run-1","nodeId":null,"messageId":"m-b","text":"Hel","ordinal":2,"status":"running","streaming":true}}}"""
+    fun delta(sequence: Int, offset: Int, occurredAt: String) =
+      """{"kind":"text-delta","sequence":$sequence,"target":"turn-item","id":"b","offset":$offset,"chunk":"lo","occurredAt":"$occurredAt"}"""
+    suspend fun Harness.shows(text: String) = withTimeout(10_000) { client.state.first { state -> state.messages.any { it.id == "m-b" && it.text == text } } }
+    connected(busy(), serverTime = { ahead(0) }, replay = event(11, ahead(600_000)) + ",") {
+      shows("Hel")
+      assertTrue("A replay may predate a correction: ${offset()}", offset() < 1_000)
+      wire.thread(delta(12, 3, ahead(60_000))); shows("Hello")
+      assertTrue("${offset()}", offset() in 50_000L..60_000L)
+      wire.thread(delta(13, 5, ahead(-60_000))); shows("Hellolo")
+      assertTrue("${offset()}", offset() in 50_000L..60_000L)
+      wire.thread(event(14, ahead(120_000))); shows("Hel")
+      assertTrue("${offset()}", offset() in 110_000L..120_000L)
+    }
+    connected(busy(), replay = event(11, ahead(0)) + ",") {
+      wire.thread(delta(12, 3, ahead(60_000))); shows("Hello")
+      assertEquals("A host that reports no time keeps no offset", 0L, offset())
     }
   }
 
