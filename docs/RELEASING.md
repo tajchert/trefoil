@@ -1,5 +1,13 @@
 # Android releases
 
+Release `0.44.0` (`versionCode = 69`) follows T3 Code nightly `33d3f5594d16` and adds two searches. The thread list also
+searches message text (`orchestration.searchThreads`), and a result opens the conversation at that message. Find in thread
+(`orchestration.searchThread`, servers with `threadFind`) counts, highlights and steps through matches. The catch-up itself is
+listed in `IMPLEMENTATION_STATUS.md`: among others, runs that ended on blocked tool calls ask for the user, moved threads are
+listed once, thread links open in the app, and timers follow the host's clock. Checked
+with unit tests, lint, screenshot tests, an apksim launch and a launch of the signed build on an emulator, not against a live
+T3 server; check both searches on a device.
+
 Release `0.43.0` (`versionCode = 68`) starts a thread without a project. Where the server has a scratch folder
 (`scratchWorkspaceRoot`) and the session may operate it, the project picker in New thread offers "No project", also on a
 machine with no projects yet. Picking it opens the server's one scratch project through `projects.ensureScratch`, which

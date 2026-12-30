@@ -345,7 +345,7 @@ Not ported: pairing links and connected clients, provider management, adding or 
 
 New thread offers "No project" on servers that report `scratchWorkspaceRoot`, when the session has `orchestration:operate`. It calls `projects.ensureScratch` and selects the scratch project it returns; see [protocol notes](../protocol/PROJECTS.md). Scratch threads always run locally, without a worktree. The share sheet does not offer it on a machine with no projects.
 
-## Catch-up with T3 Code nightly 6992 (unreleased)
+## Catch-up with T3 Code nightly 6992 (0.44.0)
 
 Follows T3 Code `33d3f5594d16` (nightly `0.1.19-nightly.20261229.6992`); the previous pin was `1cb8aa630f83`. No RPC was removed or renamed in between, and every new field is optional, so older servers keep working.
 
