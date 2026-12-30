@@ -103,7 +103,8 @@ grep -q "versionCode = $NEW_CODE;" "$GRADLE_FILE" || die "version bump failed: v
 
 # Gate (run from android/)
 cd "$ANDROID"
-./gradlew :core:model:test :core:ssh:test :core:protocol:test :core:session:test :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+# lintRelease and lintVitalRelease run together and need more than the 3 GB of gradle.properties.
+./gradlew -Dorg.gradle.jvmargs='-Xmx6g -Dfile.encoding=UTF-8' :core:model:test :core:ssh:test :core:protocol:test :core:session:test :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
 
 # Signature check
 APK="app/build/outputs/apk/release/app-release.apk"
