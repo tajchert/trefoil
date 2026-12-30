@@ -55,14 +55,15 @@ internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMeta
     val user = message.role == "user"
     // What is drawn and read aloud; Copy and Share keep the message as written.
     val shownText = remember(message.text, user) { if (user) message.text else blankCodexQuestionFences(message.text) }
-    val find = rememberThreadFindEntry(message.id, shownText, if (user) ::userFindBlocks else ::markdownFindBlocks)
+    val nodes = if (user) null else rememberMarkdownNodes(shownText)
+    val find = if (nodes == null) rememberThreadFindEntry(message.id, shownText, ::userFindBlocks) else rememberThreadFindEntry(message.id, nodes)
     val clipboard = LocalClipboardManager.current
     val layout = LocalConversationLayout.current
     // Wide column: the bubble shrink-wraps up to its cap at the column's end; files sit under it (user) or at prose width.
     val cardWidth = if (!layout.wide) Modifier.fillMaxWidth(if (user) .86f else 1f) else Modifier.widthIn(max = (if (user) layout.bubbleMax else layout.proseMax).dp).fillMaxWidth()
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (user) Alignment.End else Alignment.Start) {
         ThreadFindAnchor(message.id, find)
-        if (user) {
+        if (nodes == null) {
             Surface(shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp), color = c.s2, contentColor = c.text,
                 modifier = if (layout.wide) Modifier.widthIn(max = layout.bubbleMax.dp) else Modifier.fillMaxWidth(.86f)) {
                 // A message that quotes an assistant response shows the quote as a block, never the raw `t3-citation://` link.
@@ -74,7 +75,7 @@ internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMeta
                 }
             }
         } else {
-            MarkdownContent(shownText, Modifier.fillMaxWidth(), find)
+            MarkdownContent(shownText, Modifier.fillMaxWidth(), find, nodes)
         }
         MessageFileCards(message, cardWidth)
         val delivery = if (user) userMessageDelivery(message.inputIntent, message.itemStatus, continuesSteer) else null
@@ -191,7 +192,10 @@ internal fun CompletedWork(
                 key(entry.key) {
                     when (entry) {
                         is ConversationEntry.Message -> MessageRow(entry.message, false, false)
-                        is ConversationEntry.Activities -> if (entry.isSubagentGroup) SubagentActivityRows(entry.activities, subagents, onOpenThread, onOpenAgents, models)
+                        is ConversationEntry.Activities -> if (entry.isSubagentGroup) Column {
+                                entry.activities.forEach { ThreadFindAnchor(it.id, null) }
+                                SubagentActivityRows(entry.activities, subagents, onOpenThread, onOpenAgents, models)
+                            }
                             else WorkGroup(entry.activities, live = false, canLoadActivity = canLoadActivity, onLoadActivity = onLoadActivity)
                         is ConversationEntry.HtmlRender, is ConversationEntry.Work -> Unit
                     }
@@ -250,7 +254,7 @@ private fun WorkEntry(activity: ToolActivity, single: Boolean, live: Boolean, ca
     val hasDetail = !notice && (streams || activity.hasExpandableDetail())
     var expanded by rememberSaveable(activity.id) { mutableStateOf(initiallyExpanded) }
     OpenForThreadFind({ it == activity.id }) { expanded = true }
-    val find = if (hasDetail && activity.showsMarkdown) rememberThreadFindEntry(activity.id, activity.reasoningText, ::markdownFindBlocks) else null
+    val find = if (hasDetail && activity.showsMarkdown && LocalThreadFindHighlight.current != null) rememberThreadFindEntry(activity.id, rememberMarkdownNodes(activity.reasoningText)) else null
     val label = remember(activity, running, single) { if (running && (single || activity.kind == "command_execution")) liveWorkLabel(activity) else if (single) singleWorkLabel(activity) else workEntryLabel(activity) }
     val failed = remember(activity) { activity.displayFailure }
     val icon = remember(activity) { workEntryIcon(activity) }

@@ -7,6 +7,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
@@ -38,11 +39,12 @@ class ThreadFindUiTest {
         listOf(ConversationMessage("u$i", "user", "Prompt $i", ordinal = i * 2), ConversationMessage("a$i", "assistant", if (i == 3 || i == 20) "$long\n\nEnd $i" else "Answer $i", ordinal = i * 2 + 1))
     }
     private val asked = mutableListOf<Triple<String, ThreadFindStart?, Int>>()
-    private val order = listOf("a3", "a20")
+    private var order = listOf("a3", "a20")
+    private var total: Int? = null
     private val search: suspend (String, String, String, ThreadFindStart?, Int, Boolean) -> ThreadFindResult = { _, _, query, start, offset, _ ->
         asked += Triple(query, start, offset)
         val at = Math.floorMod(order.indexOf(start?.entryId).coerceAtLeast(0) + offset, order.size)
-        ThreadFindResult(order.size, at, ThreadFindMatch(order[at], null, 0))
+        ThreadFindResult(total ?: order.size, at, ThreadFindMatch(order[at], null, 0))
     }
     private val registry = ShortcutRegistry()
     private var pagesAsked = 0
@@ -113,6 +115,119 @@ class ThreadFindUiTest {
         compose.onNodeWithContentDescription("Match 2 of 2").assertExists()
         needle().assertIsDisplayed()
         field().assertIsNotFocused()
+    }
+
+    @Test fun aResultOpenedAfterClosingFindDoesNotTakeFocus() {
+        val ui = mutableStateOf(ThreadSearchUi(findInThread = search))
+        compose.setContent { CompositionLocalProvider(LocalThreadSearch provides ui.value, LocalShortcutRegistry provides registry) { TrefoilTheme { Conversation(state.value, {}, {}, { _, _, _ -> }) } } }
+        compose.waitForIdle()
+        open()
+        field().assertIsFocused()
+        compose.onNodeWithContentDescription("Close find").performClick()
+        compose.waitForIdle()
+        ui.value = ui.value.copy(pendingThreadId = "t", pendingFind = PendingThreadFind("needle", ThreadFindStart("a20")), onPendingFindOpened = { ui.value = ThreadSearchUi(findInThread = search) })
+        settle()
+        field().assertIsNotFocused()
+        open()
+        field().assertIsFocused()
+    }
+
+    @Test fun findOutlivesARecreatedScreenWithoutMovingOrFocus() {
+        val restore = androidx.compose.ui.test.junit4.StateRestorationTester(compose)
+        restore.setContent {
+            CompositionLocalProvider(LocalThreadSearch provides ThreadSearchUi(findInThread = search), LocalShortcutRegistry provides registry) {
+                TrefoilTheme { Box(Modifier.size(390.dp, 844.dp)) { Conversation(state.value, {}, {}, { _, _, _ -> }) } }
+            }
+        }
+        compose.waitForIdle()
+        open()
+        field().performTextInput("needle")
+        settle()
+        val top = needle().getUnclippedBoundsInRoot().top
+        asked.clear()
+        restore.emulateSavedInstanceStateRestore()
+        settle()
+        field().assertIsNotFocused().assertTextContains("needle")
+        compose.onNodeWithContentDescription("Match 2 of 2").assertExists()
+        assertEquals(listOf(Triple("needle", ThreadFindStart("a20"), 0)), asked)
+        assertEquals(top.value, needle().getUnclippedBoundsInRoot().top.value, 1f)
+    }
+
+    @Test fun onlyASearchOrAStepIsAnnounced() {
+        show()
+        open()
+        field().performTextInput("needle")
+        settle()
+        val live = SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)
+        compose.onNodeWithContentDescription("Match 2 of 2").assert(live)
+        total = 3
+        state.value = state.value.copy(messages = state.value.messages + ConversationMessage("z", "assistant", "More", ordinal = 99))
+        settle()
+        compose.onNodeWithContentDescription("Match 2 of 3").assert(live.not())
+        field().performKeyInput { pressKey(Key.Enter) }
+        settle()
+        compose.onNodeWithContentDescription("Match 1 of 3").assert(live)
+    }
+
+    @Test fun aHitNothingShowsSaysSoAndAStreamDoesNotHoldTheWaitUp() {
+        history.value = ThreadHistoryState("t", hasMore = false, cursorKey = 1)
+        order = listOf("gone", "gone2")
+        show()
+        open()
+        field().performTextInput("needle")
+        settle()
+        compose.onNodeWithText("Match not shown").assertExists()
+        compose.onNodeWithText("Retry").assertDoesNotExist()
+        assertEquals(0, pagesAsked)
+        // A page that never starts loading, while a reply streams.
+        history.value = ThreadHistoryState("t", hasMore = true, cursorKey = 2)
+        compose.waitForIdle()
+        repeat(13) { i ->
+            state.value = state.value.copy(messages = messages(0) + ConversationMessage("z", "assistant", "More $i", ordinal = 99))
+            compose.mainClock.advanceTimeBy(1_000); compose.waitForIdle()
+        }
+        compose.onNodeWithText("Couldn't load this match").assertExists()
+        assertEquals(1, pagesAsked)
+    }
+
+    @Test fun aHitNoBlockHoldsBringsItsRowOnScreen() {
+        // Counted in the last block, which then draws without it.
+        var counted = false
+        val ranges = { text: String, _: String -> if (text == "End 20" && !counted) { counted = true; listOf(0..2) } else emptyList() }
+        order = listOf("a20")
+        compose.setContent {
+            CompositionLocalProvider(LocalThreadSearch provides ThreadSearchUi(findInThread = search), LocalShortcutRegistry provides registry, LocalThreadFindRanges provides ranges) {
+                TrefoilTheme { Box(Modifier.size(390.dp, 844.dp)) { Conversation(state.value, {}, {}, { _, _, _ -> }) } }
+            }
+        }
+        compose.waitForIdle()
+        open()
+        compose.onNodeWithText("End 20").assertExists()
+        compose.onNodeWithText("Paragraph 1 of a long answer").assertIsNotDisplayed()
+        field().performTextInput("needle")
+        settle()
+        assertTrue(counted)
+        compose.onNodeWithText("Paragraph 1 of a long answer").assertIsDisplayed()
+    }
+
+    @Test fun theThreadMenuOpensFindOnlyWhereTheServerHasIt() {
+        compose.setContent {
+            TrefoilApp(state.value, listOf(state.value.environment!!), { _, _, _ -> }, {}, {}, {}, {}, { _, _, _ -> }, null, {}, {}, {}, {}, {}, {}, {},
+                start = ShellStart(showThread = true), findInThread = search)
+        }
+        val menu = compose.onNodeWithContentDescription("Thread actions for Long thread")
+        menu.performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Find in thread").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("thread-find").assertExists()
+        compose.onNodeWithContentDescription("Close find").performClick()
+        state.value = state.value.copy(threadFindSupported = false)
+        compose.waitForIdle()
+        menu.performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Find in thread").assertDoesNotExist()
+        compose.onNodeWithText("Rename", substring = true).assertExists()
     }
 
     @Test fun theInspectorAndAServerWithoutFindHaveNone() {

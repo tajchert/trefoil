@@ -1,6 +1,8 @@
 package com.tajchert.trefoil.ui
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.Text
@@ -28,6 +30,7 @@ import com.tajchert.trefoil.core.model.ThreadFindMatch
 import com.tajchert.trefoil.core.model.threadFindRanges
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import java.util.IdentityHashMap
 
 /** Finds the hits of a query in one rendered text block; replaced in tests and previews. */
 internal val LocalThreadFindRanges = staticCompositionLocalOf<(String, String) -> List<IntRange>> { ::threadFindRanges }
@@ -65,7 +68,46 @@ internal fun threadFindStarts(blocks: List<String>, query: String, ranges: (Stri
 @Composable
 internal fun rememberThreadFindEntry(entryId: String, text: String, blocks: (String) -> List<String>): ThreadFindEntry? {
     val find = LocalThreadFindHighlight.current ?: return null
-    val starts = remember(entryId, text, find.query, find.ranges) { threadFindStarts(blocks(text), find.query, find.ranges) }
+    return rememberThreadFindEntry(find, entryId, remember(entryId, text, find.query, find.ranges) { threadFindStarts(blocks(text), find.query, find.ranges) })
+}
+
+/** The same for the markdown [nodes] the row draws: while a reply streams only its changed nodes are counted again. */
+@Composable
+internal fun rememberThreadFindEntry(entryId: String, nodes: List<MdNode>): ThreadFindEntry? {
+    val find = LocalThreadFindHighlight.current ?: return null
+    val counts = remember(entryId) { MarkdownFindCounts() }
+    return rememberThreadFindEntry(find, entryId, remember(counts, nodes, find.query, find.ranges) { counts.starts(nodes, find.query, find.ranges) })
+}
+
+/** [threadFindStarts] over markdown nodes, which the parser shares between versions of a growing text. */
+internal class MarkdownFindCounts {
+    private class Counted(val blocks: List<String>) { var counts = IntArray(0) }
+    private var nodes = IdentityHashMap<MdNode, Counted>()
+    private var query: String? = null
+    private var ranges: ((String, String) -> List<IntRange>)? = null
+    private var last = IntArray(1)
+
+    /** The last array again when nothing in it changed, so the row keeps its [ThreadFindEntry]. */
+    fun starts(drawn: List<MdNode>, query: String, ranges: (String, String) -> List<IntRange>): IntArray {
+        val recount = query != this.query || ranges !== this.ranges
+        this.query = query; this.ranges = ranges
+        val kept = IdentityHashMap<MdNode, Counted>(drawn.size * 2)
+        val starts = ArrayList<Int>().apply { add(0) }
+        for (node in drawn) {
+            val known = kept[node] ?: nodes[node]?.also { if (recount) it.counts = it.blocks.hits(query, ranges) }
+                ?: Counted(node.findBlocks()).also { it.counts = it.blocks.hits(query, ranges) }
+            kept[node] = known
+            known.counts.forEach { starts += starts.last() + it }
+        }
+        nodes = kept
+        return starts.toIntArray().let { if (it.contentEquals(last)) last else it.also { last = it } }
+    }
+
+    private fun List<String>.hits(query: String, ranges: (String, String) -> List<IntRange>) = IntArray(size) { ranges(this[it], query).size }
+}
+
+@Composable
+private fun rememberThreadFindEntry(find: ThreadFindHighlight, entryId: String, starts: IntArray): ThreadFindEntry {
     val occurrence = find.active?.takeIf { it.entryId == entryId }?.occurrence
     // Rows without the current hit keep their instance through a step, so they do not redraw.
     return remember(starts, occurrence, if (occurrence != null) find.navigation else 0) { ThreadFindEntry(find.query, find.ranges, starts, occurrence, find.navigation, find.reveal) }
@@ -118,24 +160,28 @@ private fun hitBounds(layout: TextLayoutResult, range: IntRange): Rect {
     return if (end.top == start.top) Rect(minOf(start.left, end.left), start.top, maxOf(start.right, end.right), start.bottom) else start
 }
 
-/** Runs [place] once for [navigation], after the conversation has brought the row on screen. */
+/** Runs [place] once for [navigation], after the conversation has brought the row on screen; a [fallback] lets the words themselves go first. */
 @Composable
-private fun PlaceThreadFindHit(navigation: Int, reveal: ThreadFindReveal, place: suspend () -> Unit) {
+private fun PlaceThreadFindHit(navigation: Int, reveal: ThreadFindReveal, fallback: Boolean = false, place: suspend () -> Unit) {
     val arrived = reveal.arrivedAt == navigation
-    LaunchedEffect(navigation, arrived) {
-        if (!arrived || !reveal.claim(navigation)) return@LaunchedEffect
+    LaunchedEffect(navigation, arrived, fallback) {
+        if (!arrived) return@LaunchedEffect
+        // A fold that opens for the hit draws its words in the frame after this row's own.
+        if (fallback) repeat(2) { withFrameNanos { } }
+        if (!reveal.claim(navigation)) return@LaunchedEffect
         withFrameNanos { }
         reveal.scroll(place)
     }
 }
 
-/** A target for a hit in [entryId] whose words this row does not draw or could not match: the row's top comes into view. */
+/** The target for a hit in [entryId] whose words this row does not draw, or whose words none of its blocks took: the row's top comes into view. */
 @Composable
 internal fun ThreadFindAnchor(entryId: String, entry: ThreadFindEntry?) {
     val find = LocalThreadFindHighlight.current ?: return
-    if (find.active?.entryId != entryId || entry?.placesHit == true) return
+    if (find.active?.entryId != entryId) return
     val requester = remember { BringIntoViewRequester() }
     val margin = with(LocalDensity.current) { HitMargin.toPx() }
-    Box(Modifier.bringIntoViewRequester(requester))
-    PlaceThreadFindHit(find.navigation, find.reveal) { requester.bringIntoView(Rect(0f, -margin / 2, 1f, margin * 1.5f)) }
+    // Takes no room, but the target itself needs a size: the list scrolls far past an empty one.
+    Box(Modifier.size(0.dp)) { Box(Modifier.requiredSize(1.dp).bringIntoViewRequester(requester)) }
+    PlaceThreadFindHit(find.navigation, find.reveal, fallback = entry?.placesHit == true) { requester.bringIntoView(Rect(0f, -margin / 2, 1f, margin * 1.5f)) }
 }

@@ -680,9 +680,9 @@ internal fun Conversation(
         historyAnchorRestore(anchor.index, anchor.key, shown.map { it.key }, historyRowShown, liveHeaderAt)?.let { list.requestScrollToItem(it, -anchor.offset) }
     }
     val onRetryHistory = remember { { latestLoadHistory() } }
-    RevealThreadFindHit(find.state, findReveal, state.selectedThreadId, entries, window, history, onRequestTurns = { turnWindow = turnWindow.reaching(turnCount, window, it) }, onLoadHistory = { latestLoadHistory() }) { position ->
+    RevealThreadFindHit(find.state, findReveal, state.selectedThreadId, entries, window, history, onRequestTurns = { turnWindow = turnWindow.reaching(turnCount, window, it) }, onLoadHistory = { latestLoadHistory() }) { entryId, position ->
         following = false
-        list.showForFind(shown, position, window.hasEarlier || historyRowShown, liveHeaderAt)
+        list.showForFind(shown, entryId, position, window.hasEarlier || historyRowShown, liveHeaderAt)
     }
     val findHighlight = rememberThreadFindHighlight(find.state, findReveal)
     // Citing: the assistant message whose "Cite" sheet is open, and the one stable object the rows read their citation actions from.

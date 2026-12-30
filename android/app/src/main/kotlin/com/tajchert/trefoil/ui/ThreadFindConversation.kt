@@ -7,6 +7,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.tajchert.trefoil.core.model.*
 import com.tajchert.trefoil.ui.shell.RegisterShortcut
@@ -32,14 +34,15 @@ internal fun rememberThreadFind(state: ClientState, draft: Any?, readOnly: Boole
     val call by rememberUpdatedState(ui.findInThread)
     val dark by rememberUpdatedState(Tf.colors.isDark)
     val initial = LocalInitialThreadFind.current
-    val find = remember(environmentId, threadId) {
+    val create = {
         ThreadFindController(scope, initial) { query, start, offset ->
             val search = call
             if (search == null || environmentId == null || threadId == null) throw ThreadSearchException(ThreadSearchFailure.Unsupported, "Find is unavailable")
             search(environmentId, threadId, query, start, offset, dark)
         }
     }
-    DisposableEffect(find) { onDispose { find.close() } }
+    val find = rememberSaveable(environmentId, threadId, saver = Saver<ThreadFindController, ArrayList<String>>({ it.saved() }, { create().apply { restore(it) } })) { create() }
+    DisposableEffect(find) { onDispose { find.dispose() } }
     LaunchedEffect(find, canFind) { find.setAvailable(canFind) }
     RegisterShortcut(ShortcutId.FindInThread, enabled = canFind) { find.open() }
     val pending = ui.pendingFind
@@ -79,7 +82,7 @@ internal fun threadFindListIndex(position: Int, earlierRow: Boolean, liveHeaderA
 @Composable
 internal fun RevealThreadFindHit(
     find: ThreadFindState, reveal: ThreadFindReveal, threadId: String?, entries: List<ConversationEntry>, window: TimelineWindow, history: ThreadHistoryState,
-    onRequestTurns: (Int) -> Unit, onLoadHistory: () -> Unit, show: suspend (Int) -> Unit,
+    onRequestTurns: (Int) -> Unit, onLoadHistory: () -> Unit, show: suspend (entryId: String, position: Int) -> Unit,
 ) {
     if (!find.open) return
     DisposableEffect(reveal) { onDispose { reveal.stop() } }
@@ -90,24 +93,24 @@ internal fun RevealThreadFindHit(
         reveal.begin(find.navigation)
         if (reveal.failed) return@LaunchedEffect
         when (val move = threadFindMove(entryId, entries, window, history, threadId, reveal.requestedCursor, reveal.sawLoading)) {
-            is ThreadFindMove.Scroll -> { reveal.scroll { show(move.position) }; reveal.arrived(find.navigation) }
+            is ThreadFindMove.Scroll -> { reveal.scroll { show(entryId, move.position) }; reveal.arrived(find.navigation) }
             is ThreadFindMove.Widen -> onRequestTurns(move.turns)
-            ThreadFindMove.LoadHistory -> { reveal.requested(history.cursorKey); onLoadHistory(); waitOrGiveUp(reveal) }
-            ThreadFindMove.Wait -> {
-                val loading = history.load == HistoryLoadState.Loading
-                reveal.waiting(loading)
-                if (!loading) waitOrGiveUp(reveal)
-            }
-            is ThreadFindMove.GiveUp -> reveal.gaveUp(move.failed)
+            ThreadFindMove.LoadHistory -> { reveal.requested(history.cursorKey); onLoadHistory() }
+            ThreadFindMove.Wait -> reveal.waiting(history.load == HistoryLoadState.Loading)
+            is ThreadFindMove.GiveUp -> if (move.failed) reveal.gaveUp() else reveal.notThere(history.cursorKey)
         }
     }
+    // Apart from the moves above: a reply that streams meanwhile must not start the wait over.
+    val wait = reveal.wait
+    if (wait != 0) LaunchedEffect(reveal, wait) { delay(REVEAL_WAIT_MS); reveal.gaveUp() }
 }
 
 /** Brings the entry at [position] on screen; a row that places the hit itself is left alone when it is there already. */
-internal suspend fun LazyListState.showForFind(shown: List<ConversationEntry>, position: Int, earlierRow: Boolean, liveHeaderAt: Int?) {
+internal suspend fun LazyListState.showForFind(shown: List<ConversationEntry>, entryId: String, position: Int, earlierRow: Boolean, liveHeaderAt: Int?) {
     val entry = shown[position]
     val row = layoutInfo.visibleItemsInfo.find { it.key == entry.key }
-    if (row == null || (!entry.placesFindHit && row.offset < 0)) scrollToItem(threadFindListIndex(position, earlierRow, liveHeaderAt))
+    val whole = row != null && row.offset >= layoutInfo.viewportStartOffset && row.offset + row.size <= layoutInfo.viewportEndOffset
+    if (row == null || (!whole && !entry.placesFindHit(entryId))) scrollToItem(threadFindListIndex(position, earlierRow, liveHeaderAt))
 }
 
 /** Find is scrolling and the list keeps its row by key, so nothing else may move it. */
@@ -117,16 +120,13 @@ internal fun ThreadFindReveal.holdsScroll(list: LazyListState): Boolean = scroll
 internal fun ConversationFindBar(find: ThreadFindController, reveal: ThreadFindReveal, start: () -> ThreadFindStart?) {
     val state = find.state
     if (state.open) ThreadFindBar(state, onQuery = { find.setQuery(it, start) }, onStep = find::step,
-        onRetry = { if (state.status == ThreadFindStatus.Failed) find.retry() else reveal.retry() }, onClose = find::close, loadingHit = reveal.loading, hitFailed = reveal.failed)
+        onRetry = { if (state.status == ThreadFindStatus.Failed) find.retry() else reveal.retry() }, onClose = find::close, loadingHit = reveal.loading, hitFailed = reveal.failed, hitMissing = reveal.missing)
 }
-
-/** Any change of the timeline or its history cancels this. */
-private suspend fun waitOrGiveUp(reveal: ThreadFindReveal) { delay(REVEAL_WAIT_MS); reveal.gaveUp(true) }
 
 /** The app's one [PendingFindHolder], told what is open: opening another thread or a draft by any way drops a waiting Find. */
 @Composable
 internal fun rememberPendingFind(state: ClientState, draft: Any?): PendingFindHolder {
-    val pending = remember(state.environment?.id) { PendingFindHolder() }
+    val pending = rememberSaveable(state.environment?.id, saver = PendingFindHolder.Saver) { PendingFindHolder() }
     pending.follow(state.selectedThreadId, drafting = draft != null)
     return pending
 }

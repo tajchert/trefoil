@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import com.tajchert.trefoil.core.model.HistoryLoadState
 import com.tajchert.trefoil.core.model.ThreadFindStart
 import com.tajchert.trefoil.core.model.ThreadHistoryState
+import com.tajchert.trefoil.core.model.isThreadMoveMessage
 
 /** Whether this row draws the item Find names [entryId]: the message or activity itself, or a fold or group that holds it. */
 internal fun ConversationEntry.holdsFindEntry(entryId: String): Boolean = when (this) {
@@ -19,11 +20,19 @@ internal fun ConversationEntry.holdsFindEntry(entryId: String): Boolean = when (
     is ConversationEntry.Work -> entries.any { it.holdsFindEntry(entryId) }
 }
 
-/** Rows that scroll the hit into view themselves once they are composed; the list only has to bring the others to the top. */
-internal val ConversationEntry.placesFindHit: Boolean get() = when (this) {
-    is ConversationEntry.Message, is ConversationEntry.Work -> true
-    is ConversationEntry.Activities -> !isSubagentGroup && activities.none { it.isRequestCard || it.handoffRequest != null }
+/**
+ * Whether this row scrolls the hit in [entryId] into view itself once it is composed (it has a [ThreadFindAnchor] for it); the
+ * list brings any other row to the top. [folded]: inside "Worked for", which draws its entries plainly.
+ */
+internal fun ConversationEntry.placesFindHit(entryId: String, folded: Boolean = false): Boolean = when (this) {
+    is ConversationEntry.Message -> folded || !(message.role == "user" && isThreadMoveMessage(message.id, message.linkedSender))
+    is ConversationEntry.Activities -> when {
+        isSubagentGroup -> folded
+        !folded && activities.size == 1 && (activities[0].isRequestCard || activities[0].handoffRequest != null) -> false
+        else -> activities.any { it.id == entryId && it.visibleInGroup() }
+    }
     is ConversationEntry.HtmlRender -> false
+    is ConversationEntry.Work -> entries.any { it.holdsFindEntry(entryId) && it.placesFindHit(entryId, folded = true) }
 }
 
 /** The next thing to do to get a hit's row on screen. */
@@ -90,6 +99,13 @@ internal class ThreadFindReveal {
         private set
     var failed by mutableStateOf(false)
         private set
+    /** Everything there is was loaded and the hit is not in it. */
+    var missing by mutableStateOf(false)
+        private set
+    /** Not 0 while nothing shows that a load is running: a new number for each wait, which ends in [gaveUp] after a while. */
+    var wait by mutableIntStateOf(0)
+        private set
+    private var waits = 0
     /** Goes up with [retry]. */
     var retries by mutableIntStateOf(0)
         private set
@@ -97,6 +113,8 @@ internal class ThreadFindReveal {
     private var target = 0
     var requestedCursor: Int? = null
         private set
+    /** The history cursor that brought no page, so the next hit does not ask for it again. */
+    private var exhausted: Int? = null
     var sawLoading = false
         private set
     /** A scroll of Find's own is running, not the reader's. */
@@ -106,15 +124,19 @@ internal class ThreadFindReveal {
     /** Starts over for a new [navigation]; the same one goes on. */
     fun begin(navigation: Int) {
         if (target == navigation) return
-        target = navigation; requestedCursor = null; sawLoading = false; loading = false; failed = false
+        target = navigation; requestedCursor = exhausted; sawLoading = exhausted != null; stop()
     }
-    fun requested(cursor: Int) { requestedCursor = cursor; sawLoading = false; loading = true }
-    fun waiting(historyLoading: Boolean) { if (historyLoading) sawLoading = true; loading = true }
-    fun arrived(navigation: Int) { loading = false; failed = false; arrivedAt = navigation }
-    fun gaveUp(failed: Boolean) { loading = false; this.failed = failed }
+    fun requested(cursor: Int) { requestedCursor = cursor; sawLoading = false; loading = true; missing = false; wait = ++waits }
+    fun waiting(historyLoading: Boolean) {
+        loading = true; missing = false
+        if (historyLoading) { sawLoading = true; wait = 0 } else if (wait == 0) wait = ++waits
+    }
+    fun arrived(navigation: Int) { stop(); arrivedAt = navigation }
+    fun gaveUp() { stop(); failed = true }
+    fun notThere(cursor: Int) { stop(); missing = true; if (requestedCursor == cursor) exhausted = cursor }
     /** Tries again after a failed load. */
-    fun retry() { requestedCursor = null; sawLoading = false; failed = false; loading = true; retries++ }
-    fun stop() { loading = false; failed = false }
+    fun retry() { stop(); requestedCursor = null; exhausted = null; sawLoading = false; loading = true; retries++ }
+    fun stop() { loading = false; failed = false; missing = false; wait = 0 }
 
     fun isClaimed(navigation: Int): Boolean = claimed == navigation
     fun claim(navigation: Int): Boolean = if (claimed == navigation) false else { claimed = navigation; true }

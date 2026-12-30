@@ -140,6 +140,66 @@ class ThreadFindControllerTest {
         assertTrue(find.state.open)
     }
 
+    @Test fun onlyOpeningByHandAsksForFocus() = runTest {
+        val find = controller()
+        find.open(); find.setQuery("cat") { null }; advanceUntilIdle()
+        assertTrue(find.state.focusRequests > 0)
+        find.close()
+        assertEquals(0, find.state.focusRequests)
+        find.openAt(PendingThreadFind("dog")); advanceUntilIdle()
+        assertEquals("closed and opened on a result", 0, find.state.focusRequests)
+        find.open()
+        find.openAt(PendingThreadFind("cow")); advanceUntilIdle()
+        assertEquals("already open", 0, find.state.focusRequests)
+    }
+
+    @Test fun aRestoredFindIsCountedAgainFromItsHitWithoutMovingOrFocus() = runTest {
+        val before = controller { hit(2) }
+        assertNull(before.saved())
+        before.open(); before.setQuery("cat") { null }; advanceUntilIdle()
+        val saved = before.saved()!!
+        before.dispose()
+        assertEquals("the state is still there to save", saved, before.saved())
+        calls.clear()
+        val find = controller { hit(2) }
+        find.restore(saved); advanceUntilIdle()
+        assertTrue(find.state.open)
+        assertTrue("waits until it can ask", calls.isEmpty())
+        find.setAvailable(true); advanceUntilIdle()
+        assertEquals(listOf(Call("cat", ThreadFindStart("m2"), 0)), calls)
+        assertEquals("3/3", threadFindCount(find.state))
+        assertEquals(0, find.state.navigation)
+        assertFalse(find.state.landed)
+        assertEquals(0, find.state.focusRequests)
+    }
+
+    @Test fun aRestoredFindThatFailsCanBeRetried() = runTest {
+        val find = controller { if (calls.size == 1) error("down") else hit(0) }
+        find.restore(listOf("cat")); find.setAvailable(true); advanceUntilIdle()
+        assertEquals(ThreadFindStatus.Failed, find.state.status)
+        find.retry(); advanceUntilIdle()
+        assertEquals("1/3", threadFindCount(find.state))
+    }
+
+    @Test fun aWaitingFindIsSavedWithItsPlace() {
+        val scope = androidx.compose.runtime.saveable.SaverScope { true }
+        fun saved(holder: PendingFindHolder) = with(PendingFindHolder.Saver) { scope.save(holder) }
+        assertNull(saved(PendingFindHolder()))
+        for (start in listOf(null, ThreadFindStart("m1", 2), ThreadFindStart("m1", 0, ThreadFindNear("a", "b")))) {
+            val holder = PendingFindHolder().apply { openAt("t", PendingThreadFind("cat", start)) }
+            assertEquals(holder.current, PendingFindHolder.Saver.restore(saved(holder)!!)!!.current)
+        }
+    }
+
+    @Test fun aWaitingFindGoesWithALaterPlainSelection() {
+        val pending = PendingFindHolder()
+        pending.openAt("b", PendingThreadFind("cat")); pending.selecting("b"); pending.follow("b", false)
+        assertNotNull(pending.current)
+        // Offline, back to the list, the same thread again.
+        pending.selecting("b")
+        assertNull(pending.current)
+    }
+
     @Test fun aWaitingFindSurvivesItsOwnSelectionOnly() {
         val find = PendingThreadFind("cat")
         val pending = PendingFindHolder()

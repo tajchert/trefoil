@@ -50,6 +50,44 @@ class ThreadFindRevealTest {
         assertFalse(work.holdsFindEntry("other"))
     }
 
+    @Test fun onlyRowsWithATargetForTheHitPlaceIt() {
+        val move = ConversationEntry.Message(ConversationMessage("thread:import:0a1b:continue", "user", "x", linkedSender = true))
+        val agents = ConversationEntry.Activities(listOf(ToolActivity("agent", "Agent", kind = "subagent")))
+        val thought = ConversationEntry.Activities(listOf(ToolActivity("blank", "Reasoning", kind = "reasoning"), ToolActivity("run", "Run", kind = "command_execution")))
+        assertTrue(message("m", "assistant").placesFindHit("m"))
+        assertFalse(move.placesFindHit("thread:import:0a1b:continue"))
+        assertFalse(agents.placesFindHit("agent"))
+        assertTrue(thought.placesFindHit("run"))
+        assertFalse("not drawn", thought.placesFindHit("blank"))
+        val work = ConversationEntry.Work("r", listOf(message("m", "assistant"), agents, thought), "Worked")
+        assertTrue(work.placesFindHit("m")); assertTrue(work.placesFindHit("agent")); assertFalse(work.placesFindHit("blank"))
+    }
+
+    @Test fun aWaitKeepsItsNumberUntilSomethingLoads() {
+        val reveal = ThreadFindReveal()
+        reveal.begin(1); reveal.requested(4)
+        val wait = reveal.wait
+        assertTrue(wait != 0)
+        repeat(3) { reveal.begin(1); reveal.waiting(false) }
+        assertEquals("a streamed delta does not start it over", wait, reveal.wait)
+        reveal.waiting(true)
+        assertEquals(0, reveal.wait)
+        reveal.waiting(false)
+        assertTrue(reveal.wait != 0 && reveal.wait != wait)
+        reveal.gaveUp()
+        assertTrue(reveal.failed); assertFalse(reveal.loading); assertEquals(0, reveal.wait)
+    }
+
+    @Test fun aCursorThatBroughtNothingIsNotAskedAgainForTheNextHit() {
+        val reveal = ThreadFindReveal()
+        reveal.begin(1); reveal.requested(1); reveal.waiting(true); reveal.notThere(1)
+        assertTrue(reveal.missing); assertFalse(reveal.failed)
+        reveal.begin(2)
+        assertFalse(reveal.missing)
+        assertEquals(ThreadFindMove.GiveUp(false), move("old", requested = reveal.requestedCursor, saw = reveal.sawLoading))
+        assertEquals("an older page came", ThreadFindMove.LoadHistory, move("old", history.copy(cursorKey = 2), reveal.requestedCursor, reveal.sawLoading))
+    }
+
     @Test fun findStartsFromTheFirstMessageOnScreen() {
         val shown = listOf(message("a", "user"), ConversationEntry.Activities(listOf(ToolActivity("x", "X"))), message("b", "assistant"))
         assertEquals(ThreadFindStart("b"), threadFindStart(shown, setOf("activity:x", "message:b")))
@@ -77,6 +115,24 @@ class ThreadFindRevealTest {
         val blocks = markdownFindBlocks(reply)
         assertEquals(listOf("Cat", "A cat and a cat.", "cat one", "two", "cat x", "cat", "b", "1", "cat", "quoted cat"), blocks)
         assertArrayEquals(intArrayOf(0, 1, 3, 4, 4, 5, 6, 6, 6, 7, 8), threadFindStarts(blocks, "cat", ::threadFindRanges))
+    }
+
+    @Test fun aGrowingReplyCountsOnlyItsNewText() {
+        val counts = MarkdownFindCounts()
+        val counted = mutableListOf<String>()
+        val ranges = { text: String, query: String -> counted += text; threadFindRanges(text, query) }
+        val nodes = parseMarkdownUncached("a cat\n\nmore")
+        val first = counts.starts(nodes, "cat", ranges)
+        assertArrayEquals(intArrayOf(0, 1, 1), first)
+        counted.clear()
+        val grown = counts.starts(listOf(nodes[0], MdNode.Paragraph("more words")), "cat", ranges)
+        assertEquals(listOf("more words"), counted)
+        assertSame("nothing new found", first, grown)
+        counted.clear()
+        assertArrayEquals(intArrayOf(0, 0, 1), counts.starts(listOf(nodes[0], MdNode.Paragraph("more words")), "more", ranges))
+        assertEquals(2, counted.size)
+        val whole = MarkdownFindCounts().starts(parseMarkdownUncached(reply), "cat", ::threadFindRanges)
+        assertArrayEquals(threadFindStarts(markdownFindBlocks(reply), "cat", ::threadFindRanges), whole)
     }
 
     @Test fun anOccurrenceMapsToItsBlockAndHit() {

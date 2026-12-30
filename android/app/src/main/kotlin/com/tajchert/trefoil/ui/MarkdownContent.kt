@@ -459,7 +459,7 @@ private fun rememberInline(text: String, codeSize: TextUnit = 13.sp, codeBg: Col
 }
 
 /** The texts [MdNodeView] draws for this node through [FindableText], in the order it draws them. */
-private fun MdNode.findBlocks(): List<String> = when (this) {
+internal fun MdNode.findBlocks(): List<String> = when (this) {
     is MdNode.Code -> listOf(text)
     is MdNode.Heading -> listOf(inlinePlainText(text))
     is MdNode.Paragraph -> listOf(inlinePlainText(text))
@@ -479,10 +479,12 @@ private val MdNode.findBlockCount: Int get() = when (this) {
 /** Every text block of a markdown message as Find counts them. */
 internal fun markdownFindBlocks(text: String): List<String> = parseMarkdown(text).flatMap { it.findBlocks() }
 
+@Composable
+internal fun rememberMarkdownNodes(text: String): List<MdNode> = remember(text) { parseMarkdown(text) }
+
 /** [find] marks the hits of an open Find; null (the usual case) draws the message as it is. */
 @Composable
-internal fun MarkdownContent(text: String, modifier: Modifier = Modifier, find: ThreadFindEntry? = null) {
-    val nodes = remember(text) { parseMarkdown(text) }
+internal fun MarkdownContent(text: String, modifier: Modifier = Modifier, find: ThreadFindEntry? = null, nodes: List<MdNode> = rememberMarkdownNodes(text)) {
     val firstBlocks = if (find == null) null else remember(nodes) { nodes.runningFold(0) { sum, node -> sum + node.findBlockCount } }
     SelectionContainer(modifier) {
         // Keyed by position: while a reply streams the earlier nodes are the same cached instances, so their views skip.

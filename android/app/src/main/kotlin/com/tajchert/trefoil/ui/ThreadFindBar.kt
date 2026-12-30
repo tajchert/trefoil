@@ -37,11 +37,11 @@ internal fun threadFindCount(state: ThreadFindState): String? {
     return if (result.totalMatches <= 0) "0/0" else "${result.activeIndex + 1}/${result.totalMatches}"
 }
 
-/** Find under the conversation header. [loadingHit]: older messages are being loaded for the current hit; [hitFailed]: that failed. */
+/** Find under the conversation header. [loadingHit]: older messages are being loaded for the current hit; [hitFailed]: that failed; [hitMissing]: they do not hold it. */
 @Composable
 internal fun ThreadFindBar(
     state: ThreadFindState, onQuery: (String) -> Unit, onStep: (Int) -> Unit, onRetry: () -> Unit, onClose: () -> Unit,
-    loadingHit: Boolean = false, hitFailed: Boolean = false,
+    loadingHit: Boolean = false, hitFailed: Boolean = false, hitMissing: Boolean = false,
 ) {
     val c = Tf.colors
     val focus = remember { FocusRequester() }
@@ -55,6 +55,10 @@ internal fun ThreadFindBar(
         runCatching { focus.requestFocus() }
     }
     BackHandler(onBack = onClose)
+    val spoken = state.result?.let { if (it.totalMatches <= 0) "No matches" else "Match ${it.activeIndex + 1} of ${it.totalMatches}" }
+    // Said for a new search or a step only: a reply that streams changes the count again and again.
+    val said = remember { intArrayOf(state.navigation) }
+    val announces = remember(spoken, state.navigation) { (said[0] != state.navigation).also { said[0] = state.navigation } }
     Column(Modifier.fillMaxWidth().testTag("thread-find")) {
         ReadingDock(phoneHorizontal = 8.dp, top = 4.dp, bottom = 4.dp) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -81,11 +85,8 @@ internal fun ThreadFindBar(
                         })
                     val count = threadFindCount(state)
                     if (loadingHit || (state.status == ThreadFindStatus.Loading && count == null)) WorkingSpinner(size = 14.dp)
-                    if (count != null) {
-                        val result = state.result!!
-                        val spoken = if (result.totalMatches <= 0) "No matches" else "Match ${result.activeIndex + 1} of ${result.totalMatches}"
-                        Text(count, Modifier.semantics { contentDescription = spoken; liveRegion = LiveRegionMode.Polite }, style = TrefoilType.meta, color = c.muted, maxLines = 1)
-                    }
+                    if (count != null && spoken != null) Text(count, Modifier.semantics { contentDescription = spoken; if (announces) liveRegion = LiveRegionMode.Polite },
+                        style = TrefoilType.meta, color = c.muted, maxLines = 1)
                 }
                 TfIconButton(TfIcons.ChevronUp, "Previous match", { onStep(-1) }, Modifier.size(48.dp), enabled = state.canStep, iconSize = 20.dp)
                 TfIconButton(TfIcons.ChevronDown, "Next match", { onStep(1) }, Modifier.size(48.dp), enabled = state.canStep, iconSize = 20.dp)
@@ -99,7 +100,7 @@ internal fun ThreadFindBar(
             if (error != null) Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(error, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, style = TrefoilType.meta, color = c.red)
                 TextButton(onClick = onRetry) { Text("Retry") }
-            }
+            } else if (hitMissing) Text("Match not shown", Modifier.padding(start = 16.dp, top = 4.dp, bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = TrefoilType.meta, color = c.muted)
         }
         HorizontalDivider(color = c.line)
     }

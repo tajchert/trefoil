@@ -5,10 +5,12 @@ package com.tajchert.trefoil.ui
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import com.tajchert.trefoil.core.model.PendingThreadFind
 import com.tajchert.trefoil.core.model.THREAD_SEARCH_QUERY_MAX
 import com.tajchert.trefoil.core.model.ThreadFindMatch
+import com.tajchert.trefoil.core.model.ThreadFindNear
 import com.tajchert.trefoil.core.model.ThreadFindResult
 import com.tajchert.trefoil.core.model.ThreadFindStart
 import com.tajchert.trefoil.core.model.ThreadSearchException
@@ -40,7 +42,7 @@ internal data class ThreadFindState(
     val navigation: Int = 0,
     /** Answer [navigation] found a hit to scroll to. */
     val landed: Boolean = false,
-    /** Goes up when the field should take focus. */
+    /** Goes up each time the reader opens Find by hand; 0 leaves the focus where it is. */
     val focusRequests: Int = 0,
 ) {
     /** What is searched for and marked. */
@@ -76,7 +78,7 @@ internal class ThreadFindController(
     fun openAt(find: PendingThreadFind) {
         val query = threadFindWords(find.query)
         cancel()
-        state = ThreadFindState(open = true, query = query, navigation = state.navigation, focusRequests = state.focusRequests)
+        state = ThreadFindState(open = true, query = query, navigation = state.navigation)
         if (query.isNotBlank()) navigate(Request(query, find.start, 0), 0)
     }
 
@@ -123,7 +125,21 @@ internal class ThreadFindController(
     fun close() {
         cancel()
         request = null
-        state = ThreadFindState(navigation = state.navigation, focusRequests = state.focusRequests)
+        state = ThreadFindState(navigation = state.navigation)
+    }
+
+    /** The conversation went away: nothing more is asked, and [state] stays as it is for [saved]. */
+    fun dispose() = cancel()
+
+    /** The open Find for saved instance state: its words, then the current hit. Null while closed. */
+    fun saved(): ArrayList<String>? = if (!state.open) null else arrayListOf(state.query).apply { (state.match?.place() ?: request?.start)?.let { add(it.entryId); add("${it.occurrence}") } }
+
+    /** Opens a [saved] Find again. It is counted once [setAvailable] says so, without moving the reader or taking focus. */
+    fun restore(saved: List<String>) {
+        val query = saved.firstOrNull() ?: return
+        available = false
+        state = ThreadFindState(open = true, query = query)
+        if (query.isNotBlank()) request = Request(state.words, saved.getOrNull(1)?.let { ThreadFindStart(it, saved.getOrNull(2)?.toIntOrNull() ?: 0) }, 0)
     }
 
     private fun refresh() {
@@ -150,8 +166,8 @@ internal class ThreadFindController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // A refresh nobody asked for fails quietly; the last answer still stands.
-                if (navigates && request === next) fail((e as? ThreadSearchException)?.failure ?: ThreadSearchFailure.Failed)
+                // A refresh nobody asked for fails quietly while the last answer still stands.
+                if ((navigates || state.result == null) && request === next) fail((e as? ThreadSearchException)?.failure ?: ThreadSearchFailure.Failed)
                 null
             }
             if (request !== next) return@launch
@@ -175,16 +191,21 @@ internal class ThreadFindController(
 
 /**
  * The Find of a tapped message result until its thread's conversation takes it. The list calls [openAt] and then selects the
- * thread as any tap does; the Find survives that selection, and goes when another thread or a new draft is opened instead.
+ * thread as any tap does; the Find survives that one selection, and goes with any later one or a new draft.
  */
-internal class PendingFindHolder {
-    var current by mutableStateOf<Pair<String, PendingThreadFind>?>(null)
+internal class PendingFindHolder(restored: Pair<String, PendingThreadFind>? = null) {
+    var current by mutableStateOf(restored)
         private set
+    /** [openAt] was called and its own selection has not come yet. */
+    private var handingOver = false
     private var selected: String? = null
     private var drafting = false
 
-    fun openAt(threadId: String, find: PendingThreadFind) { current = threadId to find }
-    fun selecting(threadId: String) { if (current?.first != threadId) current = null }
+    fun openAt(threadId: String, find: PendingThreadFind) { current = threadId to find; handingOver = true }
+    fun selecting(threadId: String) {
+        if (!handingOver || current?.first != threadId) current = null
+        handingOver = false
+    }
     fun opened() { current = null }
 
     /** What is open now. Only a change counts: the old thread stays selected for a moment after [openAt]. */
@@ -192,5 +213,16 @@ internal class PendingFindHolder {
         val changed = threadId != selected || (drafting && !this.drafting)
         selected = threadId; this.drafting = drafting
         if (changed && current != null && (drafting || (threadId != null && threadId != current?.first))) current = null
+    }
+
+    companion object {
+        /** A Find still waiting (offline) outlives a rotation. */
+        val Saver = listSaver<PendingFindHolder, Any?>(
+            save = { holder -> holder.current?.let { (id, find) -> listOf(id, find.query, find.start?.entryId, find.start?.occurrence, find.start?.near?.before, find.start?.near?.after) } ?: emptyList() },
+            restore = { saved ->
+                val near = (saved[4] as String?)?.let { ThreadFindNear(it, saved[5] as String) }
+                PendingFindHolder((saved[0] as String) to PendingThreadFind(saved[1] as String, (saved[2] as String?)?.let { ThreadFindStart(it, saved[3] as Int, near) }))
+            },
+        )
     }
 }
