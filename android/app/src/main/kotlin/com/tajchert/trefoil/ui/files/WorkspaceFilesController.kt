@@ -119,6 +119,8 @@ internal class WorkspaceFilesController(
     private var linkedName: String? = null
     private var watchJob: Job? = null
     private var closed = false
+    /** Folders a chat link opened, with the folders above them. Their parents' listings may leave them out (cut off, or ignored). */
+    private val linked = mutableSetOf<String>()
     private val listPermits = Semaphore(FILES_MAX_CONCURRENT_LISTS)
     private val imagePermits = Semaphore(FILES_MAX_CONCURRENT_IMAGES)
     private val _revision = MutableStateFlow(0)
@@ -223,12 +225,13 @@ internal class WorkspaceFilesController(
                 return@launch
             }
             result.onSuccess { listing ->
-                val folders = listing.entries.filter { it.isDirectory }.map { it.path }.toSet()
+                val entries = withLinked(directory, listing.entries)
+                val folders = entries.filter { it.isDirectory }.map { it.path }.toSet()
                 // A folder that is open under this one but no longer in its listing was deleted.
                 _tree.value.expanded.filter { dir -> dir.isNotEmpty() && dir.substringBeforeLast('/', "") == directory && dir !in folders }.forEach { forget(it) }
                 _tree.update {
                     it.copy(
-                        directories = it.directories + (directory to listing.entries),
+                        directories = it.directories + (directory to entries),
                         loading = it.loading - directory,
                         truncated = if (listing.truncated) it.truncated + directory else it.truncated - directory,
                     )
@@ -243,8 +246,14 @@ internal class WorkspaceFilesController(
 
     /** A directory that could not open closes again, so it can be tapped to try again. */
     private fun failDirectory(directory: String, failure: WorkspaceFilesFailure) {
+        // A linked folder that is gone is no longer added back into its parent's listing.
+        if (failure == WorkspaceFilesFailure.Missing || failure == WorkspaceFilesFailure.NotAFile) linked -= directory
         _tree.update { it.copy(loading = it.loading - directory, errors = it.errors + (directory to failure), expanded = if (directory.isEmpty()) it.expanded else it.expanded - directory) }
     }
+
+    /** [entries] of [directory], with the [linked] folders directly under it that the listing left out. */
+    private fun withLinked(directory: String, entries: List<WorkspaceEntry>): List<WorkspaceEntry> =
+        entries + linked.filter { path -> path.substringBeforeLast('/', "") == directory && entries.none { it.path == path } }.map { WorkspaceEntry(it, true) }
 
     /** Live workspace search (`projects.searchEntries`, limit [FILES_SEARCH_LIMIT]); a blank [query] returns to the tree. */
     fun search(query: String) {
@@ -308,9 +317,10 @@ internal class WorkspaceFilesController(
         if (closed || !isLive() || _preview.value?.path != directory) return false
         val above = generateSequence(directory.substringBeforeLast('/', "")) { it.substringBeforeLast('/', "") }.takeWhile { it.isNotEmpty() }.toList()
         search("")
+        linked += above + directory
         _tree.update {
             it.copy(
-                directories = it.directories + (directory to listing.entries),
+                directories = (it.directories + (directory to listing.entries)).mapValues { (parent, entries) -> withLinked(parent, entries) },
                 expanded = it.expanded + above + directory,
                 errors = it.errors - directory,
                 truncated = if (listing.truncated) it.truncated + directory else it.truncated - directory,

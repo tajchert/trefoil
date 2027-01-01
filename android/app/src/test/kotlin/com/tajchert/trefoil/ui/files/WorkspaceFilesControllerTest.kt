@@ -46,6 +46,7 @@ class WorkspaceFilesControllerTest {
         var failure: WorkspaceFilesFailure? = null
         /** Paths the server refuses to read because they are folders. */
         var folders = emptySet<String>()
+        var missing = emptySet<String>()
         /** When set, reads wait for it; [inFlight] and [maxInFlight] count the reads waiting or running. */
         var gate: CompletableDeferred<Unit>? = null
         var inFlight = 0
@@ -58,6 +59,7 @@ class WorkspaceFilesControllerTest {
             try {
                 gate?.await()
                 failure?.let { throw WorkspaceFilesException(it, "x") }
+                if (directoryPath in missing) throw WorkspaceFilesException(WorkspaceFilesFailure.Missing, "x")
                 return trees.getValue(directoryPath)
             } finally {
                 inFlight--
@@ -149,6 +151,45 @@ class WorkspaceFilesControllerTest {
         assertTrue("src" in c.tree.value.directories)
         assertEquals("", c.tree.value.query)
         assertNull(c.tree.value.results)
+    }
+
+    @Test fun aLinkedFolderItsParentsLeaveOutStaysOpenAndListed() {
+        // The parent listing is cut off, or omits an ignored folder.
+        for (truncated in listOf(true, false)) {
+            val fake = Fake()
+            fake.folders = setOf("a/b/c")
+            fake.trees["a"] = WorkspaceListing(listOf(WorkspaceEntry("a/b", true)), truncated = false)
+            fake.trees["a/b"] = WorkspaceListing(listOf(WorkspaceEntry("a/b/other.kt", false)), truncated = truncated)
+            fake.trees["a/b/c"] = WorkspaceListing(listOf(WorkspaceEntry("a/b/c/d.kt", false)), truncated = false)
+            val c = controller(fake)
+            c.start()
+            c.openFile("a/b/c")
+            fun assertShown() {
+                assertEquals(setOf("a", "a/b", "a/b/c"), c.tree.value.expanded)
+                assertEquals(listOf("a/b/c/d.kt"), c.tree.value.directories["a/b/c"]?.map { it.path })
+                assertTrue(WorkspaceEntry("a/b/c", true) in c.tree.value.directories.getValue("a/b"))
+                // The root has no `a` either.
+                assertTrue(WorkspaceEntry("a", true) in c.tree.value.directories.getValue(""))
+            }
+            assertShown()
+            c.refresh()
+            assertShown()
+        }
+    }
+
+    @Test fun aLinkedFolderThatIsDeletedLeavesTheTree() {
+        val fake = Fake()
+        fake.folders = setOf("gen")
+        fake.trees["gen"] = WorkspaceListing(emptyList(), truncated = false)
+        val c = controller(fake)
+        c.start()
+        c.openFile("gen")
+        fake.trees.remove("gen")
+        fake.missing = setOf("gen")
+        c.refresh()
+        c.refresh()
+        assertFalse("gen" in c.tree.value.expanded)
+        assertFalse(WorkspaceEntry("gen", true) in c.tree.value.directories.getValue(""))
     }
 
     @Test fun aPathThatIsNeitherFileNorFolderStillSaysSo() {
