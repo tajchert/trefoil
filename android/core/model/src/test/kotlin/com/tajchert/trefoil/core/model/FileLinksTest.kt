@@ -97,4 +97,9 @@ class FileLinksTest {
         assertEquals("a/user.ts", pickWorkspaceBasenameMatch("User.ts", listOf(file("a/user.ts"), WorkspaceEntry("b/User.ts", true))))
         assertNull(pickWorkspaceBasenameMatch("User.ts", listOf(file("a/user.ts"), file("b/USER.ts"))))
     }
+
+    @Test fun aLineRangeWrittenWithAnEnDashOpensTheFile() {
+        assertEquals("src/a.ts", workspaceFileLinkPath("src/a.ts:12\u201320", "/repo"))
+        assertEquals("src/a.ts", workspaceFileLinkPath("src/a.ts:12%E2%80%9320", "/repo"))
+    }
 }
