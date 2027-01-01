@@ -14,13 +14,19 @@ val releaseStoreFile = signingValue("storeFile", "TREFOIL_KEYSTORE_FILE")
 val releaseStorePassword = signingValue("storePassword", "TREFOIL_KEYSTORE_PASSWORD")
 val releaseKeyAlias = signingValue("keyAlias", "TREFOIL_KEY_ALIAS")
 val releaseKeyPassword = signingValue("keyPassword", "TREFOIL_KEY_PASSWORD")
+// Shown under the version on Machines. Release builds only: a hash in debug's BuildConfig would miss the build cache on every commit.
+// Empty without git or outside a checkout. A release.sh build names the commit its chore(release) commit sits on.
+val sourceCommit: String = runCatching {
+    providers.exec { commandLine("git", "rev-parse", "--short=9", "HEAD"); workingDir = rootDir; isIgnoreExitValue = true }.standardOutput.asText.get().trim()
+}.getOrDefault("").takeIf { it.matches(Regex("[0-9a-f]+")) }.orEmpty()
+
 val hasReleaseSigning = listOf(releaseStoreFile, releaseStorePassword, releaseKeyAlias, releaseKeyPassword).all { it != null }
 
 android {
     namespace = "com.tajchert.trefoil"
     compileSdk = 37
-    defaultConfig { applicationId = "com.tajchert.trefoil"; minSdk = 29; targetSdk = 37; versionCode = 69; versionName = "0.44.0"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
-    buildFeatures { compose = true }
+    defaultConfig { applicationId = "com.tajchert.trefoil"; minSdk = 29; targetSdk = 37; versionCode = 69; versionName = "0.44.0"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; buildConfigField("String", "COMMIT", "\"\"") }
+    buildFeatures { compose = true; buildConfig = true }
     testOptions {
         unitTests.isIncludeAndroidResources = true
         // Compose Preview Screenshot Testing via AGP test suites; see src/screenshotTest/.../screenshots/README.md.
@@ -38,6 +44,7 @@ android {
         getByName("release") {
             isMinifyEnabled = true
             isShrinkResources = true
+            buildConfigField("String", "COMMIT", "\"$sourceCommit\"")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }

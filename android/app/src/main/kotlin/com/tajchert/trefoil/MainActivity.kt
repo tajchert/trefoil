@@ -39,6 +39,8 @@ import com.tajchert.trefoil.ui.diff.LocalDiffFoldPreference
 import com.tajchert.trefoil.ui.pr.PullRequestUi
 import com.tajchert.trefoil.ui.ComposerDraftUi
 import com.tajchert.trefoil.ui.ForkUi
+import com.tajchert.trefoil.ui.LocalAppVersion
+import com.tajchert.trefoil.ui.appVersionLine
 import com.tajchert.trefoil.ui.MachineEdits
 import com.tajchert.trefoil.ui.ComposerCommandsUi
 import com.tajchert.trefoil.ui.PromptSuggestionUi
@@ -394,7 +396,7 @@ class MainActivity : ComponentActivity() {
                     { openDownloaded(it) }, { openDownloaded(it, share = true) }, { openDownloaded(it, install = true) },
                     imageLoader = model.fileDownloads.images, htmlLoader = model.fileDownloads.htmlRenders)
             }
-            ProvideWindowFold { CompositionLocalProvider(LocalDiffFoldPreference provides diffFolds, LocalMcpSignIn provides mcpSignInUi, LocalRequestCards provides requestCards, LocalQueuedSkillRestart provides skillRestartUi, LocalPastedKeys provides pastedKeys, LocalMcpSettings provides openMcpSettings, LocalServerUpdate provides serverUpdateUi, LocalProviderUpdate provides providerUpdateUi, LocalVoiceDictation provides voiceUi, LocalComposerAttachments provides attachmentsUi, LocalCommandOutputStream provides model.commandOutput) { TrefoilApp(
+            ProvideWindowFold { CompositionLocalProvider(LocalAppVersion provides appVersionLine(BuildConfig.VERSION_NAME, BuildConfig.COMMIT), LocalDiffFoldPreference provides diffFolds, LocalMcpSignIn provides mcpSignInUi, LocalRequestCards provides requestCards, LocalQueuedSkillRestart provides skillRestartUi, LocalPastedKeys provides pastedKeys, LocalMcpSettings provides openMcpSettings, LocalServerUpdate provides serverUpdateUi, LocalProviderUpdate provides providerUpdateUi, LocalVoiceDictation provides voiceUi, LocalComposerAttachments provides attachmentsUi, LocalCommandOutputStream provides model.commandOutput) { TrefoilApp(
                 onThreadShown = model::setThreadShown,
                 searchMessages = model.searchMessages, findInThread = model.findInThread,
                 onHtmlPreviewTheme = model::setHtmlPreviewTheme,

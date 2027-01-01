@@ -107,6 +107,7 @@ internal fun selectedMachine(saved: List<SavedEnvironment>, chosenId: String?, c
 /**
  * Machines: saved T3 environments, the current connection, and ways to add one.
  * [onBack] is null when there is nothing to go back to (no environment connected yet, or the shell offers its own navigation).
+ * [appVersion] is the quiet last line of the list; null leaves it out.
  * [onOpenUsage] makes the "Tightest limit" tile of the wide inspector open Limits & usage; without it the tile is not tappable.
  */
 @Composable
@@ -120,6 +121,7 @@ internal fun MachinesScreen(
     expandedRoutes: Set<String> = emptySet(),
     onOpenUsage: (() -> Unit)? = null,
     machineEdits: MachineEdits? = null,
+    appVersion: String? = LocalAppVersion.current,
 ) {
     val c = Tf.colors
     val ordered = remember(saved) { saved.pinnedFirst() }
@@ -139,18 +141,18 @@ internal fun MachinesScreen(
     BoxWithConstraints(modifier.background(c.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
         val containerWidth = maxWidth.value
         when (machinesLayout(containerWidth, saved.isNotEmpty())) {
-            MachinesLayout.FirstRunCard -> MachinesFirstRun(containerWidth, state, onBack, onPair, onSsh)
+            MachinesLayout.FirstRunCard -> MachinesFirstRun(containerWidth, state, onBack, onPair, onSsh, appVersion)
             MachinesLayout.ListDetail -> MachinesListDetail(
                 state, ordered, probes, chosenId, onChoose = { chosenId = it }, onConnect = onConnect, onForget = { forgettingId = it.id }, onPair = onPair, onSsh = onSsh,
-                onDisconnect = onDisconnect, onBack = onBack, onAllowLocalHttp = onAllowLocalHttp, onOpenUsage = onOpenUsage, itemEdits = itemEdits)
+                onDisconnect = onDisconnect, onBack = onBack, onAllowLocalHttp = onAllowLocalHttp, onOpenUsage = onOpenUsage, itemEdits = itemEdits, appVersion = appVersion)
             MachinesLayout.Column -> MachinesWideColumn(
                 state = state, saved = ordered, probes = probes, onConnect = onConnect,
                 onForget = { forgettingId = it.id }, onPair = onPair, onSsh = onSsh, onDisconnect = onDisconnect, onBack = onBack,
-                onAllowLocalHttp = onAllowLocalHttp, expandedRoutes = expandedRoutes, itemEdits = itemEdits)
+                onAllowLocalHttp = onAllowLocalHttp, expandedRoutes = expandedRoutes, itemEdits = itemEdits, appVersion = appVersion)
             else -> MachinesColumn(
                 state = state, saved = ordered, probes = probes, onConnect = onConnect,
                 onForget = { forgettingId = it.id }, onPair = onPair, onSsh = onSsh, onDisconnect = onDisconnect, onBack = onBack,
-                onAllowLocalHttp = onAllowLocalHttp, expandedRoutes = expandedRoutes, itemEdits = itemEdits)
+                onAllowLocalHttp = onAllowLocalHttp, expandedRoutes = expandedRoutes, itemEdits = itemEdits, appVersion = appVersion)
         }
     }
     if (renaming != null && machineEdits != null) {
@@ -172,6 +174,7 @@ private fun MachinesColumn(
     onConnect: (SavedEnvironment) -> Unit, onForget: (SavedEnvironment) -> Unit, onPair: () -> Unit, onSsh: () -> Unit, onDisconnect: () -> Unit,
     onBack: (() -> Unit)?, onAllowLocalHttp: (SavedEnvironment, Boolean) -> Unit, expandedRoutes: Set<String>,
     itemEdits: (SavedEnvironment) -> MachineItemEdits?,
+    appVersion: String?,
 ) {
     val c = Tf.colors
     Column(Modifier.fillMaxSize()) {
@@ -201,6 +204,7 @@ private fun MachinesColumn(
                 Text("ADD", style = TrefoilType.section, color = c.muted, modifier = Modifier.padding(start = 4.dp, top = if (saved.isEmpty()) 28.dp else 18.dp, bottom = 10.dp))
                 AddTiles(state, onPair, onSsh)
             }
+            if (appVersion != null) item { AppVersionLine(appVersion, Modifier.padding(top = 20.dp)) }
         }
     }
 }
@@ -215,6 +219,7 @@ private fun MachinesWideColumn(
     onConnect: (SavedEnvironment) -> Unit, onForget: (SavedEnvironment) -> Unit, onPair: () -> Unit, onSsh: () -> Unit, onDisconnect: () -> Unit,
     onBack: (() -> Unit)?, onAllowLocalHttp: (SavedEnvironment, Boolean) -> Unit, expandedRoutes: Set<String>,
     itemEdits: (SavedEnvironment) -> MachineItemEdits?,
+    appVersion: String?,
 ) {
     val c = Tf.colors
     val brandTop = if (state.environment == null && onBack == null) 24.dp else 0.dp
@@ -251,6 +256,7 @@ private fun MachinesWideColumn(
         }
         item { Text("ADD", style = TrefoilType.section, color = c.muted, modifier = Modifier.padding(start = 4.dp, top = 6.dp)) }
         item { AddTiles(state, onPair, onSsh, roomy = true) }
+        if (appVersion != null) item { AppVersionLine(appVersion, Modifier.padding(top = 8.dp)) }
     }
 }
 
@@ -286,6 +292,16 @@ private fun MachinesBrandHeader(subtitle: String) {
     }
 }
 
+/** The running build's [appVersionLine]; null in previews and tests, so their images do not change with every release. */
+internal val LocalAppVersion = staticCompositionLocalOf<String?> { null }
+
+/** "Trefoil 0.44.0 · 1a2b3c4d5", or without the commit when the build has none. */
+internal fun appVersionLine(version: String, commit: String): String = listOf("Trefoil $version", commit).filter { it.isNotBlank() }.joinToString(" · ")
+
+@Composable
+private fun AppVersionLine(line: String, modifier: Modifier = Modifier) =
+    Text(line, style = TrefoilType.meta, color = Tf.colors.muted, modifier = modifier.padding(start = 4.dp))
+
 /** The two ways to add a machine, side by side at the width of their parent. [roomy] (from 600dp) gives the secondary tile its card fill. */
 @Composable
 private fun AddTiles(state: ClientState, onPair: () -> Unit, onSsh: () -> Unit, modifier: Modifier = Modifier, roomy: Boolean = false, minHeight: Dp = 88.dp) {
@@ -299,7 +315,7 @@ private fun AddTiles(state: ClientState, onPair: () -> Unit, onSsh: () -> Unit, 
 
 /** No saved machine on a container of at least 600dp: one centred card instead of a phone column floating in space. */
 @Composable
-private fun MachinesFirstRun(containerWidth: Float, state: ClientState, onBack: (() -> Unit)?, onPair: () -> Unit, onSsh: () -> Unit) {
+private fun MachinesFirstRun(containerWidth: Float, state: ClientState, onBack: (() -> Unit)?, onPair: () -> Unit, onSsh: () -> Unit, appVersion: String?) {
     val c = Tf.colors
     val cardShape = RoundedCornerShape(28.dp)
     Box(Modifier.fillMaxSize()) {
@@ -321,6 +337,7 @@ private fun MachinesFirstRun(containerWidth: Float, state: ClientState, onBack: 
                     modifier = Modifier.weight(1f).fillMaxHeight(), helper = "Use an SSH login", minHeight = 112.dp, fill = c.bg)
             }
             Text("Trefoil verifies a machine before it connects and never installs anything on it.", style = TrefoilType.meta, color = c.muted, modifier = Modifier.padding(top = 20.dp))
+            if (appVersion != null) AppVersionLine(appVersion, Modifier.padding(top = 12.dp))
         }
     }
 }
@@ -332,6 +349,7 @@ private fun MachinesListDetail(
     onConnect: (SavedEnvironment) -> Unit, onForget: (SavedEnvironment) -> Unit, onPair: () -> Unit, onSsh: () -> Unit, onDisconnect: () -> Unit,
     onBack: (() -> Unit)?, onAllowLocalHttp: (SavedEnvironment, Boolean) -> Unit, onOpenUsage: (() -> Unit)?,
     itemEdits: (SavedEnvironment) -> MachineItemEdits?,
+    appVersion: String?,
 ) {
     val c = Tf.colors
     val selected = selectedMachine(saved, chosenId, state.environment?.id)
@@ -356,6 +374,7 @@ private fun MachinesListDetail(
                     Text("ADD", style = TrefoilType.section, color = c.muted, modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 10.dp))
                     AddTiles(state, onPair, onSsh, roomy = true, minHeight = MachinesLayoutSpec.ListAddTileMinHeight.dp)
                 }
+                if (appVersion != null) item { AppVersionLine(appVersion, Modifier.padding(top = 20.dp)) }
             }
         },
         end = {

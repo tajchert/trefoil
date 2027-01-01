@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -77,6 +78,14 @@ class MachinesRenderTest {
                 }
             }
         }
+    }
+
+    @Test fun theBuildIsNamedAtTheEndOfTheList() {
+        assertEquals("Trefoil 1.2.3 · 1a2b3c4d5", appVersionLine("1.2.3", "1a2b3c4d5"))
+        assertEquals("Trefoil 1.2.3", appVersionLine("1.2.3", ""))
+        compose.setContent { TrefoilTheme { CompositionLocalProvider(LocalAppVersion provides "Trefoil 1.2.3 · 1a2b3c4d5") { Machines(connected, saved, {}) } } }
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Trefoil 1.2.3 · 1a2b3c4d5"))
+        compose.onNodeWithText("Trefoil 1.2.3 · 1a2b3c4d5").assertExists()
     }
 
     @Test fun machinesDark() = render("machines", true) { Machines(connected, saved, {}) }

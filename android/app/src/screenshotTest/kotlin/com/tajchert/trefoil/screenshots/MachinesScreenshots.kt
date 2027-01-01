@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import com.android.tools.screenshot.PreviewTest
@@ -12,6 +13,7 @@ import com.tajchert.trefoil.core.model.ClientState
 import com.tajchert.trefoil.core.model.MachineProbe
 import com.tajchert.trefoil.core.model.RouteKind
 import com.tajchert.trefoil.core.model.SavedEnvironment
+import com.tajchert.trefoil.ui.LocalAppVersion
 import com.tajchert.trefoil.ui.MachinesScreen
 import com.tajchert.trefoil.ui.PairDialog
 import com.tajchert.trefoil.ui.Tf
@@ -113,3 +115,9 @@ private fun PairShot(dark: Boolean = false, privateHttp: Boolean = true) =
 
 @PreviewTest @Preview(showBackground = true, widthDp = 1280, heightDp = 800, uiMode = NIGHT)
 @Composable fun Machines_PairDialog_TabletLandscape_Dark() = PairShot(dark = true)
+
+/** The quiet build line that closes the list; other shots leave it out so a release does not re-record them. */
+@PreviewTest @Preview(showBackground = true, widthDp = 411, heightDp = 891)
+@Composable fun Machines_Version_Phone() = CompositionLocalProvider(LocalAppVersion provides "Trefoil 1.2.3 · 1a2b3c4d5") {
+    MachinesShot(ShellFixtures.saved.take(1), ShellFixtures.nothingConnected(), probes = chooserProbes)
+}
