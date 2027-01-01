@@ -131,7 +131,21 @@ data class ConversationMessage(
     val asyncDelivery: Boolean = false,
     /** User messages only: the status of the message's turn item (`pending`, `failed`, `cancelled`, ...), when sent. */
     val itemStatus: String? = null,
+    /** User messages only: who wrote it when the user did not; [text] is then what that sender said. */
+    val origin: MessageOrigin? = null,
 )
+
+/** The sender of a `user` message the user did not type (T3 `resolveUserMessagePresentation`). */
+sealed interface MessageOrigin {
+    /** Another agent; [senderThreadId] is its thread here, [senderTitle] the title a linked environment sent along. */
+    data class Agent(val senderThreadId: String? = null, val senderTitle: String? = null) : MessageOrigin
+    /** A scheduled task. */
+    data object Automation : MessageOrigin
+    /** T3 Code itself. */
+    data object T3Code : MessageOrigin
+    /** A guest of a shared thread. */
+    data class Guest(val name: String) : MessageOrigin
+}
 data class ToolActivity(
     val id: String, val title: String, val detail: String = "",
     val kind: String = "", val status: String = "",

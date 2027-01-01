@@ -157,6 +157,28 @@ class PresentationProjectionTest {
     }
     private fun fixture(value: String) = Json.parseToJsonElement(value).jsonObject
 
+    @Test fun aMessageSomeoneElseSentIsNotTheUsersOwn() {
+        fun present(fields: String, id: String = "m", role: String = "user", text: String = "Go") = conversationMessages(fixture(
+            """{"messages":[{"id":"$id","role":"$role","text":"$text"$fields}]}""")).single().let { it.text to it.origin }
+        assertEquals("Go" to null, present(""))
+        assertEquals("Go" to null, present(""","createdBy":"user","creationSource":"web""""))
+        assertEquals("Go" to MessageOrigin.Agent("t-2"), present(""","createdBy":"agent","creationSource":"mcp","senderThreadId":"t-2""""))
+        assertEquals("Go" to MessageOrigin.Agent(null, "Far"), present(""","createdBy":"agent","linkedSender":{"environmentId":"e","threadId":"x","title":"Far"}"""))
+        assertEquals("Go" to MessageOrigin.T3Code, present(""","createdBy":"agent","creationSource":"server""""))
+        assertEquals("Go" to MessageOrigin.Automation, present(""","scheduledTaskId":"task","createdBy":"agent""""))
+        assertEquals("Hi there" to MessageOrigin.Guest("Ada"), present(""","context":{"guest":{"guestMessageId":"g","name":"Ada","text":"Hi there"}}"""))
+        val legacy = "[Triggered by schedule task: Nightly]\\n\\nRun it"
+        assertEquals("Run it" to MessageOrigin.Automation, present("", id = "scheduled-task-message:task:12:scheduled", text = legacy))
+        assertEquals("Run it" to MessageOrigin.Automation, present(""","createdBy":"agent"""", text = legacy))
+        // Typed by the user, the same words stay theirs; and only user messages have another sender.
+        assertEquals("[Triggered by schedule task: Nightly]\n\nRun it" to null, present("", text = legacy))
+        assertEquals("Go" to null, present(""","createdBy":"agent"""", role = "assistant"))
+        // Without a message record the turn item says who sent it.
+        val fromItem = conversationMessages(fixture("""{"visibleTurnItems":[{"item":{"id":"i","type":"user_message",
+            "messageId":"m","text":"Go","createdBy":"agent","senderThreadId":"t-2"}}]}""")).single()
+        assertEquals(MessageOrigin.Agent("t-2"), fromItem.origin)
+    }
+
     @Test fun aSendToUserItemCarriesItsMessageAndNoToolText() {
         val row = toolActivities(fixture("""{"turnItems":[{"id":"s","type":"dynamic_tool","status":"completed",
             "toolName":"mcp__t3-code__send_to_user","input":{"message":"Draft"},"output":{"sentMessage":"Draft"},"outputOmitted":true}]}""")).single()

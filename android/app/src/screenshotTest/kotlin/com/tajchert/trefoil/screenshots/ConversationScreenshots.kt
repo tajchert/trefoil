@@ -14,6 +14,13 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.android.tools.screenshot.PreviewTest
 import com.tajchert.trefoil.ui.SentMessageRow
+import com.tajchert.trefoil.ui.LocalMessageSenders
+import com.tajchert.trefoil.ui.MessageSenders
+import com.tajchert.trefoil.ui.SenderBubble
+import com.tajchert.trefoil.core.model.MessageOrigin
+import androidx.compose.ui.Alignment
+import androidx.compose.material3.Text
+import com.tajchert.trefoil.ui.UserWords
 import com.tajchert.trefoil.ui.AgentsChip
 import com.tajchert.trefoil.ui.AnswerComposerMode
 import com.tajchert.trefoil.ui.PendingAnswerDraft
@@ -769,3 +776,32 @@ fun Conversation_SentMessage_Light() = SentMessage(dark = false)
 @Preview(showBackground = true, widthDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 fun Conversation_SentMessage_Dark() = SentMessage(dark = true)
+
+@Composable
+private fun OtherSenders(dark: Boolean) = Frame(dark) {
+    val thread = fx.thread.copy(id = "lead", title = "Release coordinator for the Android and iOS apps")
+    val prompt = "Review the changes in [MainActivity.kt](file:///repo/MainActivity.kt) before release.\n\nReport only real bugs, with a failing case for each."
+    CompositionLocalProvider(LocalMessageSenders provides MessageSenders(listOf(thread), open = {})) {
+        Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            fun message(id: String, text: String, origin: MessageOrigin) = ConversationMessage(id, "user", text, origin = origin)
+            MessageRow(message("agent", prompt, MessageOrigin.Agent("lead")), stacked = false, showMetadata = false)
+            SenderBubble(message("open", "Run the tests and report back.", MessageOrigin.Agent("lead")), Modifier.fillMaxWidth(.86f), initiallyExpanded = true) {
+                UserWords("Run the tests and report back.", Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+            }
+            MessageRow(message("task", "Check the nightly build and summarise failures.", MessageOrigin.Automation), stacked = false, showMetadata = false)
+            MessageRow(message("server", "The background command finished.", MessageOrigin.T3Code), stacked = false, showMetadata = false)
+            MessageRow(message("guest", "Can you also check the tablet layout?", MessageOrigin.Guest("Ada")), stacked = false, showMetadata = false)
+        }
+    }
+}
+
+/** Messages the user did not type, each saying who sent it. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400)
+@Composable
+fun Conversation_OtherSenders_Light() = OtherSenders(dark = false)
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun Conversation_OtherSenders_Dark() = OtherSenders(dark = true)

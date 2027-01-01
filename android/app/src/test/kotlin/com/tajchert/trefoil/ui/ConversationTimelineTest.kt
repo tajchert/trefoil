@@ -57,6 +57,13 @@ class ConversationTimelineTest {
         val entries = conversationTimeline(listOf(user("a", null), user("b", "steer"), user("c", "steer"), user("d", "steer", linked = true), user("e", "steer")), emptyList())
         assertEquals(listOf(false, false, true, false, false), entries.map { (it as ConversationEntry.Message).continuesSteer })
     }
+    @Test fun anotherSendersMessageNeitherStacksNorContinuesASteer() {
+        fun user(id: String, origin: MessageOrigin? = null) = ConversationMessage(id, "user", id, inputIntent = "steer", origin = origin)
+        val entries = conversationTimeline(listOf(user("a"), user("b", MessageOrigin.Agent()), user("c"), user("d")), emptyList())
+            .map { it as ConversationEntry.Message }
+        assertEquals(listOf(false, false, false, true), entries.map { it.stacked })
+        assertEquals(listOf(false, false, false, true), entries.map { it.continuesSteer })
+    }
     @Test fun aPendingSteerKeepsItsLabelUnderADeliveredOne() {
         fun steer(id: String, status: String) = ConversationMessage(id, "user", id, inputIntent = "steer", itemStatus = status)
         val entries = conversationTimeline(listOf(steer("a", "completed"), steer("b", "pending"), steer("c", "pending")), emptyList())

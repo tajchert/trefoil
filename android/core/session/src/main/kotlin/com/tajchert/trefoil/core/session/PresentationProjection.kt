@@ -498,13 +498,15 @@ internal fun conversationMessages(projection: JsonObject, items: List<JsonObject
                 item["runId"]?.let { put("runId", it) }
                 item["attachments"]?.let { put("attachments", it) }
                 item["linkedSender"]?.let { put("linkedSender", it) }
+                for (key in originKeys) item[key]?.let { put(key, it) }
             }
         }
     } else messages
     return orderedMessages.map { message ->
         val item = messageItems[message.string("id")]
+        val (text, origin) = presentedMessage(message)
         ConversationMessage(
-            id = message.string("id"), role = message.string("role"), text = message.string("text"),
+            id = message.string("id"), role = message.string("role"), text = text, origin = origin,
             streaming = (message["streaming"] as? JsonPrimitive)?.booleanOrNull == true,
             createdAt = message.optionalText("createdAt"), updatedAt = message.optionalText("updatedAt"),
             runId = message.optionalText("runId") ?: item?.optionalText("runId"), ordinal = item?.ordinal(),
@@ -523,6 +525,30 @@ internal fun conversationMessages(projection: JsonObject, items: List<JsonObject
                 RemoteFileReference(attachmentId = id, fileName = name, mimeType = attachment.optionalText("mimeType"), sizeBytes = (attachment["sizeBytes"] as? JsonPrimitive)?.longOrNull)
             },
         )
+    }
+}
+
+private val originKeys = listOf("createdBy", "creationSource", "scheduledTaskId", "senderThreadId", "context")
+private val legacyAutomationPrefix = Regex("^\\[Triggered by schedule task: [^\\r\\n]+]\\r?\\n\\r?\\n")
+private val legacyAutomationId = Regex("^scheduled-task-message:(.+):\\d+:(?:scheduled|manual)$")
+
+/** What a message says and who sent it (T3 `resolveUserMessagePresentation`); only `user` messages can have another sender. */
+private fun presentedMessage(message: JsonObject): Pair<String, MessageOrigin?> {
+    val text = message.string("text")
+    if (message.string("role") != "user") return text to null
+    // The stored text names the guest for the agent; people see the guest's own words.
+    (message.obj("context")["guest"] as? JsonObject)?.let { guest ->
+        return (guest.optionalText("text") ?: text) to MessageOrigin.Guest(guest.optionalText("name") ?: "Guest")
+    }
+    if (message.optionalText("scheduledTaskId") != null) return text to MessageOrigin.Automation
+    val createdBy = message.optionalText("createdBy")
+    val legacy = legacyAutomationPrefix.find(text)
+    if (legacy != null && (createdBy == "agent" || legacyAutomationId.matches(message.string("id"))))
+        return text.substring(legacy.range.last + 1) to MessageOrigin.Automation
+    return text to when {
+        createdBy != "agent" -> null
+        message.optionalText("creationSource") == "server" -> MessageOrigin.T3Code
+        else -> MessageOrigin.Agent(message.optionalText("senderThreadId"), (message["linkedSender"] as? JsonObject)?.optionalText("title"))
     }
 }
 

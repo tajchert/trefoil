@@ -122,6 +122,7 @@ object TfIcons {
     val Star by lazy { strokeIcon("star", STAR) }
     val StarFilled by lazy { strokeIcon("starFilled", STAR, filled = listOf(STAR)) }
     /** Fast mode. */
+    val Clock by lazy { strokeIcon("clock", circle(12f, 12f, 9f), "M12 7v5l3 2") }
     val Bolt by lazy { strokeIcon("bolt", "M13 2L4 14h7l-1 8 9-12h-7z") }
     /** Model picker. */
     val Sparkle by lazy { strokeIcon("sparkle", "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z") }

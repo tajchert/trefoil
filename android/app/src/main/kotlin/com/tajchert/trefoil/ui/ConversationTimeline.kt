@@ -65,7 +65,8 @@ internal fun conversationTimeline(messages: List<ConversationMessage>, activitie
     for (item in ordered) {
         if (item.message != null) {
             val previous = (result.lastOrNull() as? ConversationEntry.Message)?.message
-            val stacked = previous?.role == "user" && item.message.role == "user"
+            // Only the user's own messages stack; another sender's says who it is from.
+            val stacked = previous?.role == "user" && item.message.role == "user" && previous.origin == null && item.message.origin == null
             result += ConversationEntry.Message(item.message, stacked, stacked && !item.message.linkedSender && !previous.linkedSender &&
                 previous.inputIntent in steerIntents && item.message.inputIntent in steerIntents &&
                 // A steer still waiting keeps its own label under one already delivered.

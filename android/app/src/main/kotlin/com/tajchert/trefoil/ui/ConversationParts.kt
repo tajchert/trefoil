@@ -64,15 +64,11 @@ internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMeta
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (user) Alignment.End else Alignment.Start) {
         ThreadFindAnchor(message.id, find)
         if (nodes == null) {
-            Surface(shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp), color = c.s2, contentColor = c.text,
-                modifier = if (layout.wide) Modifier.widthIn(max = layout.bubbleMax.dp) else Modifier.fillMaxWidth(.86f)) {
-                // A message that quotes an assistant response shows the quote as a block, never the raw `t3-citation://` link.
-                val citations = remember(message.text) { collectAssistantCitations(message.text) }
-                SelectionContainer {
-                    // A thread reference shows as a chip with its label, never the `t3-context:` link (see UserWords).
-                    if (citations.isEmpty()) UserWords(message.text, Modifier.padding(horizontal = 14.dp, vertical = 10.dp), find)
-                    else CitedUserText(message.text, citations, Modifier.padding(horizontal = 14.dp, vertical = 10.dp), find)
-                }
+            val bubble = if (layout.wide) Modifier.widthIn(max = layout.bubbleMax.dp) else Modifier.fillMaxWidth(.86f)
+            if (message.origin.folds) SenderBubble(message, bubble) { UserBubbleText(message.text, find) }
+            else {
+                SenderCaption(message.origin)
+                Surface(shape = UserBubbleShape, color = c.s2, contentColor = c.text, modifier = bubble) { UserBubbleText(message.text, find) }
             }
         } else {
             MarkdownContent(shownText, Modifier.fillMaxWidth(), find, nodes)
@@ -115,6 +111,17 @@ internal fun SentMessageRow(activity: ToolActivity) {
         ConversationMessage(activity.id, "assistant", text, runId = activity.runId, updatedAt = activity.completedAt ?: activity.startedAt)
     }
     MessageRow(message, stacked = false, showMetadata = true, citable = false)
+}
+
+@Composable
+private fun UserBubbleText(text: String, find: ThreadFindEntry?) {
+    // A message that quotes an assistant response shows the quote as a block, never the raw `t3-citation://` link.
+    val citations = remember(text) { collectAssistantCitations(text) }
+    SelectionContainer {
+        // A thread reference shows as a chip with its label, never the `t3-context:` link (see UserWords).
+        if (citations.isEmpty()) UserWords(text, Modifier.padding(horizontal = 14.dp, vertical = 10.dp), find)
+        else CitedUserText(text, citations, Modifier.padding(horizontal = 14.dp, vertical = 10.dp), find)
+    }
 }
 
 @Composable
