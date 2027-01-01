@@ -646,6 +646,11 @@ interface TrefoilClient {
      * once, so the reconnect starts without waiting for [timeoutMillis]. Same drop handling as [verifyLink].
      */
     suspend fun verifyResumedLink(timeoutMillis: Long): Boolean = verifyLink(timeoutMillis)
+    /**
+     * [verifyResumedLink] for a change of the default network, where the connection's own address may be out of reach: the host
+     * answering on any of [routes] (without a credential) while the socket stays silent proves the socket dead too.
+     */
+    suspend fun verifyLinkAfterNetworkChange(timeoutMillis: Long, routes: List<EnvironmentRoute> = emptyList()): Boolean = verifyLink(timeoutMillis)
     suspend fun disconnect()
     suspend fun selectThread(threadId: String)
     /**

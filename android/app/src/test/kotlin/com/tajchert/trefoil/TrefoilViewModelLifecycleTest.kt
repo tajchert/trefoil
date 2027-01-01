@@ -216,6 +216,18 @@ class TrefoilViewModelLifecycleTest {
         assertTrue(model.connectionAttempt.value.id > 0)
     }
 
+    @Test fun aNetworkChangeAsksTheMachineOnEveryUsableRoute() {
+        connectedWithALanRouteAbove()
+        val asked = mutableListOf<List<String>>()
+        val spy = object : TrefoilClient by client {
+            override suspend fun verifyLinkAfterNetworkChange(timeoutMillis: Long, routes: List<EnvironmentRoute>): Boolean { asked += routes.map { it.baseUrl }; return true }
+        }
+        model.linkChecks = spy
+        model.onDefaultNetwork(1); model.onDefaultNetwork(2); advance(0)
+        assertEquals(1, asked.size)
+        assertEquals(setOf("https://192.168.1.5/", environment.baseUrl), asked.single().toSet())
+    }
+
     /** As after a connect the host refused (expired or revoked sign-in): [TrefoilViewModel.authRejected] holds the machine. */
     private fun rejectSignIn(id: String) {
         @Suppress("UNCHECKED_CAST")
@@ -379,8 +391,7 @@ class TrefoilViewModelLifecycleTest {
         armLiveConnection()
         model.onDefaultNetwork(1); model.onDefaultNetwork(2); advance(0)
         assertEquals(1, pings())
-        T3Client::class.java.getDeclaredMethod("receive", kotlinx.serialization.json.JsonObject::class.java).apply { isAccessible = true }
-            .invoke(client, kotlinx.serialization.json.buildJsonObject { put("_tag", kotlinx.serialization.json.JsonPrimitive("Pong")) })
+        deliver("""{"_tag":"Pong"}""")
         advance(LINK_CHECK_TIMEOUT_MS + 1)
         assertEquals(ConnectionStatus.Connected, model.state.value.connection)
         assertEquals(ConnectionAttempt(), model.connectionAttempt.value)

@@ -121,6 +121,8 @@ class TrefoilViewModel internal constructor(
         threadDiskCache = threadDiskCache, elapsedMillis = android.os.SystemClock::elapsedRealtime)
     /** Shell re-reads (pull-to-refresh, resume catch-up) go through this; replaced only by tests. */
     internal var shellReads: TrefoilClient = client
+    /** Checks the link after a network change; replaced only by tests. */
+    internal var linkChecks: TrefoilClient = client
     /** "Send now" and the skill restart go through this; replaced only by tests. */
     internal var queueSends: TrefoilClient = client
     val usageController = UsageController(viewModelScope, { client }, onReport = {
@@ -1836,14 +1838,16 @@ class TrefoilViewModel internal constructor(
         catch (_: Exception) { /* Learning is best effort; the plan keeps the routes it knows. */ }
     }
 
+    /** Leaving an SSH session whose login was typed, not saved, could not fall back to it if the other routes failed. */
+    private fun canLeaveRoute(saved: SavedEnvironment): Boolean =
+        state.value.activeRoute?.kind != RouteKind.Ssh || (saved.ssh != null && saved.sshInput().hasSavedLogin())
+
     /** Watches for a better route while the foreground connection is on a route its plan ranks lower. */
     private fun refreshRouteMonitor() {
         val current = state.value
         val active = current.activeRoute
         val saved = current.environment?.id?.let { id -> _environments.value.firstOrNull { it.id == id } }
-        // Leaving an SSH session whose login was typed, not saved, could not fall back to it if the switch failed.
-        val fallbackPossible = active?.kind != RouteKind.Ssh || saved?.ssh?.let { saved.sshInput().hasSavedLogin() } == true
-        routeMonitor.watch(if (foreground && current.connection == ConnectionStatus.Connected && active != null && saved != null && fallbackPossible)
+        routeMonitor.watch(if (foreground && current.connection == ConnectionStatus.Connected && active != null && saved != null && canLeaveRoute(saved))
             RouteWatch(saved.id, active, usableRoutes(saved.candidateRoutes(), cellularOnly), saved.allowInsecureHttp) else null)
     }
 
@@ -1916,8 +1920,9 @@ class TrefoilViewModel internal constructor(
 
     /**
      * The default network is [handle] (`Network.getNetworkHandle`). Regaining one resumes a pending reconnect at once. A
-     * change pings the live connection, whose socket may still be bound to the old network: silence drops it and the
-     * plan reconnects without the first backoff. It also checks for a better route.
+     * change pings the live connection, whose socket may still be bound to the old network: silence while the machine answers
+     * on any of its routes (or for [LINK_CHECK_TIMEOUT_MS]) drops it and the plan reconnects without the first backoff. It
+     * also checks for a better route.
      */
     fun onDefaultNetwork(handle: Long) {
         // Network callbacks can be the first thing the app runs after deep sleep.
@@ -1943,10 +1948,12 @@ class TrefoilViewModel internal constructor(
     private fun verifyLink(resumed: Boolean = false) {
         val epoch = connectionEpoch
         networkChangeEpoch = epoch
+        val saved = state.value.environment?.id?.let { id -> _environments.value.firstOrNull { it.id == id } }
+        val routes = if (saved != null && canLeaveRoute(saved)) usableRoutes(saved.candidateRoutes(), cellularOnly) else emptyList()
         linkCheckJob?.cancel()
         linkCheckJob = viewModelScope.launch {
             // A pong keeps this connection and its route; a later drop waits the normal backoff.
-            val answered = if (resumed) client.verifyResumedLink(LINK_CHECK_TIMEOUT_MS) else client.verifyLink(LINK_CHECK_TIMEOUT_MS)
+            val answered = if (resumed) client.verifyResumedLink(LINK_CHECK_TIMEOUT_MS) else linkChecks.verifyLinkAfterNetworkChange(LINK_CHECK_TIMEOUT_MS, routes)
             if (answered && networkChangeEpoch == epoch) networkChangeEpoch = null
         }
     }

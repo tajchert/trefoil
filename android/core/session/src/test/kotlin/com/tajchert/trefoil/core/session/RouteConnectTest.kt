@@ -652,6 +652,85 @@ class RouteConnectTest {
         }
     }
 
+    private fun Host.descriptorReads() = requests.count { it.path == "/.well-known/t3/environment" }
+
+    /** Each check has a limit far beyond the test's own, so ending at all means the host's answer ended it. */
+    @Test fun afterANetworkChangeASilentSocketFailsOnceItsHostAnswers() = runBlocking {
+        val failures = java.util.concurrent.atomic.AtomicInteger()
+        val host = Host(descriptor = { if (failures.getAndDecrement() > 0) json("oops", 503) else json("""{"environmentId":"env-1","orchestrationProtocolVersion":2}""") })
+        val client = connected(host, RouteKind.Lan)
+        host.stalled = true; failures.set(2)
+        val before = host.descriptorReads()
+        assertFalse(client.verifyLinkAfterNetworkChange(600_000))
+        assertEquals(ConnectionStatus.Error, client.state.value.connection); assertFalse(client.state.value.canWrite)
+        val checks = host.requests.filter { it.path == "/.well-known/t3/environment" }.drop(before)
+        assertEquals("Asked until it answered", 3, checks.size)
+        assertTrue("No credential", checks.all { it.getHeader("Authorization") == null && it.getHeader("DPoP") == null })
+    }
+
+    @Test fun afterANetworkChangeAnySocketFrameKeepsTheConnection() = runBlocking {
+        val gone = java.util.concurrent.atomic.AtomicBoolean()
+        val host = Host(descriptor = { if (gone.get()) noAnswer else json("""{"environmentId":"env-1","orchestrationProtocolVersion":2}""") })
+        val client = connected(host, RouteKind.Lan)
+        gone.set(true)
+        assertTrue(client.verifyLinkAfterNetworkChange(600_000))
+        assertEquals(ConnectionStatus.Connected, client.state.value.connection); assertTrue(client.state.value.canWrite)
+    }
+
+    @Test fun afterANetworkChangeTheHostMayAnswerOnAnotherRoute() = runBlocking {
+        val gone = java.util.concurrent.atomic.AtomicBoolean()
+        val lan = Host(descriptor = { if (gone.get()) noAnswer else json("""{"environmentId":"env-1","orchestrationProtocolVersion":2}""") })
+        val tunnel = Host()
+        val client = connected(lan, RouteKind.Lan)
+        lan.stalled = true; gone.set(true)
+        assertFalse(client.verifyLinkAfterNetworkChange(600_000, listOf(lan.route(RouteKind.Lan), tunnel.route(RouteKind.Tunnel))))
+        assertEquals(ConnectionStatus.Error, client.state.value.connection)
+        assertEquals(1, tunnel.requests.size); assertFalse(tunnel.tokenSent())
+    }
+
+    @Test fun afterANetworkChangeAnotherMachineOrABlockedAddressProvesNothing() = runBlocking {
+        val gone = java.util.concurrent.atomic.AtomicBoolean()
+        val host = Host(descriptor = { if (gone.get()) noAnswer else json("""{"environmentId":"env-1","orchestrationProtocolVersion":2}""") })
+        val stranger = Host(environmentId = "someone-else")
+        val client = connected(host, RouteKind.Lan)
+        host.answerPings = false; gone.set(true)
+        val blocked = EnvironmentRoute(RouteKind.Public, "http://8.8.8.8/", RouteSource.Learned)
+        val check = async { client.verifyLinkAfterNetworkChange(600_000, listOf(stranger.route(RouteKind.Lan), blocked)) }
+        // Two full answers from the other machine, then the socket speaks up after all.
+        withTimeout(60_000) { while (stranger.descriptorReads() < 2) delay(10) }
+        delay(2 * NETWORK_CHANGE_SOCKET_GRACE_MS)
+        assertTrue(check.isActive)
+        host.socket.await().send("""{"_tag":"Pong"}""")
+        assertTrue(check.await())
+        assertFalse(stranger.tokenSent())
+    }
+
+    @Test fun afterANetworkChangeAHostSilentEverywhereEndsAtTheLimit() = runBlocking {
+        val gone = java.util.concurrent.atomic.AtomicBoolean()
+        val host = Host(descriptor = { if (gone.get()) noAnswer else json("""{"environmentId":"env-1","orchestrationProtocolVersion":2}""") })
+        val client = connected(host, RouteKind.Lan)
+        host.stalled = true; gone.set(true)
+        assertFalse(client.verifyLinkAfterNetworkChange(400))
+        assertEquals(ConnectionStatus.Error, client.state.value.connection)
+    }
+
+    @Test fun afterANetworkChangeACommandInFlightHoldsTheSocketLongerAndIsNeverReplayed() = runBlocking {
+        val host = Host()
+        val client = connected(host, RouteKind.Lan)
+        host.stalled = true
+        val sending = async { runCatching { client.sendMessage("hello") } }
+        withTimeout(30_000) { host.dispatched.receive() }
+        val started = System.nanoTime()
+        assertFalse(client.verifyLinkAfterNetworkChange(600_000))
+        assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) >= NETWORK_CHANGE_BUSY_GRACE_MS)
+        assertTrue("The outcome is uncertain", sending.await().isFailure)
+        host.stalled = false
+        client.reconnect()
+        withTimeout(30_000) { client.state.first { it.canWrite } }
+        delay(300)
+        assertTrue("Sent exactly once", host.dispatched.tryReceive().isFailure)
+    }
+
     @Test fun theRemoteSilentSocketLimitFollowsTheRoundTrip() {
         assertEquals(1_000L, remoteSilentSocketAfterMillis(0))
         assertEquals(1_250L, remoteSilentSocketAfterMillis(50))

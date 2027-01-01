@@ -55,8 +55,14 @@ internal const val RESUME_REPLACEMENT_AFTER_MS = 150L
 /** T3 `RESUME_HOST_CHECK_EVERY` / `RESUME_HOST_CHECKS`: host checks after a resume, spaced while the radio wakes up. */
 internal const val RESUME_HOST_CHECK_EVERY_MS = 300L
 internal const val RESUME_HOST_CHECKS = 3
-/** T3 `RESUME_HOST_CHECK_LIMIT`: one resume host check. */
-private const val RESUME_HOST_CHECK_LIMIT_MS = 1_000L
+/** T3 `RESUME_HOST_CHECK_LIMIT`: one host check beside a silent socket. */
+private const val HOST_CHECK_LIMIT_MS = 1_000L
+/** T3 `REPLACEMENT_RETRY_DELAY_MS`: the first wait before the host is asked again after a network change; each next one doubles. */
+private const val NETWORK_CHANGE_HOST_RECHECK_MS = 250L
+/** The least a socket gets to answer its ping after a network change, however soon the host answers. */
+internal const val NETWORK_CHANGE_SOCKET_GRACE_MS = 150L
+/** The same while a command awaits its outcome. */
+internal const val NETWORK_CHANGE_BUSY_GRACE_MS = 1_000L
 /** T3 `MAX_TEXT_DELTA_RESYNCS`: text deltas that failed to apply this often for one thread stop being asked for. */
 internal const val MAX_TEXT_DELTA_RESYNCS = 2
 /** A refused pairing code on a host that can bind codes to another app's sign-in key (T3 `sessionKeyPairing`). */
@@ -1583,39 +1589,68 @@ class T3Client(
     }
 
     /**
-     * T3 resume (91b7eff5, dfa94efc), adapted to one socket: pings, and when no frame of any kind arrives within
-     * [RESUME_REPLACEMENT_AFTER_MS], evicts the idle pooled connections (a suspended process's pooled sockets are
-     * usually dead, and a reconnect over one would stall) and asks the host for its credential-free descriptor every
-     * [RESUME_HOST_CHECK_EVERY_MS], up to [RESUME_HOST_CHECKS] times. A host that answers while the socket stays silent
-     * means the socket died while the device slept: the connection fails now and the caller's reconnect replaces it,
-     * instead of waiting out [timeoutMillis]. Upstream races a replacement socket against the old one; this client keeps
-     * one socket, so the replacement starts right after the old one is declared dead.
+     * T3 resume (91b7eff5, dfa94efc), adapted to one socket: after [RESUME_REPLACEMENT_AFTER_MS] of silence the host is asked
+     * up to [RESUME_HOST_CHECKS] times, [RESUME_HOST_CHECK_EVERY_MS] apart. See [verifyAgainstHost].
      */
-    override suspend fun verifyResumedLink(timeoutMillis: Long): Boolean {
+    override suspend fun verifyResumedLink(timeoutMillis: Long): Boolean =
+        verifyAgainstHost(timeoutMillis, RESUME_REPLACEMENT_AFTER_MS, generateSequence { RESUME_HOST_CHECK_EVERY_MS }.take(RESUME_HOST_CHECKS - 1))
+
+    /**
+     * T3 supervisor on a network change, adapted to one socket: the host is asked at once, on the connection's own address and
+     * on [routes] (the address in use may have stayed behind with the old network), again after 250, 500, 1000 ms and so on.
+     * The socket still gets [NETWORK_CHANGE_SOCKET_GRACE_MS] to answer, as Android keeps the old network up for a while, and
+     * [NETWORK_CHANGE_BUSY_GRACE_MS] while a command awaits its outcome, which would become uncertain. See [verifyAgainstHost].
+     */
+    override suspend fun verifyLinkAfterNetworkChange(timeoutMillis: Long, routes: List<EnvironmentRoute>): Boolean =
+        verifyAgainstHost(timeoutMillis, 0, generateSequence(NETWORK_CHANGE_HOST_RECHECK_MS) { it * 2 }, routes, handshakeHttp) {
+            if (isIdleForRouteSwitch()) NETWORK_CHANGE_SOCKET_GRACE_MS else NETWORK_CHANGE_BUSY_GRACE_MS
+        }
+
+    /**
+     * Pings, and when no frame of any kind arrives within [hostCheckAfterMillis], evicts the idle pooled connections (those of
+     * a suspended process or a left network are usually dead, and a reconnect over one would stall) and asks the host for its
+     * credential-free descriptor, again after each of [recheckAfterMillis] while it does not answer. Any one of the
+     * connection's own address and [routes] may answer for it; each passes the URL policy. A host that answers while the
+     * socket stays silent for [socketGraceMillis] means the socket is dead: the connection fails now and the caller's
+     * reconnect replaces it, instead of waiting out [timeoutMillis]. Upstream races a replacement socket against the old one;
+     * this client keeps one socket, so the replacement starts right after the old one is declared dead.
+     */
+    private suspend fun verifyAgainstHost(
+        timeoutMillis: Long, hostCheckAfterMillis: Long, recheckAfterMillis: Sequence<Long>, routes: List<EnvironmentRoute> = emptyList(),
+        client: OkHttpClient = http, socketGraceMillis: () -> Long = { 0 },
+    ): Boolean {
         val lost = "Connection stopped answering; any pending command outcome is uncertain. Reconnect to refresh."
-        data class Probe(val epoch: Long, val frames: Long, val base: HttpUrl?, val environmentId: String?)
+        data class Probe(val epoch: Long, val frames: Long, val base: HttpUrl?, val environment: SavedEnvironment?)
         val probe = synchronized(lifecycleLock) {
             if (socket == null || state.value.connection != ConnectionStatus.Connected) return false
             val epoch = generation; val frames = inboundFrames.value
             if (socket?.send(EffectRpc.signal("Ping").toString()) != true) { fail(epoch, lost); return false }
-            Probe(epoch, frames, activeBase, state.value.environment?.id)
+            Probe(epoch, frames, activeBase, state.value.environment)
         }
+        val pingedAt = System.nanoTime()
         fun answered() = inboundFrames.value != probe.frames
         suspend fun hostAnswers(base: HttpUrl, environmentId: String): Boolean = try {
-            withTimeoutOrNull(RESUME_HOST_CHECK_LIMIT_MS) { descriptor(base, RESUME_HOST_CHECK_LIMIT_MS, enqueued = true).string("environmentId") == environmentId } == true
+            withTimeoutOrNull(HOST_CHECK_LIMIT_MS) { descriptor(base, HOST_CHECK_LIMIT_MS, enqueued = true, client = client).string("environmentId") == environmentId } == true
         } catch (error: CancellationException) { throw error } catch (_: Exception) { false }
+        suspend fun hostAnswersInTime(base: HttpUrl, environmentId: String): Boolean {
+            if (hostAnswers(base, environmentId)) return true
+            for (wait in recheckAfterMillis) { delay(wait); if (hostAnswers(base, environmentId)) return true }
+            return false
+        }
         val alive = withTimeoutOrNull(timeoutMillis) {
             merge(
                 inboundFrames.filter { it != probe.frames }.map { true },
                 flow {
-                    delay(RESUME_REPLACEMENT_AFTER_MS)
+                    delay(hostCheckAfterMillis)
                     if (answered()) return@flow
                     evictIdleConnections()
-                    if (probe.base == null || probe.environmentId == null) return@flow
-                    repeat(RESUME_HOST_CHECKS) { attempt ->
-                        if (attempt > 0) delay(RESUME_HOST_CHECK_EVERY_MS)
-                        if (hostAnswers(probe.base, probe.environmentId)) { emit(answered()); return@flow }
-                    }
+                    val environment = probe.environment ?: return@flow
+                    val others = routes.filter { it.kind != RouteKind.Ssh }
+                        .mapNotNull { try { url(it.baseUrl, environment.allowInsecureHttp) } catch (_: PairingException) { null } }
+                    val bases = (listOfNotNull(probe.base) + others).distinct()
+                    channelFlow { bases.forEach { base -> launch { if (hostAnswersInTime(base, environment.id)) send(Unit) } } }.firstOrNull() ?: return@flow
+                    delay(socketGraceMillis() - java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - pingedAt))
+                    emit(answered())
                 },
             ).first()
         }
