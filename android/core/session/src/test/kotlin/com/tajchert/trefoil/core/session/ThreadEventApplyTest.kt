@@ -121,6 +121,16 @@ class ThreadEventApplyTest {
         assertEquals(listOf("a", "b"), rowIds(rolledBack))
     }
 
+    @Test fun aCleanupProviderThreadEventDoesNotMakeThatThreadActive() {
+        fun update(id: String, extra: String = "") = obj(
+            """{"type":"provider-thread.updated","threadId":"t","occurredAt":"2026-01-02T00:00:00Z"$extra,"payload":{"id":"$id","appThreadId":"t"}}""")
+        val current = ThreadEventApply.applyEvent(projection(), update("new", ""","cleanup":false"""))!!
+        assertEquals("new", current.obj("thread").string("activeProviderThreadId"))
+        val cleaned = ThreadEventApply.applyEvent(current, update("old", ""","cleanup":true"""))!!
+        assertEquals("new", cleaned.obj("thread").string("activeProviderThreadId"))
+        assertEquals(listOf("new", "old"), cleaned.objects("providerThreads").map { it.string("id") })
+    }
+
     @Test fun recordEventsUpsertAndThreadEventsReplaceTheThread() {
         val p = projection()
         val message = ThreadEventApply.applyEvent(p, event("message.updated", """{"id":"m-new","role":"user","text":"Hi"}"""))!!

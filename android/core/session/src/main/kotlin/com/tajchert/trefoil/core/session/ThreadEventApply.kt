@@ -95,7 +95,8 @@ internal object ThreadEventApply {
                 JsonArray(projection.objects("providerSessions").filter { it.string("id") != payload.string("providerSessionId") }))
             "provider-thread.updated" -> {
                 val thread = base.obj("thread")
-                val nextThread = if (payload.string("appThreadId") == thread.string("id") && !isQueuedProviderThreadPlaceholder(payload)) {
+                // A cleanup event settles an old provider thread; it must not make that one active again.
+                val nextThread = if (!event.flagTrue("cleanup") && payload.string("appThreadId") == thread.string("id") && !isQueuedProviderThreadPlaceholder(payload)) {
                     thread.with("activeProviderThreadId", payload["id"] ?: JsonNull)
                 } else thread
                 base.with("thread", nextThread).with("providerThreads", upsert(base.objects("providerThreads"), payload))
