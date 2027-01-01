@@ -115,7 +115,7 @@ class TrefoilViewModel internal constructor(
     private val threadDiskCache = ThreadDiskCache(threadDiskStore, CoroutineScope(SupervisorJob() + Dispatchers.IO),
         persistable = { id -> _environments.value.any { it.id == id } })
     private val client = T3Client(viewModelScope, tokens = tokens, http = http, clientActivityId = clientActivityId(application),
-        threadDiskCache = threadDiskCache)
+        threadDiskCache = threadDiskCache, elapsedMillis = android.os.SystemClock::elapsedRealtime)
     /** Shell re-reads (pull-to-refresh, resume catch-up) go through this; replaced only by tests. */
     internal var shellReads: TrefoilClient = client
     val usageController = UsageController(viewModelScope, { client }, onReport = {

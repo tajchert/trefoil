@@ -160,6 +160,8 @@ class T3Client(
     elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000 },
     /** How long a DPoP upgrade by headers may take to open before a ticket replaces it; tests change it. */
     private val headerSocketPatienceMillis: Long = HEADER_SOCKET_PATIENCE_MS,
+    /** How long a route's descriptor may stay silent before it is asked a second time ([hedged]); tests change it. */
+    private val descriptorHedgeMillis: Long = 2_000,
 ) : TrefoilClient {
     private val clientActivityId = clientActivityId?.takeIf(::clientActivityIdValid)
     private val authorizer = tokens.authorizer
@@ -183,6 +185,7 @@ class T3Client(
     /** Attachment uploads in flight; cancelled with the connection (never resumed or repeated). */
     private val attachmentCalls = mutableSetOf<Call>()
     private val headerUpgrades = HeaderUpgradeMemory(elapsedMillis)
+    private val liveOrigins = LiveOrigins(elapsedMillis)
     @Volatile private var socket: WebSocket? = null
     /** The live socket's Ack batching (`?ackWindow`); replaced with each socket. Guarded by [lifecycleLock]. */
     private var chunkAcks = ChunkAcks()
@@ -496,6 +499,16 @@ class T3Client(
      * losing route never holds up the winner.
      */
     private suspend fun fetch(request: Request, timeoutMillis: Long? = null, enqueued: Boolean = false, maxBodyBytes: Long? = null, client: OkHttpClient = http, onSuccess: ((Response) -> Unit)? = null): JsonObject {
+        // Idle connections only: the live socket and calls in flight keep theirs. Every client here shares one pool.
+        if (liveOrigins.stale(request.url)) http.connectionPool.evictAll()
+        return try { call(request, timeoutMillis, enqueued, maxBodyBytes, client, onSuccess) } catch (error: Exception) {
+            // A caller that stopped waiting says nothing about the host, unless it was its time limit that ran out.
+            val cause = try { currentCoroutineContext().ensureActive(); error } catch (cancelled: CancellationException) { cancelled }
+            if (cause is java.io.IOException || cause is TimeoutCancellationException) liveOrigins.failed(request.url)
+            throw error
+        }
+    }
+    private suspend fun call(request: Request, timeoutMillis: Long?, enqueued: Boolean, maxBodyBytes: Long?, client: OkHttpClient, onSuccess: ((Response) -> Unit)?): JsonObject {
         val call = client.newCall(request)
         timeoutMillis?.let { call.timeout().timeout(it, java.util.concurrent.TimeUnit.MILLISECONDS) }
         if (!enqueued) return execute(call, onSuccess, maxBodyBytes)
@@ -517,6 +530,7 @@ class T3Client(
     }
     /** [onSuccess] sees a 2xx response's headers before its body is read (the `/bounded` ETag). */
     private fun parseFetched(response: Response, onSuccess: ((Response) -> Unit)? = null, maxBodyBytes: Long? = null): JsonObject {
+        liveOrigins.answered(response.request.url)
         if (!response.isSuccessful) {
             val body = if (response.code in ERROR_BODY_STATUSES || response.code == 401) errorBody(response) else null
             // A 401 may say why the credential failed (`credentialFailureReason`); only that word is kept, never the body.
@@ -744,7 +758,15 @@ class T3Client(
                     val base = try { url(route.baseUrl, environment.allowInsecureHttp) }
                         catch (error: PairingException) { throw RouteSelectionFailed(ConnectFailure.UrlPolicy, error) }
                     // OkHttp's call timeout cannot interrupt a DNS lookup; the coroutine timeout ends the wait regardless.
-                    val answer = withTimeoutOrNull(timeout) { descriptor(base, timeout, enqueued = true, requireProtocol = false, client = handshakeHttp) } ?: throw java.io.InterruptedIOException("timeout")
+                    var asked = false
+                    val answer = withTimeoutOrNull(timeout) {
+                        hedged(descriptorHedgeMillis) {
+                            // The second one never takes another connection from before the silence.
+                            if (asked) liveOrigins.failed(base)
+                            asked = true
+                            descriptor(base, timeout, enqueued = true, requireProtocol = false, client = handshakeHttp)
+                        }
+                    } ?: throw java.io.InterruptedIOException("timeout")
                     if (answer.string("environmentId") != environment.id) throw PairingException("Environment identity changed; pair again")
                     // The saved machine itself answered: an incompatible server is the same server on every route (T3 `unsupported`).
                     if (!supportsProtocol(answer)) throw RouteSelectionFailed(ConnectFailure.Identity, PairingException(UNSUPPORTED_PROTOCOL), incompatible = true)
@@ -900,7 +922,7 @@ class T3Client(
             // A DPoP session does the same with its token and a proof (T3 8083cb1681), except over a tunnel, whose edge may drop
             // such headers; an origin that refused them or stayed silent is asked with a ticket for a while ([headerUpgrades]).
             val bearerUpgrade = environment.tokenType != AccessTokenType.DPoP
-            val originKey = "${base.scheme}://${base.host}:${base.port}"
+            val originKey = base.origin
             val token = tokens.current(environment)
             val headerRequest = when {
                 bearerUpgrade -> Request.Builder().url(endpoint(null, null)).header("Authorization", "Bearer ${environment.accessToken}").build()

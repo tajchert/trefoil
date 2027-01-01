@@ -91,7 +91,7 @@ class UsageWidgetWorker(context: Context, parameters: WorkerParameters) : Corout
             // vault holds the renewed token afterwards; anything else keeps the renewer's chain back to the stored token.
             storeRenewedToken(vault, renewed, replaces)
         } })
-        val client = T3Client(connectionScope, tokens = tokens, http = AppHttp.client)
+        val client = T3Client(connectionScope, tokens = tokens, http = AppHttp.client, elapsedMillis = android.os.SystemClock::elapsedRealtime)
         var tunnel: SshTunnel? = null
         try {
             withTimeout(30_000) {
