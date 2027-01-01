@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -33,6 +34,9 @@ class UsageWidgetSyncTest {
         override suspend fun usageReport(range: UsageRange, timeZone: String, awaitRefresh: Boolean): UsageReport =
             throw UsageException(UsageFailure.Unsupported, "Not in this fixture")
     }
+
+    /** An earlier test class can leave the process-wide store locked: its write resumes on a main looper that no longer runs. */
+    @Before fun freshStore() = UsageWidgetStore::class.java.getDeclaredField("instance").apply { isAccessible = true }.set(null, null)
 
     /** Lets the widget store finish its write first: the store is process-wide, and a read stopped on this test's dispatcher would keep it locked. */
     @After fun tearDown() { run(); sync?.close(); scope.cancel(); scheduler.runCurrent(); real.close() }
