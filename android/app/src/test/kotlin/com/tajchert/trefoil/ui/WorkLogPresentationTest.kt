@@ -53,6 +53,7 @@ class WorkLogPresentationTest {
         assertEquals("Changed 1 file", label(edit("a", "failed"), edit("b", "failed"), edit("a", "completed")))
         assertEquals("Changed 3 files", label(edit("a", "running"), edit("b", "stopped"), edit("c", "")))
         assertEquals("Tried to change 1 file", singleWorkLabel(edit("a", "failed")))
+        assertEquals("Tried to change 1 file", label(edit("a", "stopped").copy(toolNonExecutionKind = "awaiting-approval")))
         assertEquals("Tried to run 1 command", label(command(status = "failed", exitCode = null).copy(toolNonExecutionKind = "user-rejected")))
         assertEquals("Ran 1 command", label(command(status = "failed", exitCode = 1), command(status = "declined", exitCode = null)))
         assertTrue(summarizeWorkGroup(listOf(edit("a", "failed"))).hasFailure)

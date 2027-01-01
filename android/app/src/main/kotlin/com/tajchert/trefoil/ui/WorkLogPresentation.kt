@@ -119,6 +119,8 @@ private fun ToolActivity.didNotHappen(action: WorkAction): Boolean = when (lifec
     Lifecycle.Declined -> true
     // Claude reports a declined call as failed and marks it with why it never ran.
     Lifecycle.Failed -> action == WorkAction.Edit || toolNonExecutionKind != null
+    // Stopped while it still waited for approval, so it never ran.
+    Lifecycle.Stopped -> toolNonExecutionKind == "awaiting-approval"
     else -> false
 }
 
