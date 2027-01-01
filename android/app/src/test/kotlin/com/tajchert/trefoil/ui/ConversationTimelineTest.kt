@@ -485,6 +485,18 @@ class ConversationTimelineTest {
         assertEquals(listOf("message:u", "activity:t1", "html-render:h", "activity:t2", "message:a"), allTimed.map { it.key })
     }
 
+    @Test fun aSentMessageStaysOutOfTheFoldedRun() {
+        val sent = ToolActivity("s", "send_to_user", kind = "dynamic_tool", status = "completed", runId = "r", ordinal = 2, sentMessage = "Read this")
+        val entries = conversationTimeline(listOf(ConversationMessage("a", "assistant", "Done", runId = "r", ordinal = 4)), listOf(
+            ToolActivity("t1", "Edit", kind = "file_change", status = "completed", runId = "r", ordinal = 1), sent,
+            ToolActivity("t2", "Edit", kind = "file_change", status = "completed", runId = "r", ordinal = 3)))
+        val folded = foldConversationTimeline(entries, runs = listOf(ConversationRun("r", "completed", completedAt = "2026-01-01T12:00:00Z")))
+        assertEquals(listOf("run:r", "sent-message:s", "run:r:activity:t2", "message:a"), folded.map { it.key })
+        // Find names the item by its id, and the row scrolls to the hit itself.
+        assertTrue(folded[1].holdsFindEntry("s") && folded[1].placesFindHit("s"))
+        assertEquals(1, citationScrollIndex(folded, "s", leading = 0, headerAt = null))
+    }
+
     @Test fun runSplitByAnHtmlRenderKeepsDistinctWorkKeys() {
         val entries = conversationTimeline(listOf(ConversationMessage("a", "assistant", "Done", runId = "r", ordinal = 6)), listOf(
             ToolActivity("t1", "Edit", kind = "file_change", status = "completed", runId = "r", ordinal = 1),

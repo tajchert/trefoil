@@ -32,6 +32,10 @@ internal sealed interface ConversationEntry {
     data class HtmlRender(val activity: ToolActivity) : ConversationEntry {
         override val key = "html-render:${activity.id}"
     }
+    /** What the agent said with `send_to_user`: its own words, never folded into work. */
+    data class SentMessage(val activity: ToolActivity) : ConversationEntry {
+        override val key = "sent-message:${activity.id}"
+    }
 }
 
 /** Authoritative turn-item ordinals win; timestamps are only used when that order is unavailable. */
@@ -68,6 +72,8 @@ internal fun conversationTimeline(messages: List<ConversationMessage>, activitie
                 (item.message.itemStatus != "pending" || previous.itemStatus == "pending"))
         } else if (item.activity?.htmlRender != null) {
             result += ConversationEntry.HtmlRender(item.activity)
+        } else if (item.activity?.sentMessage != null) {
+            result += ConversationEntry.SentMessage(item.activity)
         } else if (item.activity != null) {
             // T3 groups consecutive work of one run attempt regardless of kind (reasoning, commands, edits, tools together).
             // Provider-native subagent threads have no runs, so there the provider turn takes the run's place.
@@ -125,6 +131,7 @@ private val ConversationEntry.runId: String? get() = when (this) {
     is ConversationEntry.Message -> message.runId
     is ConversationEntry.Activities -> activities.first().runId
     is ConversationEntry.HtmlRender -> activity.runId
+    is ConversationEntry.SentMessage -> activity.runId
     is ConversationEntry.Work -> runId
 }
 
@@ -171,13 +178,14 @@ internal fun foldConversationTimeline(
         // T3 `finalAnswerIds`: a turn can answer more than once (a steer, a wake), and every final answer stays.
         is ConversationEntry.Message -> entry.message.role == "assistant" && entry.message.phase != "final_answer" && entry.message.remoteFiles().isEmpty() && entry.key != finalByRun[entry.runId]?.key
         is ConversationEntry.Activities -> entry.activities.none { it.standalone }
-        is ConversationEntry.HtmlRender, is ConversationEntry.Work -> false
+        is ConversationEntry.HtmlRender, is ConversationEntry.SentMessage, is ConversationEntry.Work -> false
     }
     fun firstStart(items: List<ConversationEntry>): Instant? = items.firstNotNullOfOrNull {
         when (it) {
             is ConversationEntry.Message -> timelineInstant(it.message.createdAt)
             is ConversationEntry.Activities -> it.activities.firstNotNullOfOrNull { activity -> timelineInstant(activity.startedAt) }
             is ConversationEntry.HtmlRender -> timelineInstant(it.activity.startedAt)
+            is ConversationEntry.SentMessage -> timelineInstant(it.activity.startedAt)
             is ConversationEntry.Work -> null
         }
     }
@@ -186,6 +194,7 @@ internal fun foldConversationTimeline(
             is ConversationEntry.Message -> listOfNotNull(timelineInstant(it.message.updatedAt ?: it.message.createdAt))
             is ConversationEntry.Activities -> it.activities.mapNotNull { activity -> timelineInstant(activity.completedAt ?: activity.startedAt) }
             is ConversationEntry.HtmlRender -> listOfNotNull(timelineInstant(it.activity.completedAt ?: it.activity.startedAt))
+            is ConversationEntry.SentMessage -> listOfNotNull(timelineInstant(it.activity.completedAt ?: it.activity.startedAt))
             is ConversationEntry.Work -> emptyList()
         }
     }.maxOrNull()
@@ -201,6 +210,7 @@ internal fun foldConversationTimeline(
     fun groupRunId(entry: ConversationEntry): String? = when (entry) {
         is ConversationEntry.Message -> entry.message.runId.takeIf { entry.message.role == "assistant" }
         is ConversationEntry.Activities -> entry.activities.first().runId.takeIf { entry.activities.first().kind != "system_notice" }
+        is ConversationEntry.SentMessage -> entry.activity.runId
         is ConversationEntry.HtmlRender, is ConversationEntry.Work -> null
     }
     // T3 `timelineEntryEnd`: a message ends at its last update, a work entry at its creation time (`startedAt ?? updatedAt`;
@@ -209,11 +219,13 @@ internal fun foldConversationTimeline(
     fun entryStart(entry: ConversationEntry): Instant? = when (entry) {
         is ConversationEntry.Message -> timelineInstant(entry.message.createdAt)
         is ConversationEntry.Activities -> entry.activities.first().createdAt()
+        is ConversationEntry.SentMessage -> entry.activity.createdAt()
         else -> null
     }
     fun entryEnd(entry: ConversationEntry): Instant? = when (entry) {
         is ConversationEntry.Message -> timelineInstant(entry.message.updatedAt ?: entry.message.createdAt)
         is ConversationEntry.Activities -> entry.activities.last().createdAt()
+        is ConversationEntry.SentMessage -> entry.activity.createdAt()
         else -> null
     }
     val startBoundary = mutableMapOf<String, Instant?>()

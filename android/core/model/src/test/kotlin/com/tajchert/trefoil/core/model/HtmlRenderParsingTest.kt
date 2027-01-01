@@ -16,6 +16,22 @@ class HtmlRenderParsingTest {
     private val chartJson = """{"attachmentId":"render-thread-chart.html","title":"Chart","height":420}"""
     private fun render(toolName: String?, output: String) = htmlRenderFromToolOutput(toolName, json(output))
 
+    @Test fun sentMessagesComeOnlyFromCompletedSendToUserCalls() {
+        fun sent(output: String, toolName: String? = "mcp__t3-code__send_to_user", type: String = "dynamic_tool", status: String = "completed") =
+            sentMessageFromToolItem(type, status, toolName, json(output))
+        val wire = """{"sentMessage":"**Draft** below"}"""
+        assertEquals("**Draft** below", sent(wire))
+        assertEquals("**Draft** below", sent(wire, toolName = "execute"))
+        assertEquals("Hi", sent("""{"content":[{"type":"text","text":"{\"sentMessage\":\"Hi\"}"}]}"""))
+        assertNull(sent(wire, toolName = "mcp__other__send_to_user"))
+        assertNull(sent(wire, toolName = "mcp__t3-code__html_render"))
+        assertNull(sent(wire, status = "failed"))
+        assertNull(sent(wire, type = "command_execution"))
+        assertNull(sent("""{"isError":true,"structuredContent":{"sentMessage":"no"}}"""))
+        assertNull(sent("""{"sentMessage":"  "}"""))
+        assertNull(sent("""{"sentMessage":"${"a".repeat(4001)}"}"""))
+    }
+
     @Test fun compactedWireOutput() {
         assertEquals(chart, render("mcp__t3-code__html_render", """{"htmlRender":$chartJson}"""))
     }

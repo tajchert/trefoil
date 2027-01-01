@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.android.tools.screenshot.PreviewTest
+import com.tajchert.trefoil.ui.SentMessageRow
 import com.tajchert.trefoil.ui.AgentsChip
 import com.tajchert.trefoil.ui.AnswerComposerMode
 import com.tajchert.trefoil.ui.PendingAnswerDraft
@@ -748,3 +749,23 @@ fun Conversation_SteerDelivery_Light() = SteerDelivery(dark = false)
 @Preview(showBackground = true, widthDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 fun Conversation_SteerDelivery_Dark() = SteerDelivery(dark = true)
+
+@Composable
+private fun SentMessage(dark: Boolean) = Frame(dark) {
+    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        MessageRow(ConversationMessage("ask", "user", "Draft the reply, I'll paste it."), stacked = false, showMetadata = false)
+        SentMessageRow(ToolActivity("sent", "send_to_user", kind = "dynamic_tool", status = "completed",
+            sentMessage = "Here is the draft:\n\n> Thanks for the report. A fix ships **this week**.\n\n- Tone: short\n- Send from: support"))
+    }
+}
+
+/** What the agent said with `send_to_user`, read as its own reply. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400)
+@Composable
+fun Conversation_SentMessage_Light() = SentMessage(dark = false)
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun Conversation_SentMessage_Dark() = SentMessage(dark = true)

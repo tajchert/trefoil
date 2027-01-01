@@ -205,6 +205,7 @@ internal fun Conversation(
     val writable = if (readOnly || threadError != null) false else if (draft != null) base.canLaunchThreads else steadyWrite && !selectedHandoff.closesComposer
     val state = if (writable == base.canWrite) base else base.copy(canWrite = writable)
     StopReadingOnLeave(state.environment?.id to state.selectedThreadId.takeIf { draft == null }, state.messages, { it.id })
+    StopReadingOnLeave(state.environment?.id to state.selectedThreadId.takeIf { draft == null }, state.activities, { it.id })
     if (state.selectedThreadId == null && draft == null) {
         Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -785,6 +786,7 @@ internal fun Conversation(
                                     else WorkGroup(entry.activities, live = workGroupIsLive(entry, folded.lastOrNull(), state.activeRunId, thread?.activityRunStatus), canLoadActivity = canLoadActivity, onLoadActivity = onLoadActivity)
                                 }
                                 is ConversationEntry.HtmlRender -> HtmlRenderRow(entry.activity)
+                                is ConversationEntry.SentMessage -> SentMessageRow(entry.activity)
                                 is ConversationEntry.Work -> ProseBlock { CompletedWork(entry, canLoadActivity, onLoadActivity, subagents = state.subagents, onOpenThread = onOpenThread, onOpenAgents = onOpenAgents, models = state.models) }
                             }
                         }

@@ -17,6 +17,7 @@ internal fun ConversationEntry.holdsFindEntry(entryId: String): Boolean = when (
     is ConversationEntry.Message -> message.id == entryId
     is ConversationEntry.Activities -> activities.any { it.id == entryId }
     is ConversationEntry.HtmlRender -> activity.id == entryId
+    is ConversationEntry.SentMessage -> activity.id == entryId
     is ConversationEntry.Work -> entries.any { it.holdsFindEntry(entryId) }
 }
 
@@ -32,6 +33,7 @@ internal fun ConversationEntry.placesFindHit(entryId: String, folded: Boolean = 
         else -> activities.any { it.id == entryId && it.visibleInGroup() }
     }
     is ConversationEntry.HtmlRender -> false
+    is ConversationEntry.SentMessage -> true
     is ConversationEntry.Work -> entries.any { it.holdsFindEntry(entryId) && it.placesFindHit(entryId, folded = true) }
 }
 

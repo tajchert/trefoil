@@ -57,6 +57,7 @@ internal fun timelineContentType(entry: ConversationEntry): Int = when (entry) {
     is ConversationEntry.Work -> 2
     is ConversationEntry.Activities -> if (entry.isSubagentGroup) 4 else 3
     is ConversationEntry.HtmlRender -> 5
+    is ConversationEntry.SentMessage -> 6
 }
 
 /**

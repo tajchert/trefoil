@@ -25,7 +25,9 @@ internal fun renderedAssistantText(markdown: String, drawsImages: Boolean = true
  * row) and [headerAt] where the live "Working for" header is inserted among them, if it is.
  */
 internal fun citationScrollIndex(shown: List<ConversationEntry>, messageId: String, leading: Int, headerAt: Int?): Int? {
-    val position = shown.indexOfFirst { it is ConversationEntry.Message && it.message.id == messageId }
+    val position = shown.indexOfFirst {
+        it is ConversationEntry.Message && it.message.id == messageId || it is ConversationEntry.SentMessage && it.activity.id == messageId
+    }
     if (position < 0) return null
     return leading + position + if (headerAt != null && position >= headerAt) 1 else 0
 }

@@ -13,6 +13,8 @@ import kotlin.math.floor
 
 const val HTML_RENDER_TOOL_NAME = "html_render"
 const val HTML_RENDER_MAX_TITLE_LENGTH = 200
+private const val SEND_TO_USER_TOOL_NAME = "send_to_user"
+private const val MAX_SENT_MESSAGE_LENGTH = 4_000
 private const val MAX_ATTACHMENT_ID_LENGTH = 256
 private const val MAX_MEASURED_HEIGHTS = 24
 private const val MAX_MEASURED_WIDTH = 10_000
@@ -36,18 +38,21 @@ private val t3Prefixed = Regex("^(?:mcp[-_]{1,2})?t3[-_ ]?code(?:__|[-_.:/ ])(.+
  * True when [toolName] is T3's `html_render` MCP tool (any MCP/namespace prefix T3 recognises, such as
  * `mcp__t3-code__html_render`) or OpenCode code mode's `execute`.
  */
-fun isHtmlRenderToolName(toolName: String?): Boolean {
+fun isHtmlRenderToolName(toolName: String?): Boolean = isT3ToolName(toolName, HTML_RENDER_TOOL_NAME)
+
+/** Whether [toolName] names T3's MCP tool [tool], or is OpenCode code mode's `execute`, which may have called it. */
+private fun isT3ToolName(toolName: String?, tool: String): Boolean {
     if (toolName == null) return false
     if (toolName == OPENCODE_CODE_MODE_TOOL_NAME) return true
     val label = toolName.replace(completedSuffix, "").trim()
     mcpToolName.find(label)?.let { match ->
-        return match.groupValues[1].lowercase() in t3McpServerAliases && match.groupValues[2] == HTML_RENDER_TOOL_NAME
+        return match.groupValues[1].lowercase() in t3McpServerAliases && match.groupValues[2] == tool
     }
-    t3Namespace.find(label)?.let { return it.groupValues[1] == HTML_RENDER_TOOL_NAME }
+    t3Namespace.find(label)?.let { return it.groupValues[1] == tool }
     val candidate = t3Prefixed.find(label)?.groupValues?.get(1) ?: label
-    if (candidate == HTML_RENDER_TOOL_NAME) return true
+    if (candidate == tool) return true
     // OpenCode 2 thread prefixes can contain underscores: T3 matches the known tool name as a suffix.
-    return label.startsWith("t3-code-", ignoreCase = true) && label.endsWith("_$HTML_RENDER_TOOL_NAME")
+    return label.startsWith("t3-code-", ignoreCase = true) && label.endsWith("_$tool")
 }
 
 /** T3's `clampHtmlRenderHeight`: round half up, then clamp to 80..2000. */
@@ -157,3 +162,16 @@ fun htmlRenderFromToolOutput(toolName: String?, output: JsonElement?): HtmlRende
 /** [htmlRenderFromToolOutput] for a thread item: requires a `dynamic_tool` type and `completed` status. */
 fun htmlRenderFromToolItem(type: String?, status: String?, toolName: String?, output: JsonElement?): HtmlRenderReference? =
     if (type == "dynamic_tool" && status == "completed") htmlRenderFromToolOutput(toolName, output) else null
+
+/**
+ * Port of T3's `sentMessageFromToolItem`: the Markdown an agent said with `send_to_user`, null for any other item.
+ * The wire keeps it as `{sentMessage}`; a loaded item carries the raw MCP envelope.
+ */
+fun sentMessageFromToolItem(type: String?, status: String?, toolName: String?, output: JsonElement?): String? {
+    if (type != "dynamic_tool" || status != "completed" || !isT3ToolName(toolName, SEND_TO_USER_TOOL_NAME)) return null
+    val budget = ResultReadBudget()
+    val result = readResult(output, budget)
+    if (result.failed || budget.exceeded) return null
+    val message = (result.data?.get("sentMessage") as? JsonPrimitive)?.takeIf { it.isString }?.content
+    return message?.takeIf { it.isNotBlank() && it.length <= MAX_SENT_MESSAGE_LENGTH }
+}

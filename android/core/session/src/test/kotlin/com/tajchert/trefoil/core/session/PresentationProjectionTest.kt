@@ -157,6 +157,13 @@ class PresentationProjectionTest {
     }
     private fun fixture(value: String) = Json.parseToJsonElement(value).jsonObject
 
+    @Test fun aSendToUserItemCarriesItsMessageAndNoToolText() {
+        val row = toolActivities(fixture("""{"turnItems":[{"id":"s","type":"dynamic_tool","status":"completed",
+            "toolName":"mcp__t3-code__send_to_user","input":{"message":"Draft"},"output":{"sentMessage":"Draft"},"outputOmitted":true}]}""")).single()
+        assertEquals("Draft", row.sentMessage)
+        assertNull(row.input); assertNull(row.output); assertEquals("", row.detail)
+    }
+
     @Test fun shellPreservesChildLineageAndRuntimeIdentityForParentAttention() {
         val thread = threadSummary(fixture("""{
           "id":"child", "projectId":"p", "title":"Child", "status":"completed",

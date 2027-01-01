@@ -54,6 +54,7 @@ private fun ConversationEntry.belongsToRun(runId: String): Boolean = when (this)
     is ConversationEntry.Message -> message.runId == runId
     is ConversationEntry.Activities -> activities.any { it.runId == runId }
     is ConversationEntry.HtmlRender -> activity.runId == runId
+    is ConversationEntry.SentMessage -> activity.runId == runId
     is ConversationEntry.Work -> this.runId == runId
 }
 

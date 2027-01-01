@@ -50,7 +50,7 @@ import com.tajchert.trefoil.ui.adaptive.focusRing
 /* ---------- Messages ---------- */
 
 @Composable
-internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMetadata: Boolean, readAloud: ReadAloudUi? = rememberReadAloud(), continuesSteer: Boolean = false) {
+internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMetadata: Boolean, readAloud: ReadAloudUi? = rememberReadAloud(), continuesSteer: Boolean = false, citable: Boolean = true) {
     val c = Tf.colors
     val user = message.role == "user"
     // What is drawn and read aloud; Copy and Share keep the message as written.
@@ -95,7 +95,7 @@ internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMeta
                             TfIconButton(Icons.Default.Share, "Share response", { shareText(context, message.text) }, iconSize = 15.dp, tint = c.muted) }
                         // On-device speech only (see readaloud/); the message text goes to the local engine and nowhere else.
                         if (message.text.isNotBlank()) ReadAloudButton(message.id, shownText, readAloud, c.muted)
-                        val onCite = LocalAssistantCiting.current.onCite
+                        val onCite = LocalAssistantCiting.current.onCite.takeIf { citable }
                         if (onCite != null && message.text.isNotBlank()) TfIconButton(TfIcons.Quote, stringResource(R.string.citation_cite_action), { onCite(message) }, iconSize = 15.dp, tint = c.muted)
                         LocalForkReply.current?.takeIf { it.messageId == message.id }?.let { fork ->
                             TfIconButton(TfIcons.Branch, stringResource(R.string.composer_fork_action), fork.onFork, enabled = fork.enabled, iconSize = 15.dp, tint = c.muted)
@@ -105,6 +105,16 @@ internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMeta
             }
         }
     }
+}
+
+/** A `send_to_user` message, drawn like the agent's own reply. It is no message record, so it cannot be cited. */
+@Composable
+internal fun SentMessageRow(activity: ToolActivity) {
+    val text = activity.sentMessage ?: return
+    val message = remember(activity.id, text) {
+        ConversationMessage(activity.id, "assistant", text, runId = activity.runId, updatedAt = activity.completedAt ?: activity.startedAt)
+    }
+    MessageRow(message, stacked = false, showMetadata = true, citable = false)
 }
 
 @Composable
@@ -197,7 +207,7 @@ internal fun CompletedWork(
                                 SubagentActivityRows(entry.activities, subagents, onOpenThread, onOpenAgents, models)
                             }
                             else WorkGroup(entry.activities, live = false, canLoadActivity = canLoadActivity, onLoadActivity = onLoadActivity)
-                        is ConversationEntry.HtmlRender, is ConversationEntry.Work -> Unit
+                        is ConversationEntry.HtmlRender, is ConversationEntry.SentMessage, is ConversationEntry.Work -> Unit
                     }
                 }
             }

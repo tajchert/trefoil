@@ -583,11 +583,13 @@ internal fun toolActivities(projection: JsonObject, items: List<JsonObject> = pr
         val kind = item.string("type")
         // A rendered page is shown by its own card; its input (the HTML) and output envelope never become text.
         val htmlRender = htmlRenderFromToolItem(kind, item.string("status"), item.optionalText("toolName"), item["output"])
+        val sentMessage = sentMessageFromToolItem(kind, item.string("status"), item.optionalText("toolName"), item["output"])
+        val ownRow = htmlRender != null || sentMessage != null
         // T3 notifications carry their body as `detail` (the label is `summary`).
-        val primary = if (htmlRender != null) "" else (listOf("input", "text", "markdown", "fileName", "pattern", "patterns", "message", "reason") +
+        val primary = if (ownRow) "" else (listOf("input", "text", "markdown", "fileName", "pattern", "patterns", "message", "reason") +
             if (kind == "notification") listOf("detail") else emptyList())
             .firstNotNullOfOrNull { item.detailText(it) }.orEmpty()
-        val output = if (htmlRender != null) null else (structuredFileReadText(item) ?: item.detailText("output"))?.takeIf { it.isNotEmpty() }
+        val output = if (ownRow) null else (structuredFileReadText(item) ?: item.detailText("output"))?.takeIf { it.isNotEmpty() }
         val sourceThreadId = item.optionalText("sourceThreadId") ?: projection.obj("thread").optionalText("id")
         val sourceItemId = item.optionalText("sourceItemId") ?: item.optionalText("id")
         val imageMimes = if (kind == "dynamic_tool") toolImageMimes(item["output"]) else emptyList()
@@ -612,7 +614,7 @@ internal fun toolActivities(projection: JsonObject, items: List<JsonObject> = pr
             completedAt = item.optionalText("completedAt"), runId = item.optionalText("runId"), ordinal = item.ordinal(),
             runAttemptId = resolveAttempt(item), nodeId = item.optionalText("nodeId"), providerTurnId = item.optionalText("providerTurnId"),
             parentItemId = item.optionalText("parentItemId"),
-            input = if (htmlRender != null) null else item.detailText("input") ?: item.detailText("pattern") ?: item.detailText("patterns"),
+            input = if (ownRow) null else item.detailText("input") ?: item.detailText("pattern") ?: item.detailText("patterns"),
             output = output, exitCode = (item["exitCode"] as? JsonPrimitive)?.intOrNull,
             outputIndicatesFailure = (item["outputIndicatesFailure"] as? JsonPrimitive)?.booleanOrNull,
             outputOmitted = (item["outputOmitted"] as? JsonPrimitive)?.booleanOrNull == true || item.jsonLiteralTrue("outputExpired"),
@@ -627,7 +629,7 @@ internal fun toolActivities(projection: JsonObject, items: List<JsonObject> = pr
             oldStr = item.detailText("oldStr"), newStr = item.detailText("newStr"),
             searchResults = item.detailText("results"), failure = failure,
             sourceThreadId = item.optionalText("sourceThreadId"), sourceItemId = item.optionalText("sourceItemId"),
-            images = images, htmlRender = htmlRender,
+            images = images, htmlRender = htmlRender, sentMessage = sentMessage,
             subagentId = if (kind == "subagent") item.optionalText("subagentId") else null,
             updatedAt = item.optionalText("updatedAt"),
             noticeLevel = if (kind == "system_notice") item.optionalText("level") else null,
