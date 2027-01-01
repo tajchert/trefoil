@@ -4,7 +4,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -86,10 +85,9 @@ internal fun SenderBubble(message: ConversationMessage, modifier: Modifier = Mod
                     .semantics(mergeDescendants = true) { stateDescription = if (expanded) "Expanded" else "Collapsed" }
                     .padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(if (agent != null) TfIcons.Agents else TfIcons.Clock, null, Modifier.size(16.dp), tint = c.muted)
-                    // A long title leaves the summary at least about half of a phone's bubble.
-                    Text(title, Modifier.widthIn(max = 150.dp), style = TrefoilType.meta.copy(fontWeight = FontWeight.Medium), color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (expanded) Spacer(Modifier.weight(1f))
-                    else Text(senderSummary(message.text), Modifier.weight(1f), style = TrefoilType.meta, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // Folded, the summary gets most of the row; open, the title has it to itself.
+                    Text(title, if (expanded) Modifier.weight(1f) else Modifier.widthIn(max = 100.dp), style = TrefoilType.meta.copy(fontWeight = FontWeight.Medium), color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (!expanded) Text(senderSummary(message.text), Modifier.weight(1f), style = TrefoilType.meta, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Icon(if (expanded) TfIcons.ChevronDown else TfIcons.ChevronRight, null, Modifier.size(14.dp), tint = c.muted)
                 }
                 if (expanded) body()

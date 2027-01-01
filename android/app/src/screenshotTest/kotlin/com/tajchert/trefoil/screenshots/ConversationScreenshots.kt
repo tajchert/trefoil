@@ -762,7 +762,7 @@ private fun SentMessage(dark: Boolean) = Frame(dark) {
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         MessageRow(ConversationMessage("ask", "user", "Draft the reply, I'll paste it."), stacked = false, showMetadata = false)
         SentMessageRow(ToolActivity("sent", "send_to_user", kind = "dynamic_tool", status = "completed",
-            sentMessage = "Here is the draft:\n\n> Thanks for the report. A fix ships **this week**.\n\n- Tone: short\n- Send from: support"))
+            sentMessage = "Here is the draft:\n\n> Thanks for the report. A fix ships **this week**.\n\n- Tone: short\n- Send from: support"), showMetadata = true)
     }
 }
 

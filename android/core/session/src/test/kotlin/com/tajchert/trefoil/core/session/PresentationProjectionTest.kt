@@ -179,6 +179,24 @@ class PresentationProjectionTest {
         assertEquals(MessageOrigin.Agent("t-2"), fromItem.origin)
     }
 
+    @Test fun aLinkedSendersTitleMayComeFromTheTurnItem() {
+        val message = conversationMessages(fixture("""{"messages":[{"id":"m","role":"user","text":"Go","createdBy":"agent"}],
+            "visibleTurnItems":[{"item":{"id":"i","type":"user_message","messageId":"m","text":"Go",
+            "linkedSender":{"environmentId":"e","threadId":"x","title":"Far"}}}]}""")).single()
+        assertEquals(MessageOrigin.Agent(null, "Far"), message.origin)
+        assertEquals("e", message.linkedSenderEnvironmentId)
+    }
+
+    @Test fun theStandInPromptOfAnAttachmentOnlyMessageIsNotShown() {
+        val prompt = "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]"
+        fun text(value: String, role: String = "user") =
+            conversationMessages(fixture("""{"messages":[{"id":"m","role":"$role","text":"$value"}]}""")).single().text
+        assertEquals("", text(prompt))
+        assertEquals("", text("Ultrathink:\\n$prompt"))
+        assertEquals("$prompt Really.", text("$prompt Really."))
+        assertEquals(prompt, text(prompt, role = "assistant"))
+    }
+
     @Test fun aSendToUserItemCarriesItsMessageAndNoToolText() {
         val row = toolActivities(fixture("""{"turnItems":[{"id":"s","type":"dynamic_tool","status":"completed",
             "toolName":"mcp__t3-code__send_to_user","input":{"message":"Draft"},"output":{"sentMessage":"Draft"},"outputOmitted":true}]}""")).single()

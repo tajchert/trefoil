@@ -504,7 +504,8 @@ internal fun conversationMessages(projection: JsonObject, items: List<JsonObject
     } else messages
     return orderedMessages.map { message ->
         val item = messageItems[message.string("id")]
-        val (text, origin) = presentedMessage(message)
+        val linkedSender = (message["linkedSender"] ?: item?.get("linkedSender")) as? JsonObject
+        val (text, origin) = presentedMessage(message, linkedSender)
         ConversationMessage(
             id = message.string("id"), role = message.string("role"), text = text, origin = origin,
             streaming = (message["streaming"] as? JsonPrimitive)?.booleanOrNull == true,
@@ -516,8 +517,8 @@ internal fun conversationMessages(projection: JsonObject, items: List<JsonObject
             phase = item?.takeIf { it.string("type") == "assistant_message" }?.optionalText("phase"),
             itemStatus = item?.takeIf { it.string("type") == "user_message" }?.optionalText("status"),
             asyncDelivery = item?.takeIf { it.string("type") == "assistant_message" }?.optionalText("delivery") == "async",
-            linkedSender = message["linkedSender"] is JsonObject || item?.get("linkedSender") is JsonObject,
-            linkedSenderEnvironmentId = ((message["linkedSender"] ?: item?.get("linkedSender")) as? JsonObject)?.optionalText("environmentId"),
+            linkedSender = linkedSender != null,
+            linkedSenderEnvironmentId = linkedSender?.optionalText("environmentId"),
             attachments = ((message["attachments"] as? JsonArray) ?: (item?.get("attachments") as? JsonArray)).orEmpty().mapNotNull { element ->
                 val attachment = element as? JsonObject ?: return@mapNotNull null
                 val id = attachment.optionalText("id") ?: return@mapNotNull null
@@ -530,10 +531,12 @@ internal fun conversationMessages(projection: JsonObject, items: List<JsonObject
 
 private val originKeys = listOf("createdBy", "creationSource", "scheduledTaskId", "senderThreadId", "context")
 private val legacyAutomationPrefix = Regex("^\\[Triggered by schedule task: [^\\r\\n]+]\\r?\\n\\r?\\n")
+private const val ATTACHMENT_ONLY_PROMPT = "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]"
+private val ultrathinkPrefix = Regex("^Ultrathink:\\s*", RegexOption.IGNORE_CASE)
 private val legacyAutomationId = Regex("^scheduled-task-message:(.+):\\d+:(?:scheduled|manual)$")
 
 /** What a message says and who sent it (T3 `resolveUserMessagePresentation`); only `user` messages can have another sender. */
-private fun presentedMessage(message: JsonObject): Pair<String, MessageOrigin?> {
+private fun presentedMessage(message: JsonObject, linkedSender: JsonObject?): Pair<String, MessageOrigin?> {
     val text = message.string("text")
     if (message.string("role") != "user") return text to null
     // The stored text names the guest for the agent; people see the guest's own words.
@@ -545,10 +548,11 @@ private fun presentedMessage(message: JsonObject): Pair<String, MessageOrigin?> 
     val legacy = legacyAutomationPrefix.find(text)
     if (legacy != null && (createdBy == "agent" || legacyAutomationId.matches(message.string("id"))))
         return text.substring(legacy.range.last + 1) to MessageOrigin.Automation
-    return text to when {
+    // The agent needs words to start a turn; people sent only the attachments.
+    return (if (text.replaceFirst(ultrathinkPrefix, "") == ATTACHMENT_ONLY_PROMPT) "" else text) to when {
         createdBy != "agent" -> null
         message.optionalText("creationSource") == "server" -> MessageOrigin.T3Code
-        else -> MessageOrigin.Agent(message.optionalText("senderThreadId"), (message["linkedSender"] as? JsonObject)?.optionalText("title"))
+        else -> MessageOrigin.Agent(message.optionalText("senderThreadId"), linkedSender?.optionalText("title"))
     }
 }
 

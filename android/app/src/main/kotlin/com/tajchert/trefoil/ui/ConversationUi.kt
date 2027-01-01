@@ -786,7 +786,7 @@ internal fun Conversation(
                                     else WorkGroup(entry.activities, live = workGroupIsLive(entry, folded.lastOrNull(), state.activeRunId, thread?.activityRunStatus), canLoadActivity = canLoadActivity, onLoadActivity = onLoadActivity)
                                 }
                                 is ConversationEntry.HtmlRender -> HtmlRenderRow(entry.activity)
-                                is ConversationEntry.SentMessage -> SentMessageRow(entry.activity)
+                                is ConversationEntry.SentMessage -> SentMessageRow(entry.activity, showMetadata = entry.activity.id in metadataIds)
                                 is ConversationEntry.Work -> ProseBlock { CompletedWork(entry, canLoadActivity, onLoadActivity, subagents = state.subagents, onOpenThread = onOpenThread, onOpenAgents = onOpenAgents, models = state.models) }
                             }
                         }

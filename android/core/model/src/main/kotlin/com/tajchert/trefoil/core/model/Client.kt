@@ -162,9 +162,9 @@ data class ToolActivity(
     val sourceThreadId: String? = null, val sourceItemId: String? = null,
     val images: List<RemoteFileReference> = emptyList(),
     /** Set only for a completed, non-error `html_render` dynamic_tool item. */
+    val htmlRender: HtmlRenderReference? = null,
     /** What a `send_to_user` call said: drawn as the agent's own message, not as a tool row. */
     val sentMessage: String? = null,
-    val htmlRender: HtmlRenderReference? = null,
     /** `subagent` items only: the projection's `subagents[].id` this item reports on. */
     val subagentId: String? = null,
     /** The turn item's last update; T3 times a work entry from `startedAt ?? updatedAt`. */

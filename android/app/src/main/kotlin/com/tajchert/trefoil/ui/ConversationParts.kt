@@ -66,7 +66,8 @@ internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMeta
         if (nodes == null) {
             val bubble = if (layout.wide) Modifier.widthIn(max = layout.bubbleMax.dp) else Modifier.fillMaxWidth(.86f)
             if (message.origin.folds) SenderBubble(message, bubble) { UserBubbleText(message.text, find) }
-            else {
+            // A message of attachments alone has no words to put in a bubble.
+            else if (message.text.isNotBlank() || message.attachments.isEmpty()) {
                 SenderCaption(message.origin)
                 Surface(shape = UserBubbleShape, color = c.s2, contentColor = c.text, modifier = bubble) { UserBubbleText(message.text, find) }
             }
@@ -105,12 +106,12 @@ internal fun MessageRow(message: ConversationMessage, stacked: Boolean, showMeta
 
 /** A `send_to_user` message, drawn like the agent's own reply. It is no message record, so it cannot be cited. */
 @Composable
-internal fun SentMessageRow(activity: ToolActivity) {
+internal fun SentMessageRow(activity: ToolActivity, showMetadata: Boolean) {
     val text = activity.sentMessage ?: return
     val message = remember(activity.id, text) {
         ConversationMessage(activity.id, "assistant", text, runId = activity.runId, updatedAt = activity.completedAt ?: activity.startedAt)
     }
-    MessageRow(message, stacked = false, showMetadata = true, citable = false)
+    MessageRow(message, stacked = false, showMetadata = showMetadata, citable = false)
 }
 
 @Composable

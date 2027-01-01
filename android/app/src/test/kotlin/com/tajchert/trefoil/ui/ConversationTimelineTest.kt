@@ -64,6 +64,17 @@ class ConversationTimelineTest {
         assertEquals(listOf(false, false, false, true), entries.map { it.stacked })
         assertEquals(listOf(false, false, false, true), entries.map { it.continuesSteer })
     }
+    @Test fun aSentMessageShowsItsActionsOnceItsTurnSettles() {
+        fun sent(id: String, runId: String?) = ConversationEntry.SentMessage(ToolActivity(id, "send_to_user", runId = runId, sentMessage = "Hi"))
+        val entries = listOf(sent("old", "r1"), sent("live", "r2"), sent("runless", null))
+        assertEquals(setOf("old", "runless"), messageMetadataIds(entries, emptyList(), activeRunId = "r2"))
+        assertEquals(setOf("old", "live"), messageMetadataIds(entries, emptyList(), activeRunId = null, runlessWorkActive = true))
+    }
+    @Test fun theFoldedSummaryIsTheFirstWrittenLineWithLinksByLabel() {
+        assertEquals("Review Main.kt and Other.kt now", senderSummary("\n  \n  Review [Main.kt](file:///a/Main.kt) and [Other.kt](b) now  \nThen report."))
+        assertEquals("[not a link] (kept)", senderSummary("[not a link] (kept)"))
+        assertEquals("", senderSummary(" \n"))
+    }
     @Test fun aPendingSteerKeepsItsLabelUnderADeliveredOne() {
         fun steer(id: String, status: String) = ConversationMessage(id, "user", id, inputIntent = "steer", itemStatus = status)
         val entries = conversationTimeline(listOf(steer("a", "completed"), steer("b", "pending"), steer("c", "pending")), emptyList())
