@@ -1,14 +1,20 @@
 package com.tajchert.trefoil
 
 import android.content.Context
+import android.net.Uri
 import android.os.Looper
 import androidx.lifecycle.viewModelScope
 import com.tajchert.trefoil.core.model.*
+import com.tajchert.trefoil.downloads.CompletedDownload
+import com.tajchert.trefoil.downloads.DownloadStatus
+import com.tajchert.trefoil.downloads.DownloadStore
+import com.tajchert.trefoil.downloads.FileDownloadCoordinator
 import com.tajchert.trefoil.core.session.T3Client
 import com.tajchert.trefoil.keepalive.ConnectionKeepAlive
 import com.tajchert.trefoil.ui.ports.EXTERNAL_FORWARD_HOLD_MS
 import com.tajchert.trefoil.ui.ports.ExternalForward
 import com.tajchert.trefoil.ui.ports.ExternalOpenRequest
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
@@ -21,6 +27,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
+import java.io.OutputStream
 import java.lang.reflect.Proxy
 import java.time.Duration
 
@@ -189,6 +196,41 @@ class KeepAliveLifecycleTest {
         assertEquals(ConnectionStatus.Connected, model.state.value.connection)
         advance(1)
         assertEquals(ConnectionStatus.Disconnected, model.state.value.connection)
+    }
+
+    /** A download that runs through the real coordinator until the returned gate completes. */
+    private fun startDownload(): CompletableDeferred<CompletedDownload> {
+        val gate = CompletableDeferred<CompletedDownload>()
+        val store = object : DownloadStore {
+            override suspend fun save(reference: RemoteFileReference, canComplete: () -> Boolean,
+                transfer: suspend (OutputStream) -> DownloadedFile) = gate.await()
+        }
+        FileDownloadCoordinator::class.java.getDeclaredField("store").apply { isAccessible = true }.set(model.fileDownloads, store)
+        model.fileDownloads.download(RemoteFileReference(path = "/work/report.txt", fileName = "report.txt")); advance(0)
+        return gate
+    }
+
+    @Test fun aRunningDownloadKeepsTheConnectionPastTheGraceAndThenTheGraceRunsOnce() {
+        val download = startDownload()
+        assertEquals(listOf("Fixture"), control.starts)
+        model.pause(); advance(BACKGROUND_CONNECTION_GRACE_MS + 1_000)
+        assertEquals(ConnectionStatus.Connected, model.state.value.connection)
+        assertEquals(0, control.stops)
+        download.complete(CompletedDownload(Uri.parse("content://media/external/downloads/1"), "report.txt", "text/plain", 4)); advance(0)
+        assertEquals(DownloadStatus.Complete, model.fileDownloads.state.value.values.single().status)
+        assertEquals(1, control.stops)
+        advance(BACKGROUND_CONNECTION_GRACE_MS - 1)
+        assertEquals(ConnectionStatus.Connected, model.state.value.connection)
+        advance(1)
+        assertEquals(ConnectionStatus.Disconnected, model.state.value.connection)
+    }
+
+    @Test fun aDroppedConnectionCancelsTheDownloadAndEndsItsHold() {
+        startDownload()
+        dropConnection(); advance(0)
+        assertEquals(DownloadStatus.Cancelled, model.fileDownloads.state.value.values.single().status)
+        assertFalse(model.keepAliveActive.value)
+        assertEquals(1, control.stops)
     }
 
     private val forward = PortForward("fixture", 5173, localPort = 25173, status = PortForwardStatus.Active, instance = 7)

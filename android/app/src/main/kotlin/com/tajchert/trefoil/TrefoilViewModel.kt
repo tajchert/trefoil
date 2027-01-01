@@ -555,6 +555,7 @@ class TrefoilViewModel internal constructor(
         }
         viewModelScope.launch { ConnectionKeepAlive.disconnectRequests.collect { disconnect() } }
         viewModelScope.launch { portForwards.stoppedNotices.collect(::syncForwardBanner) }
+        viewModelScope.launch { fileDownloads.state.map { downloadRunning() }.distinctUntilChanged().collect { postKeepAliveCheck() } }
         watchKeepAliveService()
     }
 
@@ -1935,6 +1936,9 @@ class TrefoilViewModel internal constructor(
         viewModelScope.launch(Dispatchers.Main) { keepAliveCheckPosted = false; checkKeepAlive() }
     }
 
+    private fun downloadRunning() =
+        fileDownloads.state.value.values.any { it.status == com.tajchert.trefoil.downloads.DownloadStatus.Downloading }
+
     /** The one place that starts, updates or stops the keep-alive service, from the current state. */
     private fun checkKeepAlive() {
         // After deep sleep a hold may be past its deadline; ending it runs this check again from the change.
@@ -1948,7 +1952,10 @@ class TrefoilViewModel internal constructor(
         // A forward opened in an external browser holds the connection while it lives (setting off or not); it never
         // holds a reconnect, since nothing restarts a forward after a drop.
         val forwardHold = portForwards.externalForwards.value.isNotEmpty() && current.connection == ConnectionStatus.Connected
-        val wanted = !keepAliveLatched && (keepAliveWanted(_keepConnected.value, current.connection, reconnectPending) || forwardHold)
+        // A running download holds the connection too, for as long as it runs; a drop cancels it, so it never holds a reconnect.
+        val downloadHold = downloadRunning() && current.connection == ConnectionStatus.Connected
+        val wanted = !keepAliveLatched &&
+            (keepAliveWanted(_keepConnected.value, current.connection, reconnectPending) || forwardHold || downloadHold)
         if (!wanted) keepAliveRefused = false
         // Keeps the shown name while the client has no environment, so fallbacks never flap the notification.
         val machine = current.environment?.name ?: keepAliveMachine ?: liveEnvironment?.name ?: reconnectWhenOnline?.name ?: selectedEnvironment?.name ?: "your machine"
