@@ -3,6 +3,7 @@ package com.tajchert.trefoil.ui
 import com.tajchert.trefoil.core.model.ConversationMessage
 import com.tajchert.trefoil.core.model.ConversationRun
 import com.tajchert.trefoil.core.model.Subagent
+import com.tajchert.trefoil.core.model.SubagentRemoteChild
 import com.tajchert.trefoil.core.model.ToolActivity
 import org.junit.Assert.*
 import org.junit.Test
@@ -65,6 +66,18 @@ class LiveTurnPresentationTest {
         assertEquals("Thinking", thinkingRowLabel(one, "r2", listOf(agent("s1", "completed")), streaming = false, hasRequests = false))
         val afterWork = timeline(listOf(user("u", 1, "r2")), listOf(agentItem("i1", 2, "r2", "s1"), command("c", 3, "r2")), activeRunId = "r2")
         assertEquals("Thinking", thinkingRowLabel(afterWork, "r2", agents, streaming = false, hasRequests = false))
+    }
+
+    @Test fun tasksOnOneChildThreadCountAsOneWaitingSubagent() {
+        val tail = timeline(listOf(user("u", 1, "r2")), listOf(agentItem("i1", 2, "r2", "s1"), agentItem("i2", 3, "r2", "s2")), activeRunId = "r2")
+        fun label(first: Subagent, second: Subagent) = thinkingRowLabel(tail, "r2", listOf(first, second), streaming = false, hasRequests = false)
+        val local = agent("s1", "running").copy(childThreadId = "c")
+        assertEquals("Waiting on a subagent", label(local, agent("s2", "pending").copy(childThreadId = "c")))
+        // A finished task must not hide a live follow-up.
+        assertEquals("Waiting on a subagent", label(agent("s1", "completed").copy(childThreadId = "c"), agent("s2", "running").copy(childThreadId = "c")))
+        val remote = SubagentRemoteChild("linked", "t", "Linked")
+        assertEquals("Waiting on a subagent", label(agent("s1", "running").copy(remoteChild = remote), agent("s2", "running").copy(remoteChild = remote)))
+        assertEquals("Waiting on 2 subagents", label(local, agent("s2", "running").copy(childThreadId = "d")))
     }
 
     @Test fun subagentItemsLinkToTheirRecordOrFallBackToTheItem() {

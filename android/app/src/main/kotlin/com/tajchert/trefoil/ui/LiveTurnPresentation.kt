@@ -69,6 +69,10 @@ internal fun orphanSubagents(entries: List<ConversationEntry>, roster: SubagentR
     return roster.subagents.filter { it.id !in inline && (turnActive || it.isActive) }
 }
 
+/** T3 `subagentChildKey`: tasks sent to one child thread, here or on a linked machine, are one agent. */
+private fun Subagent.childKey(): Any =
+    childThreadId?.takeIf { it.isNotBlank() } ?: remoteChild?.let { it.environmentId to it.threadId } ?: id
+
 /** T3 `waitingOnSubagentsLabel`. */
 internal fun waitingOnSubagentsLabel(count: Int): String = if (count == 1) "Waiting on a subagent" else "Waiting on $count subagents"
 
@@ -86,12 +90,12 @@ internal fun thinkingRowLabel(
     val last = entries.lastOrNull()
     if (last is ConversationEntry.Activities && !last.isSubagentGroup && last.activities.first().runId == activeRunId &&
         last.activities.any { it.visibleInGroup() && it.isRunning }) return null
-    var waiting = 0
+    val waiting = mutableSetOf<Any>()
     for (entry in entries.asReversed()) {
         if (entry !is ConversationEntry.Activities || !entry.isSubagentGroup || entry.activities.first().runId != activeRunId) break
-        waiting += subagentsForGroup(entry.activities, subagents).count { it.isActive }
+        subagentsForGroup(entry.activities, subagents).filter { it.isActive }.mapTo(waiting) { it.childKey() }
     }
-    return if (waiting > 0) waitingOnSubagentsLabel(waiting) else "Thinking"
+    return if (waiting.isNotEmpty()) waitingOnSubagentsLabel(waiting.size) else "Thinking"
 }
 
 /** T3 `formatWorkingTimerNow`: whole seconds under a minute, then `formatDuration` ("1m 11s"). */
