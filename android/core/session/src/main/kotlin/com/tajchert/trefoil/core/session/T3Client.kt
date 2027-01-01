@@ -228,6 +228,8 @@ class T3Client(
     @Volatile internal var beforeConnectPublished: (() -> Unit)? = null
     /** Shell origin of the live connection from its first server config; what [resyncThreads] resumes against. */
     private var liveShellOrigin: ShellOrigin? = null
+    /** A shell resumed on the descriptor's origin, until the config confirms it. Guarded by [lifecycleLock]. */
+    private var unverifiedShell: UnverifiedShell? = null
     /** The live connection's shell is slim ([slimShellSupported], from the route's descriptor). Guarded by [lifecycleLock]. */
     private var slimShell = false
     /** Rows a slim shell left out and were read on demand (ShellOlderSettled.kt); environment [shellExtrasEnvironment]. */
@@ -693,8 +695,13 @@ class T3Client(
         connectThrough(environment, routes)
     }
 
-    /** [ackWindow]: the route's descriptor `capabilities.wsAckWindow`, resolved by [ChunkAcks.resolve] (1 when absent). */
-    private data class SelectedRoute(val route: EnvironmentRoute, val base: HttpUrl, val session: JsonObject, val ackWindow: Int, val slimShell: Boolean = false)
+    private data class SelectedRoute(val route: EnvironmentRoute, val verified: VerifiedRoute, val session: JsonObject)
+    /**
+     * A route whose descriptor answered as the saved machine, with what the connect needs from that descriptor.
+     * [ackWindow]: `capabilities.wsAckWindow`, resolved by [ChunkAcks.resolve] (1 when absent). [slimShell]: see
+     * [slimShellSupported]. [shellOrigin]: see [descriptorShellOrigin].
+     */
+    private class VerifiedRoute(val base: HttpUrl, val ackWindow: Int, val slimShell: Boolean, val shellOrigin: ShellOrigin?)
     /** A route's preflight that did not verify, with why ([ConnectFailure]). */
     private class RouteFailure(val kind: ConnectFailure, val error: Exception, val incompatible: Boolean = false)
     /** [selectRoute] found no usable route; [error] is the one reported (its message is kept), [kind] the typed reason. */
@@ -722,12 +729,8 @@ class T3Client(
      * Within each, the last route's, as in a walk in order.
      */
     private suspend fun selectRoute(environment: SavedEnvironment, routes: List<EnvironmentRoute>, epoch: Long): SelectedRoute = coroutineScope {
-        // Per route: null while its preflight runs, then the verified base (HttpUrl) or the failure (Exception).
+        // Per route: null while its preflight runs, then a [VerifiedRoute] or a [RouteFailure].
         val preflights = java.util.concurrent.atomic.AtomicReferenceArray<Any?>(routes.size)
-        // Per verified route: the Ack window its descriptor advertises; written before its preflight settles.
-        val ackWindows = java.util.concurrent.atomic.AtomicIntegerArray(routes.size)
-        // Per verified route: 1 when its descriptor allows a slim shell ([slimShellSupported]).
-        val slimShells = java.util.concurrent.atomic.AtomicIntegerArray(routes.size)
         val settled = MutableStateFlow(0)
         routes.forEachIndexed { index, route ->
             launch {
@@ -740,9 +743,8 @@ class T3Client(
                     if (answer.string("environmentId") != environment.id) throw PairingException("Environment identity changed; pair again")
                     // The saved machine itself answered: an incompatible server is the same server on every route (T3 `unsupported`).
                     if (!supportsProtocol(answer)) throw RouteSelectionFailed(ConnectFailure.Identity, PairingException(UNSUPPORTED_PROTOCOL), incompatible = true)
-                    ackWindows.set(index, ChunkAcks.resolve(answer.obj("capabilities")["wsAckWindow"]))
-                    slimShells.set(index, if (slimShellSupported(answer["capabilities"] as? JsonObject)) 1 else 0)
-                    base
+                    val slim = slimShellSupported(answer["capabilities"] as? JsonObject)
+                    VerifiedRoute(base, ChunkAcks.resolve(answer.obj("capabilities")["wsAckWindow"]), slim, descriptorShellOrigin(environment.id, answer, slim))
                 } catch (error: CancellationException) { throw error }
                 catch (error: RouteSelectionFailed) { RouteFailure(error.kind, error.error, error.incompatible) }
                 catch (error: Exception) { RouteFailure(preSessionKind(error), error) }
@@ -761,11 +763,11 @@ class T3Client(
             while (true) {
                 val index = preferredRoute(preflights, tried, settled) ?: break
                 tried[index] = true
-                val base = preflights.get(index) as HttpUrl
+                val verified = preflights.get(index) as VerifiedRoute
                 currentCoroutineContext().ensureActive()
                 if (epoch != generation) throw RouteSelectionFailed(ConnectFailure.Other, IllegalStateException("Connection was cancelled"))
                 // Identity verified: the bearer goes to this route only.
-                val session = try { authorizedFetch(environment, "GET", base.resolve("/api/auth/session")!!, client = handshakeHttp) }
+                val session = try { authorizedFetch(environment, "GET", verified.base.resolve("/api/auth/session")!!, client = handshakeHttp) }
                 catch (error: CancellationException) { throw error }
                 catch (error: HttpFailure) {
                     // T3's own verdict on the credential holds on every route; a bare refusal may be a proxy on this one.
@@ -782,7 +784,7 @@ class T3Client(
                 catch (error: Exception) { failures[index] = error; kinds[index] = ConnectFailure.Unreachable; answered[index] = true; continue }
                 if (session["authenticated"]?.jsonPrimitive?.booleanOrNull != true)
                     throw RouteSelectionFailed(ConnectFailure.AuthRejected, PairingException(credentialFailureMessage(null), ConnectFailure.AuthRejected))
-                return@coroutineScope SelectedRoute(routes[index], base, session, ackWindows.get(index), slimShells.get(index) == 1)
+                return@coroutineScope SelectedRoute(routes[index], verified, session)
             }
             routes.indices.forEach { index ->
                 if (failures[index] == null) (preflights.get(index) as? RouteFailure)?.let { failures[index] = it.error; kinds[index] = it.kind; incompatible[index] = it.incompatible }
@@ -813,7 +815,7 @@ class T3Client(
                 if (tried[index]) continue
                 when (preflights.get(index)) {
                     null -> betterRunning = true
-                    is HttpUrl -> { verified = index; break }
+                    is VerifiedRoute -> { verified = index; break }
                 }
             }
             if (!betterRunning) return verified.takeIf { it >= 0 }
@@ -851,7 +853,9 @@ class T3Client(
         // Set once the session check succeeded: any later failure is [ConnectFailure.AfterSession].
         var sessionChecked = false
         try {
-            val (route, base, session, ackWindow, slim) = selectRoute(environment, routes, epoch)
+            val (route, verified, session) = selectRoute(environment, routes, epoch)
+            val base = verified.base
+            val ackWindow = verified.ackWindow
             sessionChecked = true
             suspend fun ticketRequest(path: String) = authorizedFetch(environment, "POST", base.resolve(path)!!, client = handshakeHttp)
             val permissions = (session["permissions"] ?: session["scopes"]) as? JsonArray
@@ -863,7 +867,7 @@ class T3Client(
                 (session["scopes"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty())
             val mayWriteSourceControl = permissions?.any { (it as? JsonPrimitive)?.contentOrNull == "source-control:write" } == true
             val mayReadFiles = permissions?.any { (it as? JsonPrimitive)?.contentOrNull == "filesystem:read" } == true
-            synchronized(lifecycleLock) { check(epoch == generation) { "Connection was cancelled" }; activeBase = base; chunkAcks = ChunkAcks(ackWindow); slimShell = slim }
+            synchronized(lifecycleLock) { check(epoch == generation) { "Connection was cancelled" }; activeBase = base; chunkAcks = ChunkAcks(ackWindow); slimShell = verified.slimShell }
             val socketBase = base.newBuilder().encodedPath("/ws").query(null).build()
             // `frameParts` (T3 `socketFrameParts.ts`): the server splits a large frame into parts, each a frame of its own, so
             // a multi-MB snapshot keeps the socket visibly alive while it arrives. Old servers ignore it and send whole frames.
@@ -928,16 +932,28 @@ class T3Client(
                 }
             }
             // Without a cursor that could resume these rows, the shell snapshot does not depend on the config: ask for both
-            // at once (config first, so its small snapshot leads). With one, the config's origin decides whether the cursor
-            // still resumes, so the shell waits for it.
-            val early = synchronized(lifecycleLock) {
+            // at once (config first, so its small snapshot leads). With one, the server's origin decides whether the cursor
+            // still resumes. A descriptor that names it lets the resume go out with the config too, held back until the config
+            // confirms it ([settleUnverifiedShell]); otherwise the shell waits for the config.
+            val plan = synchronized(lifecycleLock) {
                 check(epoch == generation) { "Connection was cancelled" }
                 shellPlannedEpoch = epoch
-                !shellResume.mayResume(environment.id, ShellRows(state.value.projects, rawShellThreads))
+                val rows = ShellRows(state.value.projects, rawShellThreads)
+                when {
+                    !shellResume.mayResume(environment.id, rows) -> ShellPlan.Snapshot
+                    verified.shellOrigin == null -> ShellPlan.AfterConfig
+                    // The descriptor already rules the cursor out, whatever the config says: a snapshot needs no confirmation.
+                    shellResume.cursor(environment.id)?.origin != verified.shellOrigin -> ShellPlan.Snapshot
+                    else -> ShellPlan.Resume
+                }
             }
             val config = coroutineScope {
                 val reply = async(start = CoroutineStart.UNDISPATCHED) { firstServerConfig(epoch, environment.id) }
-                if (early) subscribeShellBeforeOrigin(epoch, environment.id)
+                when (plan) {
+                    ShellPlan.Snapshot -> subscribeShellBeforeOrigin(epoch, environment.id)
+                    ShellPlan.Resume -> verified.shellOrigin?.let { subscribeUnverifiedShell(epoch, environment.id, it) }
+                    ShellPlan.AfterConfig -> Unit
+                }
                 reply.await()
             }
             // Parsed outside the lock; the epoch check and everything this connection publishes then happen in one locked
@@ -1009,8 +1025,9 @@ class T3Client(
                 // Stream events that followed the first snapshot apply on top of it, in order.
                 configPublished = true
                 earlyConfigEvents.toList().also { earlyConfigEvents.clear() }.forEach { serverConfigEvent(epoch, environment.id, it) }
+                if (epoch == generation) settleUnverifiedShell(epoch, environment.id, origin)
             }
-            if (!early) subscribeShell(epoch, environment.id, origin)
+            if (plan == ShellPlan.AfterConfig) subscribeShell(epoch, environment.id, origin)
             // An early shell may already be synchronized; writes still needed Connected, so re-evaluate them now.
             synchronized(lifecycleLock) { if (epoch == generation) { writable(); shellLive() } }
             startRenewal(epoch, base)
@@ -1046,6 +1063,8 @@ class T3Client(
             throw PairingException(message, kind)
         }
     }
+    /** How a connect asks for the shell: a full snapshot or a resume alongside the config, or only once the config answered. */
+    private enum class ShellPlan { Snapshot, Resume, AfterConfig }
     /** The upgrade was refused with 401/403 before any session existed; the caller retries once with a ticket. */
     private class UpgradeRefused : IllegalStateException("WebSocket upgrade refused")
     /**
@@ -2540,7 +2559,7 @@ class T3Client(
         shellReplaying = afterSequence != null
     }
     private fun endShellStream(message: String) {
-        shellSubscription = null
+        shellSubscription = null; unverifiedShell = null
         shellRefresh?.completeExceptionally(IllegalStateException(message)); shellRefresh = null; shellReplaying = false; shellFullWanted = false
     }
     override suspend fun refreshThreads() = refreshShell(resume = false)
@@ -2731,6 +2750,30 @@ class T3Client(
         shellSubscription = subscribeShellStream(null)
         shellReplaying = false; shellFullWanted = false
     }
+    /**
+     * The resume of a connect whose descriptor names the cursor's own origin, sent alongside `server.getConfig`. What it
+     * answers is held until the config confirms that origin ([settleUnverifiedShell]).
+     */
+    private fun subscribeUnverifiedShell(epoch: Long, environmentId: String, origin: ShellOrigin) {
+        synchronized(lifecycleLock) {
+            subscribeShell(epoch, environmentId, origin)
+            unverifiedShell = shellSubscription?.let { UnverifiedShell(it, origin) }
+        }
+    }
+    /**
+     * The config named [origin]: what the unverified resume sent is applied in order when it is the one it resumed on.
+     * Otherwise (the server was updated in between, or the descriptor came from elsewhere) it is dropped with the cursor and
+     * a full snapshot loads. Caller holds [lifecycleLock], with the connection already published.
+     */
+    private fun settleUnverifiedShell(epoch: Long, environmentId: String, origin: ShellOrigin?) {
+        val held = unverifiedShell ?: return
+        unverifiedShell = null
+        if (held.streamId != shellSubscription) return
+        if (held.origin == origin && held.usable) { applyShellChunk(held.streamId, held.items); return }
+        streams.remove(held.streamId); runCatching { send(EffectRpc.signal("Interrupt", held.streamId)) }
+        shellFullWanted = true
+        subscribeShell(epoch, environmentId, origin)
+    }
     /** Starts what waits for both a configured connection and a synchronized shell. Caller holds [lifecycleLock]. */
     private fun shellLive() {
         if (!shellReady || state.value.connection != ConnectionStatus.Connected) return
@@ -2817,6 +2860,7 @@ class T3Client(
     }
     private fun applyShellChunk(streamId: String, rawValues: List<JsonObject>) {
         if (streamId != shellSubscription || streams[streamId] == null) return
+        unverifiedShell?.takeIf { it.streamId == streamId }?.let { it.add(rawValues); return }
         val items = rawValues.map(ShellWire::expandStreamItem)
         val deltas = mutableListOf<JsonObject>()
         for (item in items) {

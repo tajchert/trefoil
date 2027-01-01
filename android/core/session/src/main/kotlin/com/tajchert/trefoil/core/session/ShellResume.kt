@@ -39,6 +39,40 @@ internal fun shellOrigin(environmentId: String, config: JsonObject): ShellOrigin
 }
 
 /**
+ * The same origin from the credential-free descriptor, so a resume need not wait for the config (T3 client-runtime
+ * `descriptorShellIdentity`); the config still has to confirm it ([UnverifiedShell]). Null unless the descriptor names
+ * `shellThreadFamilies`: an older server's may leave out what decides whether rows are complete.
+ */
+internal fun descriptorShellOrigin(environmentId: String, descriptor: JsonObject, slim: Boolean): ShellOrigin? {
+    if ((descriptor["capabilities"] as? JsonObject)?.containsKey("shellThreadFamilies") != true) return null
+    return shellOrigin(environmentId, JsonObject(mapOf("environment" to descriptor)))?.copy(slim = slim)
+}
+
+/** More held items than this cost more to keep than a fresh snapshot. */
+internal const val UNVERIFIED_SHELL_MAX_ITEMS = 2_000
+
+/**
+ * What the shell stream [streamId] sent while the config that confirms its [origin] was still on its way. It resumed from a
+ * cursor on the descriptor's word, so nothing of it is shown, counted or made writable before that. An authoritative
+ * snapshot replaces the items before it. Past [maxItems] they are dropped and [usable] turns false until such a snapshot.
+ */
+internal class UnverifiedShell(val streamId: String, val origin: ShellOrigin, private val maxItems: Int = UNVERIFIED_SHELL_MAX_ITEMS) {
+    private val held = mutableListOf<JsonObject>()
+    val items: List<JsonObject> get() = held
+    var usable = true
+        private set
+
+    fun add(values: List<JsonObject>) {
+        for (item in values) {
+            if ((item["kind"] as? JsonPrimitive)?.content == "snapshot" && item["resolvedRepositoryIdentityRoots"] !is JsonArray) { held.clear(); usable = true }
+            if (!usable) continue
+            held += item
+            if (held.size > maxItems) { held.clear(); usable = false }
+        }
+    }
+}
+
+/**
  * The row lists a cursor describes, compared by identity: only the exact lists the tracked items produced
  * can resume, never rows that reached the state another way (an empty start, a re-paired environment).
  */
