@@ -3,6 +3,7 @@ package com.tajchert.trefoil
 import com.tajchert.trefoil.core.model.*
 import com.tajchert.trefoil.core.model.RouteKind.*
 import com.tajchert.trefoil.core.model.RouteSource.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
@@ -216,6 +217,29 @@ class RouteMonitorTest {
         // The abandoned check left no backoff and the interval restarts.
         advance(60_000)
         assertEquals(listOf(60_000L, 65_000L, 125_000L), recorder.asked.map { it.first })
+    }
+
+    @Test fun aPreflightCancelledFromInsideCountsAsFailedAndEndsTheCheck() = runTest {
+        val recorder = Recorder()
+        val monitor = monitor(recorder) { route -> if (route == lan) throw CancellationException("nested timeout") else true }
+        monitor.watch(RouteWatch("env", tunnel, listOf(lan, tailnet, tunnel), false))
+        advance(60_000)
+        assertEquals(listOf(60_000L to tailnet), recorder.offered)
+        monitor.watch(RouteWatch("env", tunnel, listOf(lan, tunnel), false))
+        advance(600_000)
+        // Backed off like any failed route, and still checked.
+        assertEquals(listOf(60L, 180L, 420L), recorder.asked.filter { it.second == lan }.map { it.first / 1_000 }.take(3))
+    }
+
+    @Test fun aLowerRouteIsTakenAtOnceWhenTheOnesAboveAlreadyFailed() = runTest {
+        val recorder = Recorder()
+        val monitor = monitor(recorder) { route -> delay(if (route == lan) 100 else 200); route != lan }
+        monitor.watch(RouteWatch("env", tunnel, listOf(lan, tailnet, tunnel), false))
+        advance(60_200)
+        assertEquals(listOf(60_200L to tailnet), recorder.offered)
+        // The failed route backs off: the next tick asks the other one only.
+        advance(60_200)
+        assertEquals(listOf(lan, tailnet, tailnet), recorder.asked.map { it.second })
     }
 
     @Test fun aClosedSwitchGateStillBlocksAnEarlyAnswer() = runTest {

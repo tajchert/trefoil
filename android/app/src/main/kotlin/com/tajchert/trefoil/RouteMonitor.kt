@@ -165,7 +165,8 @@ internal class RouteMonitor(
             launch {
                 val timeout = preflightTimeoutMillis(route.kind)
                 val answered = try { withTimeoutOrNull(timeout + 1_000) { preflight(target.environmentId, route, target.allowInsecureHttp, timeout) } == true }
-                    catch (e: CancellationException) { throw e }
+                    // Only a probe this race cancelled has no outcome; a cancellation from inside the preflight is a failure.
+                    catch (e: CancellationException) { ensureActive(); false }
                     catch (_: Exception) { false }
                 outcomes.send(index to answered)
             }
