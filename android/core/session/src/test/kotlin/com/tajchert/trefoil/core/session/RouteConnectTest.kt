@@ -199,6 +199,38 @@ class RouteConnectTest {
         assertEquals(setOf(false), starts.take())
     }
 
+    @Test fun aRouteThatFailsAtOnceIsAskedOnceMoreWhileTheOthersAreSilent() = runBlocking {
+        for (failure in listOf(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST), json("oops", 503))) {
+            val asked = java.util.concurrent.atomic.AtomicInteger()
+            val lan = Host(descriptor = { if (asked.incrementAndGet() == 1) failure else json("""{"environmentId":"env-1","orchestrationProtocolVersion":2}""") })
+            val silent = Host(descriptor = { noAnswer })
+            val starts = HeadStarts()
+            val client = T3Client(scope, routeTimeoutMillis = { 30_000 }, headStartMillis = starts).also { clients += it }
+            client.connect(environment(lan.url), listOf(silent.route(RouteKind.Lan), lan.route(RouteKind.Tunnel)))
+            assertEquals(RouteKind.Tunnel, client.state.value.activeRoute?.kind)
+            assertEquals(2, asked.get())
+            assertEquals(listOf(null, null), lan.requests.take(2).map { it.getHeader("Authorization") })
+        }
+    }
+
+    @Test fun onlyAPassingFailureIsAskedAgainAndNeverTwice() = runBlocking {
+        val silent = Host(descriptor = { noAnswer })
+        val stranger = Host(environmentId = "someone-else")
+        val old = Host(descriptor = { json("""{"environmentId":"env-1","orchestrationProtocolVersion":1}""") })
+        val missing = Host(descriptor = { json("", 404) })
+        val broken = Host(descriptor = { json("oops", 503) })
+        for ((host, asks) in listOf(stranger to 1, old to 1, missing to 1, broken to 2)) {
+            try { client(timeout = 2_000).connect(environment(host.url), listOf(silent.route(RouteKind.Lan), host.route(RouteKind.Public))); fail("No route answered") }
+            catch (_: PairingException) { }
+            assertEquals(asks, host.requests.size)
+            assertFalse(host.tokenSent())
+        }
+        // Alone, it fails at once.
+        val alone = Host(descriptor = { json("oops", 503) })
+        try { client().connect(environment(alone.url), listOf(alone.route(RouteKind.Lan))); fail("No route answered") } catch (_: PairingException) { }
+        assertEquals(1, alone.requests.size)
+    }
+
     @Test fun losingRouteStuckInDnsNeverHoldsUpTheWinnerAndItsTimeoutEndsTheWait() = runBlocking {
         val release = java.util.concurrent.CountDownLatch(1)
         // Cancelling an OkHttp call does not reach a lookup in progress: this one only returns when released.

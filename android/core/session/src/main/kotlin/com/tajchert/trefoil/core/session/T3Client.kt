@@ -27,6 +27,8 @@ import kotlin.coroutines.resumeWithException
 private const val FRESH_THREAD_WAIT_MS = 3_000L
 /** After a route verifies, how long better-ranked routes still in flight may take to answer before it is chosen. */
 internal const val ROUTE_HEAD_START_MS = 500L
+/** T3 `FAILED_ROUTE_RETRY_MS`: a route that failed at once is asked again after this, while the others are still silent. */
+private const val FAILED_ROUTE_RETRY_MS = 250L
 /** T3 `NEARBY_ROUTE_GRACE_MS`: the same wait when all of those routes were silent in the last connect ([SilentRoutes]). */
 internal const val SILENT_ROUTE_GRACE_MS = 100L
 internal fun routeHeadStartMillis(silentBefore: Boolean): Long = if (silentBefore) SILENT_ROUTE_GRACE_MS else ROUTE_HEAD_START_MS
@@ -747,13 +749,50 @@ class T3Client(
         else -> ConnectFailure.Unreachable
     }
 
+    /** One route's preflight: a [VerifiedRoute] or a [RouteFailure]. */
+    private suspend fun askRoute(environment: SavedEnvironment, route: EnvironmentRoute): Any {
+        val timeout = routeTimeoutMillis(route.kind)
+        return try {
+            val base = try { url(route.baseUrl, environment.allowInsecureHttp) }
+                catch (error: PairingException) { throw RouteSelectionFailed(ConnectFailure.UrlPolicy, error) }
+            // OkHttp's call timeout cannot interrupt a DNS lookup; the coroutine timeout ends the wait regardless.
+            var asked = false
+            val answer = withTimeoutOrNull(timeout) {
+                hedged(descriptorHedgeMillis) {
+                    // The second one never takes another connection from before the silence.
+                    if (asked) liveOrigins.failed(base)
+                    asked = true
+                    descriptor(base, timeout, enqueued = true, requireProtocol = false, client = handshakeHttp)
+                }
+            } ?: throw java.io.InterruptedIOException("timeout")
+            if (answer.string("environmentId") != environment.id) throw PairingException("Environment identity changed; pair again")
+            // The saved machine itself answered: an incompatible server is the same server on every route (T3 `unsupported`).
+            if (!supportsProtocol(answer)) throw RouteSelectionFailed(ConnectFailure.Identity, PairingException(UNSUPPORTED_PROTOCOL), incompatible = true)
+            val slim = slimShellSupported(answer["capabilities"] as? JsonObject)
+            VerifiedRoute(base, ChunkAcks.resolve(answer.obj("capabilities")["wsAckWindow"]), slim, descriptorShellOrigin(environment.id, answer, slim))
+        } catch (error: CancellationException) { throw error }
+        catch (error: RouteSelectionFailed) { RouteFailure(error.kind, error.error, error.incompatible) }
+        catch (error: Exception) { RouteFailure(preSessionKind(error), error) }
+            .also { outcome ->
+                if ((outcome as? RouteFailure)?.error is java.io.InterruptedIOException) silentRoutes.add(environment.id, route)
+                else silentRoutes.remove(environment.id, route)
+            }
+    }
+
+    /** A failure that may pass by itself: the address could not be reached or its server failed. Not a timeout, which had its time. */
+    private fun Any.transient(): Boolean = when (val error = (this as? RouteFailure)?.error) {
+        is java.io.IOException -> error !is java.io.InterruptedIOException
+        is HttpFailure -> error.status >= 500
+        else -> false
+    }
+
     /**
      * Preflights [routes] concurrently: each passes the URL policy and must answer the credential-free descriptor as
      * `environment.id` within its kind's timeout before the bearer may go to it. The best-ranked verified route wins;
      * once any route verifies, better-ranked routes still in flight get [headStartMillis] (within their own
-     * timeout) to answer before a worse one is chosen, and are remembered as silent when they do not. The token goes to the chosen route only. A route that is
-     * blocked, silent, failing or another machine is skipped, and so is one whose session read fails or is refused
-     * without T3's verdict (a bare 401/403 may be a proxy guarding that route only: [ConnectFailure.Denied]); a host that
+     * timeout) to answer before a worse one is chosen, and are remembered as silent when they do not. The token goes to the
+     * chosen route only. A route that is blocked, silent, failing or another machine is skipped (one that failed at once is
+     * asked once more while the others are silent), and so is one whose session read fails or is refused without T3's verdict (a bare 401/403 may be a proxy guarding that route only: [ConnectFailure.Denied]); a host that
      * rejects the token itself (not authenticated, or a 401 with `credentialFailureReason`) stops, since the token belongs
      * to the host and is dead on every route. Losers are cancelled. When every route fails, the error reported is, as in T3 `connectOverRoutes`
      * (#43674, #44365): this machine answering with an unsupported protocol (the same server on every route), else a
@@ -768,32 +807,17 @@ class T3Client(
         val settled = MutableStateFlow(0)
         routes.forEachIndexed { index, route ->
             launch {
-                val timeout = routeTimeoutMillis(route.kind)
-                val outcome: Any = try {
-                    val base = try { url(route.baseUrl, environment.allowInsecureHttp) }
-                        catch (error: PairingException) { throw RouteSelectionFailed(ConnectFailure.UrlPolicy, error) }
-                    // OkHttp's call timeout cannot interrupt a DNS lookup; the coroutine timeout ends the wait regardless.
-                    var asked = false
-                    val answer = withTimeoutOrNull(timeout) {
-                        hedged(descriptorHedgeMillis) {
-                            // The second one never takes another connection from before the silence.
-                            if (asked) liveOrigins.failed(base)
-                            asked = true
-                            descriptor(base, timeout, enqueued = true, requireProtocol = false, client = handshakeHttp)
-                        }
-                    } ?: throw java.io.InterruptedIOException("timeout")
-                    if (answer.string("environmentId") != environment.id) throw PairingException("Environment identity changed; pair again")
-                    // The saved machine itself answered: an incompatible server is the same server on every route (T3 `unsupported`).
-                    if (!supportsProtocol(answer)) throw RouteSelectionFailed(ConnectFailure.Identity, PairingException(UNSUPPORTED_PROTOCOL), incompatible = true)
-                    val slim = slimShellSupported(answer["capabilities"] as? JsonObject)
-                    VerifiedRoute(base, ChunkAcks.resolve(answer.obj("capabilities")["wsAckWindow"]), slim, descriptorShellOrigin(environment.id, answer, slim))
-                } catch (error: CancellationException) { throw error }
-                catch (error: RouteSelectionFailed) { RouteFailure(error.kind, error.error, error.incompatible) }
-                catch (error: Exception) { RouteFailure(preSessionKind(error), error) }
-                if ((outcome as? RouteFailure)?.error is java.io.InterruptedIOException) silentRoutes.add(environment.id, route)
-                else silentRoutes.remove(environment.id, route)
+                val outcome = askRoute(environment, route)
                 preflights.set(index, outcome)
                 settled.update { it + 1 }
+                // Just after a network change a route can fail before the radio is ready for it. The failure is on record, so
+                // nothing waits for this second try: it ends with the last of the others.
+                if (!outcome.transient()) return@launch
+                delay(FAILED_ROUTE_RETRY_MS)
+                val others = routes.indices.filter { it != index }.map { preflights.get(it) }
+                if (others.any { it is VerifiedRoute } || others.none { it == null }) return@launch
+                val again = askRoute(environment, route)
+                if (again is VerifiedRoute) { preflights.set(index, again); settled.update { it + 1 } }
             }
         }
         val failures = arrayOfNulls<Exception>(routes.size)
