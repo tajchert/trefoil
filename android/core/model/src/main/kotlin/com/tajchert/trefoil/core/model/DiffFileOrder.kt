@@ -71,6 +71,7 @@ fun diffFileTreePositions(paths: List<String>): Map<String, Int> {
  * listed twice (a type change is a delete and an add under one path) keeps both entries, adjacent.
  */
 fun orderDiffFilesForReview(paths: List<String>): List<String> {
-    val tiers = paths.associateWith(::reviewTier)
+    val tiers = paths.associateWith(::reviewTier).toMutableMap()
+    for (base in generatedFlutterLocalizationBases(paths)) if (tiers[base] == 0) tiers[base] = 2
     return groupByDirectory(paths.sortedWith(compareBy<String> { tiers.getValue(it) }.then(pathCollator)))
 }

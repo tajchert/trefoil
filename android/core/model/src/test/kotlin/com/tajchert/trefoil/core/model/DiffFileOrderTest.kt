@@ -56,6 +56,21 @@ class DiffFileOrderTest {
         }
     }
 
+    @Test fun `places the Flutter base file with generated files only beside its language files`() {
+        assertEquals(
+            listOf(
+                "lib/i18n/app_localizations.dart", "lib/i18n/z.dart", "lib/l10n/z.dart",
+                "lib/l10n/app_localizations_en.dart", "lib/l10n/app_localizations.dart",
+            ),
+            orderDiffFilesForReview(
+                listOf(
+                    "lib/i18n/app_localizations.dart", "lib/i18n/z.dart", "lib/l10n/app_localizations.dart",
+                    "lib/l10n/app_localizations_en.dart", "lib/l10n/z.dart",
+                ),
+            ),
+        )
+    }
+
     @Test fun `tree positions record files and directories at first appearance`() {
         val positions = diffFileTreePositions(listOf("a/b/c.kt", "a/d.kt", "e.kt"))
         assertEquals(0, positions["a/"])

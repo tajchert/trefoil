@@ -294,6 +294,16 @@ class UnifiedDiffParserTest {
         assertNull(UnifiedDiffParser.parse(modified).files.single().repository)
     }
 
+    @Test fun `a Flutter base file is generated only with a language file beside it in the same repository`() {
+        fun change(path: String) = "diff --git a/$path b/$path\n--- a/$path\n+++ b/$path\n@@ -1 +1 @@\n-1\n+2\n"
+        val base = "lib/l10n/app_localizations.dart"
+        val doc = UnifiedDiffParser.parseRepositories(
+            listOf("app" to change(base) + change("lib/l10n/app_localizations_en.dart"), "lib" to change(base)),
+        )
+        assertEquals(listOf(true, true, false), doc.files.map { it.isGenerated })
+        assertEquals(listOf(true, true, false), doc.files.map { it.collapsedByDefault })
+    }
+
     @Test fun `content that looks like headers stays content inside a hunk`() {
         val diff = """
             diff --git a/f.md b/f.md

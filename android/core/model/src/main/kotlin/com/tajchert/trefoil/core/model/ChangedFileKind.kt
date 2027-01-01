@@ -9,7 +9,7 @@ enum class ChangedFileKind { Code, Tests, Mocks, Generated, Docs }
 private val GENERATED_FILES = setOf(
     // Yarn's Plug'n'Play loader, rewritten with yarn.lock.
     ".pnp.cjs", ".pnp.js", ".pnp.loader.mjs",
-    ".terraform.lock.hcl", "berksfile.lock", "buf.lock", "bun.lock", "bun.lockb", "cargo.lock", "cartfile.resolved", "chart.lock", "composer.lock",
+    ".terraform.lock.hcl", "auto-imports.d.ts", "berksfile.lock", "buf.lock", "bun.lock", "bun.lockb", "cargo.lock", "cartfile.resolved", "chart.lock", "composer.lock",
     "conan.lock", "conda-lock.yml", "deno.lock", "devbox.lock", "devenv.lock", "flake.lock", "foundry.lock", "gemfile.lock", "gems.locked", "generated-uniwind-default-theme-variables.json",
     "generated-uniwind-theme-names.json", "generated-uniwind-themes.css", "go.sum", "go.work.sum", "gradle.lockfile", "gradlew",
     "gradlew.bat", "jsonnetfile.lock.json", "lake-manifest.json", "lint-baseline.xml", "mise.lock", "mix.lock", "module.bazel.lock", "mvnw", "mvnw.cmd", "next-env.d.ts",
@@ -34,12 +34,16 @@ private val FLUTTER_PLUGIN_PATH = Regex(
         """macos/Flutter/GeneratedPluginRegistrant\.swift)$""",
 )
 private val GENERATED_NAME = Regex(
-    """(^zz_generated\.|^models_gen\.go$|\.generated\.|\.gen\.|\.(g|freezed)\.dart$|\.designer\.(cs|vb)$|\.g(\.i)?\.cs$|""" +
+    """(^zz_generated\.|^models_gen\.go$|\.generated\.|\.gen\.|\.(g|gr|freezed)\.dart$|\.designer\.(cs|vb)$|\.g(\.i)?\.cs$|""" +
         """\.pb\.((gw|validate)\.)?go$|\.connect\.go$|_easyjson\.go$|\.sql\.go$|_templ\.go$|\.twirp\.go$|""" +
         """_generated\.(go|h|rs|swift|dart)$|\.(pb|grpc)\.swift$|\.pb(grpc|enum|json|server)?\.dart$|_pb2(_grpc)?\.pyi?$|""" +
         """_pb\.(js|ts|d\.ts|rb)$|\.pb-c\.[ch]$|\.pb\.(cc|h)$|\.tsbuildinfo$|\.min\.([cm]?js|css)$|\.([cm]?js|jsx|d\.[cm]?ts|css)\.map$)""",
     RegexOption.IGNORE_CASE,
 )
+// Flutter's gen-l10n writes one file per language (582599ebde7). Only language codes match, because people write
+// `app_localizations_ext.dart` and `app_localizations_api.dart` by hand, and `_io` is Dart's usual suffix for a
+// hand-written `dart.library.io` implementation.
+private val FLUTTER_LANGUAGE_NAME = Regex("""^app_localizations_(?:(?!io)[a-z]{2}|fil|gsw)\.dart$""")
 private val GENERATED_DIRS = setOf("__generated__", "_generated", "generated")
 
 // The schema state Entity Framework and Drizzle Kit write beside each migration, and the dump Rails rewrites after one
@@ -158,7 +162,7 @@ fun classifyChangedFile(path: String): ChangedFileKind {
     return when {
         name.lowercase() in GENERATED_FILES || PYLOCK_NAME.containsMatchIn(name) || PNPM_BRANCH_LOCKFILE.containsMatchIn(name) ||
             GENERATED_NAME.containsMatchIn(name) ||
-            name == "wire_gen.go" || YARN_DOWNLOAD_PATH.containsMatchIn(path) || inDir(GENERATED_DIRS) ||
+            FLUTTER_LANGUAGE_NAME.containsMatchIn(name) || name == "wire_gen.go" || YARN_DOWNLOAD_PATH.containsMatchIn(path) || inDir(GENERATED_DIRS) ||
             TAPIOCA_RBI_PATH.containsMatchIn(path) -> ChangedFileKind.Generated
         MOCK_NAME.containsMatchIn(name) || DOTNET_SNAPSHOT_NAME.containsMatchIn(name) || MOCK_PREFIX.containsMatchIn(name) ||
             JS_TEST_SUPPORT.containsMatchIn(name) || JS_CAMEL_TEST_FIXTURE.containsMatchIn(name) ||
@@ -183,6 +187,19 @@ fun classifyChangedFile(path: String): ChangedFileKind {
         FLUTTER_PLUGIN_PATH.containsMatchIn(path) -> ChangedFileKind.Generated
         else -> ChangedFileKind.Code
     }
+}
+
+/**
+ * The `app_localizations.dart` files among [paths] that gen-l10n wrote: those with a language file in the same folder.
+ * People also write that file by hand, so its name alone cannot tell.
+ */
+internal fun generatedFlutterLocalizationBases(paths: List<String>): Set<String> {
+    val languageFileDirs = paths.mapNotNullTo(mutableSetOf()) { path ->
+        val nameStart = path.lastIndexOf('/') + 1
+        path.substring(0, nameStart).takeIf { FLUTTER_LANGUAGE_NAME.containsMatchIn(path.substring(nameStart)) }
+    }
+    if (languageFileDirs.isEmpty()) return emptySet()
+    return languageFileDirs.map { "${it}app_localizations.dart" }.intersect(paths.toSet())
 }
 
 private fun isCppTest(name: String, lowerCaseDirs: List<String>): Boolean = CPP_FILE.containsMatchIn(name) && (

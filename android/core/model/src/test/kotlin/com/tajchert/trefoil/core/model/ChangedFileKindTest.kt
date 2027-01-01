@@ -110,6 +110,16 @@ class ChangedFileKindTest {
         "app/models/schema.rb" to Code,
     )
 
+    @Test fun `auto imports, auto_route and Flutter language files are generated`() {
+        for (path in listOf("auto-imports.d.ts", "lib/router.gr.dart", "lib/l10n/app_localizations_zh.dart", "lib/l10n/app_localizations_fil.dart")) {
+            assertEquals(path, Generated, classifyChangedFile(path))
+        }
+        // The base name needs a language file beside it, and the other suffixes are written by hand.
+        for (path in listOf("lib/l10n/app_localizations.dart", "lib/l10n/app_localizations_api.dart", "lib/l10n/app_localizations_io.dart")) {
+            assertEquals(path, Code, classifyChangedFile(path))
+        }
+    }
+
     @Test fun `classifyChangedFile matches the upstream table`() {
         for ((path, kind) in cases) assertEquals(path, kind, classifyChangedFile(path))
     }

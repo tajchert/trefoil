@@ -124,6 +124,7 @@ private class Parser(private val contentLimit: Int) {
         if (capHit) {
             rows.add(DiffRow.Notice(rows.size.toLong(), -1, "Diff cut off after ${rows.size} rows"))
         }
+        markFlutterLocalizationBases()
         return DiffDocument(files, rows, truncated = truncated, rowCapHit = capHit)
     }
 
@@ -386,6 +387,17 @@ private class Parser(private val contentLimit: Int) {
         }
         deletedRows.clear()
         addedRows.clear()
+    }
+
+    /** Needs every file of a repository, since the language files may come after the base file. */
+    private fun markFlutterLocalizationBases() {
+        for (group in files.groupBy { it.repository }.values) {
+            val bases = generatedFlutterLocalizationBases(group.map { it.path })
+            for (file in group) {
+                if (file.path !in bases || file.isTest) continue
+                files[file.index] = file.copy(isGenerated = true, collapsedByDefault = true)
+            }
+        }
     }
 
     private fun finishFile() {
