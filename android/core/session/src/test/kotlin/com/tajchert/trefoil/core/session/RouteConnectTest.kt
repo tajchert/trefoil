@@ -677,6 +677,24 @@ class RouteConnectTest {
         assertEquals(ConnectionStatus.Connected, client.state.value.connection); assertTrue(client.state.value.canWrite)
     }
 
+    @Test fun afterANetworkChangeAnIdleSocketMayAnswerShortlyAfterItsHost() = runBlocking {
+        assertEquals(150L, networkChangeGraceMillis(idle = true))
+        assertEquals(1_000L, networkChangeGraceMillis(idle = false))
+        // The grace is read once the host answered, and the pong comes only after that.
+        for (grace in listOf(600_000L, 0L)) {
+            val hostAnswered = CompletableDeferred<Boolean>()
+            val host = Host()
+            val client = connected(host, RouteKind.Lan, T3Client(scope, networkChangeGraceMillis = { idle -> hostAnswered.complete(idle); grace }).also { clients += it })
+            host.answerPings = false
+            val check = async { client.verifyLinkAfterNetworkChange(600_000) }
+            assertTrue("Idle", hostAnswered.await())
+            if (grace > 0) host.socket.await().send("""{"_tag":"Pong"}""")
+            assertEquals(grace > 0, check.await())
+            assertEquals(if (grace > 0) ConnectionStatus.Connected else ConnectionStatus.Error, client.state.value.connection)
+            assertEquals(grace > 0, client.state.value.canWrite)
+        }
+    }
+
     @Test fun afterANetworkChangeTheHostMayAnswerOnAnotherRoute() = runBlocking {
         val gone = java.util.concurrent.atomic.AtomicBoolean()
         val lan = Host(descriptor = { if (gone.get()) noAnswer else json("""{"environmentId":"env-1","orchestrationProtocolVersion":2}""") })

@@ -63,6 +63,7 @@ private const val NETWORK_CHANGE_HOST_RECHECK_MS = 250L
 internal const val NETWORK_CHANGE_SOCKET_GRACE_MS = 150L
 /** The same while a command awaits its outcome. */
 internal const val NETWORK_CHANGE_BUSY_GRACE_MS = 1_000L
+internal fun networkChangeGraceMillis(idle: Boolean): Long = if (idle) NETWORK_CHANGE_SOCKET_GRACE_MS else NETWORK_CHANGE_BUSY_GRACE_MS
 /** T3 `MAX_TEXT_DELTA_RESYNCS`: text deltas that failed to apply this often for one thread stop being asked for. */
 internal const val MAX_TEXT_DELTA_RESYNCS = 2
 /** A refused pairing code on a host that can bind codes to another app's sign-in key (T3 `sessionKeyPairing`). */
@@ -175,6 +176,8 @@ class T3Client(
     private val descriptorHedgeMillis: Long = 2_000,
     /** How long a verified route waits for better-ranked ones, by whether all of those were silent before; tests change it. */
     private val headStartMillis: (silentBefore: Boolean) -> Long = ::routeHeadStartMillis,
+    /** How long a socket may stay silent after a network change once its host answered, by whether it is idle; tests change it. */
+    private val networkChangeGraceMillis: (idle: Boolean) -> Long = ::networkChangeGraceMillis,
 ) : TrefoilClient {
     private val clientActivityId = clientActivityId?.takeIf(::clientActivityIdValid)
     private val authorizer = tokens.authorizer
@@ -1606,7 +1609,7 @@ class T3Client(
      */
     override suspend fun verifyLinkAfterNetworkChange(timeoutMillis: Long, routes: List<EnvironmentRoute>): Boolean =
         verifyAgainstHost(timeoutMillis, 0, generateSequence(NETWORK_CHANGE_HOST_RECHECK_MS) { it * 2 }, routes, handshakeHttp) {
-            if (isIdleForRouteSwitch()) NETWORK_CHANGE_SOCKET_GRACE_MS else NETWORK_CHANGE_BUSY_GRACE_MS
+            networkChangeGraceMillis(isIdleForRouteSwitch())
         }
 
     /**
