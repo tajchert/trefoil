@@ -53,6 +53,12 @@ data class ComposerSubmission(val id: String, val environmentId: String?, val th
 internal fun newSubmission(state: ClientState, text: String, nonce: String = java.util.UUID.randomUUID().toString()): ComposerSubmission =
     ComposerSubmission("${state.environment?.id}:${state.selectedThreadId}:$nonce", state.environment?.id, state.selectedThreadId, text)
 
+/** The Send button turns into Stop as soon as the message leaves, so the second tap of a double tap lands on Stop. */
+private const val DOUBLE_TAP_STOP_MS = 500L
+
+/** Whether a Stop press at [stopAt] is that second tap of the send pressed at [sendAt] (same monotonic clock, ms). */
+internal fun stopPressRepeatsSend(sendAt: Long?, stopAt: Long): Boolean = sendAt != null && stopAt - sendAt < DOUBLE_TAP_STOP_MS
+
 /** Key of a thread's per-environment state, such as its Stop in flight. */
 internal fun stopKey(environmentId: String?, threadId: String?): String = "$environmentId:$threadId"
 

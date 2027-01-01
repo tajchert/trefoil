@@ -128,4 +128,11 @@ class ComposerActionsTest {
         assertNotEquals(newSubmission(state, "x").id, newSubmission(state, "x").id)
         assertEquals("env:t", stopKey("env", "t"))
     }
+
+    @Test fun aSecondTapOfADoubleTappedSendDoesNotStop() {
+        assertTrue(stopPressRepeatsSend(sendAt = 1_000, stopAt = 1_000))
+        assertTrue(stopPressRepeatsSend(sendAt = 1_000, stopAt = 1_499))
+        assertFalse(stopPressRepeatsSend(sendAt = 1_000, stopAt = 1_500))
+        assertFalse(stopPressRepeatsSend(sendAt = null, stopAt = 100))
+    }
 }

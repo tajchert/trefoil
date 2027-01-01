@@ -6,6 +6,7 @@ package com.tajchert.trefoil.ui
 import com.tajchert.trefoil.ui.shell.RegisterShortcut
 import com.tajchert.trefoil.ui.shell.ShortcutId
 import com.tajchert.trefoil.ui.shell.alternateFollowUp
+import android.os.SystemClock
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animate
@@ -1277,6 +1278,7 @@ private fun AnswerComposerButton(mode: AnswerComposerMode) {
 private fun PrimaryComposerButton(button: ComposerButton, canSteer: Boolean, stop: () -> Unit, onSend: (FollowUpMode?) -> Unit, resume: () -> Unit) {
     val c = Tf.colors
     var menu by remember { mutableStateOf(false) }
+    var sendPressedAt by remember { mutableStateOf<Long?>(null) }
     val (icon, container, content) = when (button.action) {
         ComposerPrimary.Stop -> Triple(TfIcons.Stop, c.text, c.bg)
         ComposerPrimary.Steer -> Triple(TfIcons.Steer, c.accent, c.onAccent)
@@ -1294,11 +1296,13 @@ private fun PrimaryComposerButton(button: ComposerButton, canSteer: Boolean, sto
                     enabled = button.enabled,
                     onLongClickLabel = if (button.offersAlternate) "Choose steer or queue" else null,
                     onLongClick = if (button.offersAlternate) ({ menu = true }) else null,
-                    onClick = { when (button.action) {
-                        ComposerPrimary.Stop -> stop()
-                        ComposerPrimary.Resume -> resume()
-                        else -> onSend(button.action.followUp)
-                    } },
+                    onClick = {
+                        val now = SystemClock.uptimeMillis()
+                        if (button.action != ComposerPrimary.Stop) {
+                            sendPressedAt = now
+                            if (button.action == ComposerPrimary.Resume) resume() else onSend(button.action.followUp)
+                        } else if (!stopPressRepeatsSend(sendPressedAt, now)) stop()
+                    },
                 )) {
             Box(contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(22.dp)) }
         }
