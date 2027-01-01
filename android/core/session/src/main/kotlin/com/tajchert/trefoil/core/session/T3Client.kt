@@ -330,7 +330,7 @@ class T3Client(
     /** Routes of the last multi-route connect, so [reconnect] walks the same plan. */
     private var lastRoutes: Pair<String, List<EnvironmentRoute>>? = null
     /** Rows and resume cursor per environment as of the last synchronized shell state; what the local cache stores. */
-    private class ShellCheckpoint(val projects: List<Project>, val threads: List<ThreadSummary>, val cursor: CachedShellCursor?)
+    private class ShellCheckpoint(val projects: List<Project>, val threads: List<ThreadSummary>, val cursor: CachedShellCursor?, val olderSettled: CachedOlderSettled?)
     private val shellCheckpoints = mutableMapOf<String, ShellCheckpoint>()
     private val checkpoints = MutableSharedFlow<String>(extraBufferCapacity = 64, onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
     /**
@@ -2680,6 +2680,7 @@ class T3Client(
             synchronized(lifecycleLock) {
                 if (epoch != generation || snapshots != shellSnapshots) return@synchronized
                 update { it.copy(olderSettled = it.olderSettled?.let { o -> if (o.before == older.before) o.copy(counts = olderSettledCounts(reply["counts"])) else o }) }
+                if (shellSynced) checkpointShell(marker = false)
             }
         }
     }
@@ -2871,11 +2872,12 @@ class T3Client(
         val rawThreads = rawShellThreads
         val cursor = shellResume.cursor(id)?.takeIf { it.rows.sameAs(ShellRows(current.projects, rawThreads)) }
         val origin = cursor?.origin
-        // A slim shell's cursor resumes only in memory, with its cut ([ClientState.olderSettled]); the cache keeps complete cursors.
-        val stored = if (cursor != null && origin != null && !origin.slim) CachedShellCursor(origin.serverVersion, origin.databaseMigration, cursor.sequence, cursor.snapshotAtMillis, cursor.eventLogId) else null
+        val older = current.olderSettled?.let { CachedOlderSettled(it.before, it.counts) }
+        // A slim shell resumes only with its cut. Pages and rows read on demand stay in memory.
+        val stored = if (cursor != null && origin != null && (!origin.slim || older != null)) CachedShellCursor(origin.serverVersion, origin.databaseMigration, cursor.sequence, cursor.snapshotAtMillis, cursor.eventLogId, origin.slim) else null
         val previous = shellCheckpoints[id]
-        if (!marker && previous != null && previous.projects === current.projects && previous.threads === rawThreads && previous.cursor == stored) return
-        shellCheckpoints[id] = ShellCheckpoint(current.projects, rawThreads, stored)
+        if (!marker && previous != null && previous.projects === current.projects && previous.threads === rawThreads && previous.cursor == stored && previous.olderSettled == older) return
+        shellCheckpoints[id] = ShellCheckpoint(current.projects, rawThreads, stored, older)
         checkpoints.tryEmit(id)
     }
     private fun triggerShellSnapshotReload() {
@@ -5250,16 +5252,17 @@ class T3Client(
         retainedRawThreads.remove(id)
         retainedRawThreads[id] = shell.threads
         if (shown) { rawShellThreads = shell.threads; threadGroupsEnabled = false }
-        val restored = base.copy(projects = shell.projects, threads = visibleShellThreads(shell.threads, groupsEnabled = false), shellLoaded = true, shellLive = false,
+        val older = shell.olderSettled?.let { cut -> olderSettledMillis(cut.before)?.let { OlderSettledThreads(cut.before, it, cut.counts) } }
+        val restored = base.copy(olderSettled = older, familiesRead = if (older != null) emptySet() else null, projects = shell.projects, threads = visibleShellThreads(shell.threads, groupsEnabled = false), shellLoaded = true, shellLive = false,
             canWrite = false, canWriteThreads = false, canWriteSettings = false, canWriteSourceControl = false, threadFindSupported = false, canReadFiles = false, addProjectConfig = null, projectClones = emptyMap(), projectClonesLoaded = false, pullRequestsSupported = false, pullRequestChecksSupported = false, canRead = false, canReadUsage = false, busy = false, promptSuggestion = null, pastedSecretFilesSupported = false, hostPressure = null, canManageProviders = false, usageAccessAnswers = null, threadGroupsSupported = false, threadGroupsEnabled = false)
         if (shown) mutable.value = restored
         environmentStates.remove(id)
         environmentStates[id] = restored
         evictRetained()
         shellResume.forget(id)
-        if (shown || id in environmentStates) shellCheckpoints[id] = ShellCheckpoint(shell.projects, shell.threads, shell.cursor)
-        shell.cursor?.takeIf { shown || id in environmentStates }?.let { cursor ->
-            shellResume.restore(id, ShellCursor(ShellOrigin(id, cursor.serverVersion, cursor.databaseMigration), cursor.sequence,
+        if (shown || id in environmentStates) shellCheckpoints[id] = ShellCheckpoint(shell.projects, shell.threads, shell.cursor, shell.olderSettled)
+        shell.cursor?.takeIf { (shown || id in environmentStates) && (!it.slim || older != null) }?.let { cursor ->
+            shellResume.restore(id, ShellCursor(ShellOrigin(id, cursor.serverVersion, cursor.databaseMigration, cursor.slim), cursor.sequence,
                 cursor.snapshotAtMillis, ShellRows(shell.projects, shell.threads), cursor.eventLogId))
         }
         true
@@ -5272,7 +5275,7 @@ class T3Client(
      */
     fun shellCacheEntry(environmentId: String, nowMillis: Long = System.currentTimeMillis()): CachedShell? = synchronized(lifecycleLock) {
         val checkpoint = shellCheckpoints[environmentId] ?: return null
-        CachedShell(environmentId, checkpoint.projects, checkpoint.threads, checkpoint.cursor, nowMillis)
+        CachedShell(environmentId, checkpoint.projects, checkpoint.threads, checkpoint.cursor, nowMillis, checkpoint.olderSettled)
     }
 
     // --- Pull requests (SPEC "Diffs and pull requests") ---

@@ -161,6 +161,7 @@ class ShellOlderSettledTest {
             chunk("""{"kind":"thread.removed","sequence":12,"location":"active","threadId":"old-2"}""")
             assertFalse(client.state.value.threads.any { it.id == "old-2" })
             withTimeout(30_000) { while (client.state.value.olderSettled!!.counts["p"] != 2) delay(20) }
+            assertEquals("The cache follows a changed count", mapOf("p" to 2), client.shellCacheEntry("env")!!.olderSettled!!.counts)
 
             // Selecting a thread the slim shell left out reads its family once and lists the rows.
             client.selectThread("child")
@@ -195,10 +196,11 @@ class ShellOlderSettledTest {
             againSocket.send("""{"_tag":"Exit","requestId":"$againId","exit":{"_tag":"Success","value":{"snapshotSequence":20,"threads":[{"id":"ancient","projectId":"p","title":"Ancient"}]}}}""")
             withTimeout(30_000) { client.state.first { it.familiesRead == setOf("ancient") } }
 
-            // On-demand rows and slim cursors are never handed to the on-device cache.
+            // On-demand rows are never handed to the on-device cache; this server does not name its build, so there is no cursor either.
             val cached = client.shellCacheEntry("env")!!
             assertTrue(cached.threads.none { it.id.startsWith("old-") || it.id == "child" })
             assertNull(cached.cursor)
+            assertEquals(CachedOlderSettled(cut, emptyMap()), cached.olderSettled)
         } finally {
             client.close(); scope.cancel(); server.shutdown()
         }

@@ -32,8 +32,9 @@ class ShellCacheTest {
             "Project" to Project.serializer().descriptor.elementNames.toList(),
             "ThreadSummary" to ThreadSummary.serializer().descriptor.elementNames.toList(),
             "CachedShellCursor" to CachedShellCursor.serializer().descriptor.elementNames.toList(),
+            "CachedOlderSettled" to CachedOlderSettled.serializer().descriptor.elementNames.toList(),
         )
-        assertEquals("Bump ShellCacheCodec.VERSION when the persisted fields change", 15, ShellCacheCodec.VERSION)
+        assertEquals("Bump ShellCacheCodec.VERSION when the persisted fields change", 16, ShellCacheCodec.VERSION)
         assertEquals("Persisted fields changed: bump ShellCacheCodec.VERSION, then update this list", mapOf(
             "Project" to listOf("id", "title", "path", "isScratch", "repositoryKey"),
             "ThreadSummary" to listOf("id", "projectId", "title", "status", "createdAt", "updatedAt", "latestUserMessageAt",
@@ -49,7 +50,8 @@ class ShellCacheTest {
                 "worktreePath", "lastError", "linkOrigin", "delegatedFrom",
                 "backgroundWorkNeedsUserAction", "backgroundWorkUserActionAt", "backgroundWorkUserWaitId", "hasPendingMonitor", "group",
                 "lastVisitedAt", "lastVisitedAtPresent", "latestRunQuiet", "lastResultAt", "latestRunPermissionDenied", "movedFrom", "modelOptions"),
-            "CachedShellCursor" to listOf("serverVersion", "databaseMigration", "sequence", "snapshotAtMillis", "eventLogId"),
+            "CachedShellCursor" to listOf("serverVersion", "databaseMigration", "sequence", "snapshotAtMillis", "eventLogId", "slim"),
+            "CachedOlderSettled" to listOf("before", "counts"),
         ), persisted)
     }
 
@@ -98,6 +100,35 @@ class ShellCacheTest {
             val decoded = ShellCacheCodec.decode(ShellCacheCodec.encode(shell.copy(cursor = bad))!!, "env")!!
             assertNull(decoded.cursor)
             assertEquals(2, decoded.threads.size)
+        }
+    }
+
+    private val slim = shell.copy(cursor = cursor.copy(slim = true), olderSettled = CachedOlderSettled("2026-11-01T00:00:00Z", mapOf("p" to 3)))
+
+    @Test fun aSlimShellKeepsItsCutAndNeverResumesWithoutIt() {
+        val decoded = ShellCacheCodec.decode(ShellCacheCodec.encode(slim)!!, "env")!!
+        assertEquals(slim.cursor, decoded.cursor); assertEquals(slim.olderSettled, decoded.olderSettled)
+        for (cut in listOf(null, CachedOlderSettled("yesterday"))) {
+            val cutless = ShellCacheCodec.decode(ShellCacheCodec.encode(slim.copy(olderSettled = cut))!!, "env")!!
+            assertNull(cutless.cursor); assertNull(cutless.olderSettled); assertEquals(2, cutless.threads.size)
+        }
+        assertFalse(slim.toString().contains("2026-11") || slim.toString().contains("p=3"))
+    }
+
+    @Test fun aFileFromBeforeSlimCursorsReadsAsNone() {
+        val old = ShellCacheCodec.encode(shell)!!.decodeToString().replace("\"version\":${ShellCacheCodec.VERSION}", "\"version\":15")
+        assertNull(ShellCacheCodec.decode(old.encodeToByteArray(), "env"))
+    }
+
+    @Test fun aChangedOlderCountIsWritten() = runBlocking {
+        WriterFixture().use { f ->
+            f.writer.markWritten(slim)
+            f.current["env"] = slim.copy(olderSettled = slim.olderSettled!!.copy(counts = mapOf("p" to 3)))
+            withTimeout(30_000) { f.writer.flush("env").join() }
+            assertNull("The same counts", f.store.entries["env"])
+            f.current["env"] = slim.copy(olderSettled = slim.olderSettled!!.copy(counts = mapOf("p" to 2)))
+            withTimeout(30_000) { f.writer.flush("env").join() }
+            assertEquals(mapOf("p" to 2), f.store.entries["env"]?.olderSettled?.counts)
         }
     }
 

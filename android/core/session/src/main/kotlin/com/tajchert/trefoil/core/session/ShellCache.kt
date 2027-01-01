@@ -2,6 +2,7 @@ package com.tajchert.trefoil.core.session
 
 import com.tajchert.trefoil.core.model.Project
 import com.tajchert.trefoil.core.model.ThreadSummary
+import com.tajchert.trefoil.core.model.olderSettledMillis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -16,14 +17,20 @@ import kotlinx.serialization.json.intOrNull
 /**
  * The resume cursor of a cached shell: the server build ([serverVersion], [databaseMigration]) its [sequence] belongs
  * to, the event log it came from ([ShellCursor.eventLogId]) and when its authoritative snapshot was taken. It resumes only under [ShellResume]'s rules.
+ * [slim]: its rows are those of a slim shell ([ShellOrigin.slim]), which also needs [CachedShell.olderSettled] to resume.
  */
 @Serializable
 data class CachedShellCursor(val serverVersion: String, val databaseMigration: Long? = null, val sequence: Long, val snapshotAtMillis: Long,
-    val eventLogId: String? = null)
+    val eventLogId: String? = null, val slim: Boolean = false)
+
+/** The cut of a slim shell and the threads per project it left out below it ([com.tajchert.trefoil.core.model.OlderSettledThreads]), without the pages read since. */
+@Serializable
+data class CachedOlderSettled(val before: String, val counts: Map<String, Int> = emptyMap())
 
 /**
  * One environment's shell rows as last applied, for showing them at the next app start before the connection is up.
- * [cursor] is null when the rows cannot resume (the next connect loads a full snapshot). Holds thread titles and latest
+ * [cursor] is null when the rows cannot resume (the next connect loads a full snapshot). [olderSettled] is the cut of a slim
+ * shell; rows read on demand below it are not part of [threads]. Holds thread titles and latest
  * message text: implementations store it encrypted and never log it.
  */
 data class CachedShell(
@@ -32,6 +39,7 @@ data class CachedShell(
     val threads: List<ThreadSummary>,
     val cursor: CachedShellCursor?,
     val savedAtMillis: Long,
+    val olderSettled: CachedOlderSettled? = null,
 ) {
     override fun toString() = "CachedShell(projects=${projects.size}, threads=${threads.size}, cursor=${cursor != null})"
 }
@@ -98,17 +106,17 @@ interface ShellCacheStore {
 }
 
 /**
- * The versioned file format of a [CachedShell]: JSON `{version, environmentId, savedAtMillis, cursor?, projects, threads}`.
+ * The versioned file format of a [CachedShell]: JSON `{version, environmentId, savedAtMillis, cursor?, projects, threads, olderSettled?}`.
  * Unknown fields are ignored and missing ones take their defaults, so additive model changes keep old files readable;
  * a file of another [VERSION], for another environment, or that does not parse decodes to null.
  */
 object ShellCacheCodec {
     /**
-     * Bump when a persisted field ([Project], [ThreadSummary] without its `@Transient` fields, [CachedShellCursor]) is
+     * Bump when a persisted field ([Project], [ThreadSummary] without its `@Transient` fields, [CachedShellCursor], [CachedOlderSettled]) is
      * added, removed or renamed: a v1 file read by a later build would give a new field its default while keeping the
      * cursor, so the resumed rows would never be corrected. ShellCacheTest's golden field list guards this.
      */
-    const val VERSION = 15
+    const val VERSION = 16
     /** Larger snapshots are not cached (about 4 MB of JSON is thousands of threads). */
     const val MAX_ENCODED_BYTES = 4 * 1024 * 1024
 
@@ -120,6 +128,7 @@ object ShellCacheCodec {
         val cursor: CachedShellCursor? = null,
         val projects: List<Project> = emptyList(),
         val threads: List<ThreadSummary> = emptyList(),
+        val olderSettled: CachedOlderSettled? = null,
     )
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false; explicitNulls = false }
@@ -127,7 +136,7 @@ object ShellCacheCodec {
     /** The encoded entry, or null when it exceeds [maxBytes]. */
     fun encode(shell: CachedShell, maxBytes: Int = MAX_ENCODED_BYTES): ByteArray? {
         val bytes = json.encodeToString(ShellCacheFile.serializer(),
-            ShellCacheFile(VERSION, shell.environmentId, shell.savedAtMillis, shell.cursor, shell.projects, shell.threads)).encodeToByteArray()
+            ShellCacheFile(VERSION, shell.environmentId, shell.savedAtMillis, shell.cursor, shell.projects, shell.threads, shell.olderSettled)).encodeToByteArray()
         return bytes.takeIf { it.size <= maxBytes }
     }
 
@@ -138,8 +147,13 @@ object ShellCacheCodec {
         if (element == null || version != VERSION) null else {
             val file = json.decodeFromJsonElement(ShellCacheFile.serializer(), element)
             if (file.environmentId != environmentId) null
-            else CachedShell(environmentId, file.projects, file.threads,
-                file.cursor?.takeIf { it.sequence >= 0 && it.snapshotAtMillis > 0 && it.serverVersion.isNotBlank() }, file.savedAtMillis)
+            else {
+                val older = file.olderSettled?.takeIf { olderSettledMillis(it.before) != null }
+                // Slim rows without their cut would hide that threads were left out: they load again instead.
+                CachedShell(environmentId, file.projects, file.threads,
+                    file.cursor?.takeIf { it.sequence >= 0 && it.snapshotAtMillis > 0 && it.serverVersion.isNotBlank() && (!it.slim || older != null) },
+                    file.savedAtMillis, older)
+            }
         }
     } catch (_: Exception) { null }
 }
@@ -161,7 +175,7 @@ class ShellCacheWriter(
     private val delayMillis: Long = 3_000,
 ) {
     /** What was last written or restored per environment, compared by row-list identity. */
-    private class Written(val projects: List<Project>, val threads: List<ThreadSummary>, val cursor: CachedShellCursor?)
+    private class Written(val projects: List<Project>, val threads: List<ThreadSummary>, val cursor: CachedShellCursor?, val olderSettled: CachedOlderSettled?)
 
     private val lock = Any()
     private val scheduled = mutableMapOf<String, Job>()
@@ -201,7 +215,7 @@ class ShellCacheWriter(
 
     /** [shell] is what the store already holds (just read and restored), so it is not written back unchanged. */
     fun markWritten(shell: CachedShell) = synchronized(lock) {
-        written[shell.environmentId] = Written(shell.projects, shell.threads, shell.cursor)
+        written[shell.environmentId] = Written(shell.projects, shell.threads, shell.cursor, shell.olderSettled)
     }
 
     /** Removes [environmentId]'s entry; writes captured before it (scheduled, running, or another writer's) are dropped. */
@@ -230,10 +244,10 @@ class ShellCacheWriter(
     private suspend fun persist(shell: CachedShell, ticket: ShellCacheTicket) {
         val id = shell.environmentId
         val last = synchronized(lock) { if (retained?.contains(id) == false) return; written[id] }
-        if (last != null && last.projects === shell.projects && last.threads === shell.threads && last.cursor == shell.cursor) return
+        if (last != null && last.projects === shell.projects && last.threads === shell.threads && last.cursor == shell.cursor && last.olderSettled == shell.olderSettled) return
         var stored = false
         if (attempt { stored = store.write(shell, ticket) } && stored)
-            synchronized(lock) { written[id] = Written(shell.projects, shell.threads, shell.cursor) }
+            synchronized(lock) { written[id] = Written(shell.projects, shell.threads, shell.cursor, shell.olderSettled) }
     }
 
     private suspend fun attempt(block: suspend () -> Unit): Boolean = try { block(); true }

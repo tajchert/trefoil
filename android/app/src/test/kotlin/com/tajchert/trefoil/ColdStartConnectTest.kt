@@ -19,6 +19,7 @@ import com.tajchert.trefoil.core.model.ThreadAction
 import com.tajchert.trefoil.core.model.ThreadSummary
 import com.tajchert.trefoil.core.model.ThreadTarget
 import com.tajchert.trefoil.core.session.CachedShell
+import com.tajchert.trefoil.core.session.CachedOlderSettled
 import com.tajchert.trefoil.core.session.CachedShellCursor
 import com.tajchert.trefoil.core.session.ShellCacheSequencer
 import com.tajchert.trefoil.core.session.ShellCacheStore
@@ -451,13 +452,15 @@ class ColdStartConnectTest {
 
     @Test fun theColdStartShowsTheCachedRowsNotLiveAndAQuietFailureKeepsTheCache() {
         val alphaServer = HangingServer(); val betaServer = HangingServer()
-        val cache = MemoryShellCache(cached("alpha"), cached("beta"))
+        val slim = cached("alpha").let { it.copy(cursor = it.cursor!!.copy(slim = true), olderSettled = CachedOlderSettled("2026-11-01T00:00:00Z", mapOf("p" to 3))) }
+        val cache = MemoryShellCache(slim, cached("beta"))
         start(MemoryStore(listOf(machine("alpha", alphaServer), machine("beta", betaServer))), lastUsed = "alpha", probes = emptyMap(), shellCache = cache)
         awaitTrue { alphaServer.accepted.get() >= 1 }
         val shown = model.state.value
         assertEquals("alpha", shown.environment?.id)
         assertEquals("The cached rows show while connecting", listOf("t1", "t2"), shown.threads.map { it.id })
         assertTrue(shown.shellLoaded)
+        assertEquals("With the count of older threads left out", mapOf("p" to 3), shown.olderSettled?.counts)
         assertFalse("Cached rows are never live", shown.shellLive)
         assertFalse(shown.canWrite); assertFalse(shown.canWriteThreads); assertFalse(shown.canRead)
         assertEquals(ConnectionStatus.Connecting, shown.connection)
@@ -473,6 +476,7 @@ class ColdStartConnectTest {
         idleFor(300)
         assertEquals("A quiet cold-start failure deselects and never wipes", setOf("alpha", "beta"), cache.entries.keys)
         assertEquals(listOf("t1", "t2"), cache.entries["alpha"]?.threads?.map { it.id })
+        assertEquals(slim.olderSettled, cache.entries["alpha"]?.olderSettled)
     }
 
     @Test fun aStalledCacheReadNeverHoldsUpTheColdStartConnect() {

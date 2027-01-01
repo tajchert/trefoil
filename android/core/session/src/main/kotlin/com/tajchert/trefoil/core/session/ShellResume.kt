@@ -18,7 +18,7 @@ internal const val SHELL_RESUME_MAX_AGE_MS = 12L * 60 * 60 * 1000
 internal data class ShellOrigin(val environmentId: String, val serverVersion: String, val databaseMigration: Long?,
     /**
      * The subscription left rows out (`omitIdleSubagents`/`omitOlderSettled`, T3 `sameShellIdentity`): slim and complete
-     * rows never resume each other. Cached cursors are complete, so a slim shell reloads instead of resuming them.
+     * rows never resume each other. A slim one is cached with its cut ([CachedShell.olderSettled]).
      */
     val slim: Boolean = false)
 

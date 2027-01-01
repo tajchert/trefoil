@@ -3,6 +3,7 @@ package com.tajchert.trefoil.security
 import com.tajchert.trefoil.core.model.Project
 import com.tajchert.trefoil.core.model.ThreadSummary
 import com.tajchert.trefoil.core.session.CachedShell
+import com.tajchert.trefoil.core.session.CachedOlderSettled
 import com.tajchert.trefoil.core.session.CachedShellCursor
 import com.tajchert.trefoil.core.session.ShellCacheCodec
 import com.tajchert.trefoil.core.session.ShellCacheStore
@@ -39,7 +40,7 @@ class EncryptedShellCacheStoreTest {
     private val shell = CachedShell("env",
         listOf(Project("p", "Secret project", "/w/p")),
         listOf(ThreadSummary("a", "p", "Confidential title", latestMessage = "private message text")),
-        CachedShellCursor("1.2.3", 40, 12, 1_000), 2_000)
+        CachedShellCursor("1.2.3", 40, 12, 1_000, slim = true), 2_000, CachedOlderSettled("2026-11-01T00:00:00Z", mapOf("p" to 3)))
 
     @After fun cleanUp() { dir.deleteRecursively() }
 
@@ -55,9 +56,10 @@ class EncryptedShellCacheStoreTest {
         assertEquals(shell.projects, read.projects)
         assertEquals(shell.threads, read.threads)
         assertEquals(shell.cursor, read.cursor)
+        assertEquals(shell.olderSettled, read.olderSettled)
         assertEquals(2_000L, read.savedAtMillis)
         val raw = entryFile().readBytes().decodeToString(throwOnInvalidSequence = false)
-        for (secret in listOf("Confidential", "private message", "Secret project", "env\""))
+        for (secret in listOf("Confidential", "private message", "Secret project", "env\"", "2026-11-01"))
             assertFalse("Plaintext on disk", raw.contains(secret))
         assertEquals(listOf(EncryptedShellCacheStore.fileName("env")), files())
         assertTrue(files().single().matches(Regex("[0-9a-f]{64}\\.bin")))
