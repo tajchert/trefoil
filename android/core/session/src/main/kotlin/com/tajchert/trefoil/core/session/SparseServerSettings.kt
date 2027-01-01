@@ -15,12 +15,12 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 
 /**
- * Upstream `SERVER_SETTINGS_DEFAULTS_DIGEST` at 1cb8aa630: `canonicalJsonDigest({defaults, nested, legacy})` of
+ * Upstream `SERVER_SETTINGS_DEFAULTS_DIGEST` at fbe592ace: `canonicalJsonDigest({defaults, nested, legacy})` of
  * [ENCODED_DEFAULT_SERVER_SETTINGS_JSON], [SPARSE_NESTED_SETTINGS_KEYS] (sorted) and [LEGACY_PROJECT_OVERRIDE_KEYS].
  * The server sends sparse settings only when a client echoes exactly its own digest, so a server with other defaults
  * keeps sending full settings and these pinned defaults are never applied to it.
  */
-internal const val SERVER_SETTINGS_DEFAULTS_DIGEST = "59f5bf0070abf919"
+internal const val SERVER_SETTINGS_DEFAULTS_DIGEST = "673d42e4fcbe5f3d"
 
 /** Keys whose defaults are stripped per sub-key, not as a whole object. */
 internal val SPARSE_NESTED_SETTINGS_KEYS: List<String> =
