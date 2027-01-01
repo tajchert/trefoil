@@ -14,6 +14,8 @@ object RepositoryKeys {
     private val URL_SCHEME = Regex("^(?:ssh|https?|git)://", RegexOption.IGNORE_CASE)
     private val URL_PARTS = Regex("^[a-z][a-z0-9+.-]*://(?:[^/?#]*@)?(\\[[^\\]/?#]*\\]|[^:/?#]*)(?::[0-9]*)?([^?#]*)")
     private val SCP = Regex("^(?:[^-@/\\\\:\\s][^/\\\\:\\s]*@)?(\\[[0-9a-f:.]+\\]|[^@:/\\\\\\s\\[\\]]+):/?((?:[^/\\s]| )+(?:/+(?:[^/\\s]| )+)+)$")
+    private val NATIVE_AUTHORITY = Regex("^(?:ssh|git)://[^/]+", RegexOption.IGNORE_CASE)
+    private val PATH_SEPARATORS = Regex("(?:%2f|/)+", RegexOption.IGNORE_CASE)
     private val STRAY_PERCENT = Regex("%(?![0-9a-fA-F]{2})")
     private val ANY_URL = Regex("^([a-z][a-z0-9+.-]*)://(?:([^/?#]*)@)?([^?#]*)")
     private val TRAILING_IPV4 = Regex("^(.*:)([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)$")
@@ -123,7 +125,10 @@ object RepositoryKeys {
 
     private fun stripGitSuffix(path: String) = path.replace(GIT_SUFFIX, "")
     private fun normalizeForParsing(value: String): String {
-        val remote = value.trim().trimEnd('/').lowercase()
+        var remote = value.trim()
+        // Git decodes %2F before it opens an ssh:// or git:// path; SCP-style paths keep it literal.
+        NATIVE_AUTHORITY.find(remote)?.let { remote = it.value + remote.substring(it.value.length).replace(PATH_SEPARATORS, "/") }
+        remote = remote.trimEnd('/').lowercase()
         // Git sends a literal # in ssh:// and git:// paths; a URL reading would drop the rest of the name.
         return if (remote.startsWith("ssh://") || remote.startsWith("git://")) remote.replace("#", "%23") else remote
     }

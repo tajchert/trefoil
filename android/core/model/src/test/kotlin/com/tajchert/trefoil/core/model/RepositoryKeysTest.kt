@@ -107,4 +107,11 @@ class RepositoryKeysTest {
         assertFalse(K.sameRepository("", "https://github.com/octo/demo"))
         assertFalse(K.sameRepository("github.com/octo/demo", " "))
     }
+
+    @Test fun encodedSlashesSeparateSshAndGitPaths() {
+        listOf("ssh://git@example.com/team%2Fdemo.git", "git://example.com/team%2f%2F/demo.git")
+            .forEach { assertEquals(it, "example.com/team/demo", K.normalize(it)) }
+        // Git sends SCP paths literally.
+        assertEquals("example.com/team/sub%252fdemo", K.normalize("git@example.com:team/sub%2Fdemo.git"))
+    }
 }
