@@ -8,6 +8,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import com.android.tools.screenshot.PreviewTest
 import com.tajchert.trefoil.IssueDetailUiState
 import com.tajchert.trefoil.IssueLinkAction
+import com.tajchert.trefoil.core.model.IssueSummary
 import com.tajchert.trefoil.ui.issues.IssueDetailActions
 import com.tajchert.trefoil.ui.issues.IssueDetailContent
 import com.tajchert.trefoil.ui.issues.IssueLinkToolbarButton
@@ -16,10 +17,10 @@ import com.tajchert.trefoil.ui.issues.LocalIssueTimeZone
 import java.time.ZoneOffset
 
 @Composable
-private fun IssueDetailShot(state: IssueDetailUiState, dark: Boolean = false, extras: @Composable RowScope.() -> Unit = {}) {
+private fun IssueDetailShot(state: IssueDetailUiState, dark: Boolean = false, preview: IssueSummary? = null, extras: @Composable RowScope.() -> Unit = {}) {
     PinnedTheme(darkTheme = dark) {
         CompositionLocalProvider(LocalIssueTimeZone provides ZoneOffset.UTC) {
-            IssueDetailContent(state, IssueDetailActions({}, {}, {}, {}, {}, {}), toolbarExtras = extras)
+            IssueDetailContent(state, IssueDetailActions({}, {}, {}, {}, {}, {}), toolbarExtras = extras, preview = preview)
         }
     }
 }
@@ -108,3 +109,9 @@ fun IssueDetail_StartThread_Light() {
 @Preview(showBackground = true, widthDp = 400, heightDp = 400, uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 fun IssueDetail_StartThreadDisabled_Dark() { IssueDetailShot(IssueDetailFixtures.header, dark = true) { IssueStartThreadButton(enabled = false, onStart = {}) } }
+
+/** Just opened from the list: the row's title and state stand while the detail loads. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 700)
+@Composable
+fun IssueDetail_LoadingFromList_Light() { IssueDetailShot(IssueDetailFixtures.header.copy(detail = null, loading = true), preview = IssueDetailFixtures.header.detail?.summary) }

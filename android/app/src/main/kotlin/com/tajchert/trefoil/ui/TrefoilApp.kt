@@ -77,6 +77,7 @@ import com.tajchert.trefoil.canStartThreadHandoff
 import com.tajchert.trefoil.issueLinkFor
 import com.tajchert.trefoil.ui.issues.IssueDetailActions
 import com.tajchert.trefoil.ui.issues.IssueDetailContent
+import com.tajchert.trefoil.ui.issues.issuePreview
 import com.tajchert.trefoil.ui.issues.IssueLinkToolbarButton
 import com.tajchert.trefoil.ui.issues.IssueListActions
 import com.tajchert.trefoil.ui.issues.IssuesScreen
@@ -949,7 +950,7 @@ fun TrefoilApp(
                     IssuesScreen(issues.list, state.projects, issues.detail.ref?.takeIf { issueOpen && issues.detail.environmentId == environmentId }, issueListActions, m)
                 }
                 val issueDetail: @Composable (Modifier) -> Unit = { m ->
-                    if (issueOpen) IssueDetailContent(issues.detail, issueDetailActions { if (issuesTwoPane) navigate(ShellDestination.Threads) else { issueDetailOpen = false; if (issueFromPanel) closePanel() } }, m, issueLinkExtras)
+                    if (issueOpen) IssueDetailContent(issues.detail, issueDetailActions { if (issuesTwoPane) navigate(ShellDestination.Threads) else { issueDetailOpen = false; if (issueFromPanel) closePanel() } }, m, issueLinkExtras, issuePreview(issues.list, issues.detail))
                     else Box(m, contentAlignment = Alignment.Center) { Text("Select an issue", style = TrefoilType.preview, color = Tf.colors.muted) }
                 }
                 // Every destination but the thread list and the conversation; each fills the modifier it is given.
@@ -1021,7 +1022,7 @@ fun TrefoilApp(
                                         }
                                         SidePanelTab.Changes -> changesSurface(Modifier.fillMaxSize(), null)
                                         SidePanelTab.PullRequest -> PullRequestPanel(state, pullRequests, null, Modifier.fillMaxSize())
-                                        SidePanelTab.Issue -> IssueDetailContent(issues.detail, issueDetailActions(closePanelToToggle), Modifier.fillMaxSize(), issueLinkExtras)
+                                        SidePanelTab.Issue -> IssueDetailContent(issues.detail, issueDetailActions(closePanelToToggle), Modifier.fillMaxSize(), issueLinkExtras, issuePreview(issues.list, issues.detail))
                                     }
                                 }
                             }) else null)

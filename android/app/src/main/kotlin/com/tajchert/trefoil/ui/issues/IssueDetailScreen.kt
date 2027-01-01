@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tajchert.trefoil.IssueDetailUiState
+import com.tajchert.trefoil.IssueListUiState
 import com.tajchert.trefoil.IssueLinkAction
 import com.tajchert.trefoil.core.model.*
 import com.tajchert.trefoil.ui.MarkdownContent
@@ -98,15 +99,18 @@ private fun formatTime(value: String?, zone: ZoneId): String =
 /**
  * Stateless issue detail: toolbar, header, labels, assignees, body, Activity (comments and events by time, oldest first),
  * linked pull requests and linked threads. Tracker links open only through [IssueDetailActions.onOpenUrl], and only http(s).
- * [toolbarExtras] sits in the toolbar before Refresh and Open in browser.
+ * [toolbarExtras] sits in the toolbar before Refresh and Open in browser. [preview] is the list's row of this issue: its title and state
+ * show while the detail is not there yet.
  */
 @Composable
 fun IssueDetailContent(
     state: IssueDetailUiState, actions: IssueDetailActions, modifier: Modifier = Modifier,
     toolbarExtras: @Composable RowScope.() -> Unit = {},
+    preview: IssueSummary? = null,
 ) {
     val c = Tf.colors
     val detail = state.detail
+    val summary = detail?.summary ?: preview
     val openUrl: (String) -> Unit = { url -> if (isSafeLink(url)) actions.onOpenUrl(url) }
     val uriHandler = remember(actions) { object : UriHandler { override fun openUri(uri: String) = openUrl(uri) } }
     CompositionLocalProvider(LocalUriHandler provides uriHandler) {
@@ -114,8 +118,8 @@ fun IssueDetailContent(
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 TfIconButton(TfIcons.Back, "Back", actions.onBack, iconSize = 22.dp, tint = c.text)
                 Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                    Text(detail?.summary?.displayKey ?: "Issue", Modifier.semantics { heading() }, style = TrefoilType.rowTitle, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    detail?.summary?.projectTitle?.takeIf { it.isNotBlank() }?.let { Text(it, style = TrefoilType.meta, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    Text(summary?.displayKey ?: "Issue", Modifier.semantics { heading() }, style = TrefoilType.rowTitle, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    summary?.projectTitle?.takeIf { it.isNotBlank() }?.let { Text(it, style = TrefoilType.meta, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
                 toolbarExtras()
                 TfIconButton(TfIcons.Link, "Open in browser", { detail?.summary?.url?.let(openUrl) }, enabled = detail != null && isSafeLink(detail.summary.url), iconSize = 22.dp, tint = c.text)
@@ -123,11 +127,20 @@ fun IssueDetailContent(
             }
             if (state.refreshing || state.loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
             HorizontalDivider(color = c.line)
-            if (detail == null) DetailPlaceholder(state, actions)
-            else DetailBody(state, detail, actions, openUrl)
+            if (detail == null) {
+                if (preview != null) Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Header(preview, LocalIssueTimeZone.current)
+                    if (preview.labels.isNotEmpty()) Labels(preview.labels)
+                }
+                DetailPlaceholder(state, actions)
+            } else DetailBody(state, detail, actions, openUrl)
         }
     }
 }
+
+/** The list row of the issue the detail is for, from the same environment; null when the list does not hold it. */
+internal fun issuePreview(list: IssueListUiState, detail: IssueDetailUiState): IssueSummary? =
+    if (detail.ref == null || list.environmentId != detail.environmentId) null else list.entries.firstOrNull { it.ref == detail.ref }
 
 /**
  * Toolbar entry for the thread that is open: "Link" or "Unlink". While a command is [pending] it shows progress and ignores taps.
