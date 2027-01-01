@@ -99,6 +99,8 @@ class KeepAliveLifecycleTest {
         field("liveEnvironment").set(model, environment)
     }
     private fun dropConnection() { mutable.value = mutable.value.copy(connection = ConnectionStatus.Error, canWrite = false, error = "Connection lost") }
+    /** Keeps the next attempt in Testing, however fast the fixture host fails to resolve. */
+    private fun holdConnects() = assertTrue((field("connectionMutex").get(model) as kotlinx.coroutines.sync.Mutex).tryLock())
     private fun enableKeepAlive() { model.setKeepConnected(true); advance(0) }
 
     @Test fun agentNotificationsSettingIsPersistedAndOnByDefault() {
@@ -163,6 +165,7 @@ class KeepAliveLifecycleTest {
         dropConnection(); advance(1_999)
         assertEquals(ConnectionAttempt(), model.connectionAttempt.value)
         assertTrue(model.keepAliveActive.value)
+        holdConnects()
         advance(1)
         assertEquals(ConnectionPhase.Testing, model.connectionAttempt.value.phase)
         assertTrue(model.connectionAttempt.value.id > 0)
@@ -796,5 +799,25 @@ class KeepAliveLifecycleTest {
         assertNull(model.sshHostKey.value)
         assertEquals(ConnectionPhase.Failed, model.connectionAttempt.value.phase)
         assertTrue(model.connectionAttempt.value.message.contains("changed"))
+    }
+
+    /** Continues a reconnect episode after the connection action that just failed, and tells whether it still runs. */
+    private fun episodeGoesOnAfterTheLastAttempt(): Boolean {
+        val schedule = TrefoilViewModel::class.java.declaredMethods.single { it.name == "scheduleAutoReconnect" }.apply { isAccessible = true }
+        val backoff = schedule.parameterTypes[1].enumConstants.single { it.toString() == "Backoff" }
+        schedule.invoke(model, environment, backoff, field("connectionJob").get(model))
+        advance(0)
+        return (field("autoReconnectJob").get(model) as kotlinx.coroutines.Job).isActive
+    }
+
+    @Test fun changedHostKeyEndsTheReconnectEpisode() {
+        model.onDefaultNetwork(1)
+        armLiveConnection()
+        dropConnection()
+        failConnection("Could not connect")
+        assertTrue(episodeGoesOnAfterTheLastAttempt())
+        hostKeyFailure(changed = true)
+        assertFalse(episodeGoesOnAfterTheLastAttempt())
+        assertEquals(ConnectionPhase.Failed, model.connectionAttempt.value.phase)
     }
 }

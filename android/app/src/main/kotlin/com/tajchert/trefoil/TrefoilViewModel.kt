@@ -493,6 +493,9 @@ class TrefoilViewModel internal constructor(
     private var autoReconnectLong = false
     /** The [connectionEpoch] the active episode expects; once a user action moves the epoch on, the episode is obsolete. */
     private var autoReconnectEpoch = 0L
+
+    /** The connection action that met a changed SSH host key: its episode ends, the host is not contacted again on its own. */
+    private var changedHostKeyEpoch: Long? = null
     private val _authRejected = MutableStateFlow<Map<String, String>>(emptyMap())
     /**
      * Saved machines whose T3 host itself rejected the saved sign-in ([ConnectFailure.AuthRejected]: expired, revoked,
@@ -678,6 +681,7 @@ class TrefoilViewModel internal constructor(
                     } catch (e: SshHostKeyException) {
                         if (epoch == connectionEpoch) {
                             if (e.changed) {
+                                changedHostKeyEpoch = epoch
                                 pendingInput = null
                                 showAttemptFailure(epoch, kind, "SSH host key changed for ${e.presented.host}:${e.presented.port}. Connection blocked. Verify the server key independently before changing your saved trust.")
                             } else if (!foreground || silent) {
@@ -1942,7 +1946,7 @@ class TrefoilViewModel internal constructor(
      * One reconnect episode through the plan, attempts after [AUTO_RECONNECT_BACKOFF_MS] (see [ReconnectStart] for the
      * first), then in the foreground only, and without a failure notice each time, after [LONG_RECONNECT_WAIT_MS]. It only
      * re-reads (connect never replays a mutation) and stops at success, a user action or pause (epoch change), a forgotten
-     * machine, a rejected sign-in ([authRejected]), an SSH prompt, or offline. [replacement] is the running automatic attempt
+     * machine, a rejected sign-in ([authRejected]), an SSH prompt, a changed SSH host key, or offline. [replacement] is the running automatic attempt
      * that took an episode's place (an update's nudge, the return to the app): the episode goes on if that fails.
      */
     private fun scheduleAutoReconnect(environment: SavedEnvironment, start: ReconnectStart, replacement: Job? = null) {
@@ -1960,7 +1964,7 @@ class TrefoilViewModel internal constructor(
             ReconnectStart.Backoff -> AUTO_RECONNECT_BACKOFF_MS
             ReconnectStart.Long -> emptyList()
         }
-        fun ended() = epoch != connectionEpoch || _sshHostKey.value != null || _sshLogin.value != null || signInRejected(environment.id) ||
+        fun ended() = epoch != connectionEpoch || changedHostKeyEpoch == epoch || _sshHostKey.value != null || _sshLogin.value != null || signInRejected(environment.id) ||
             (state.value.connection == ConnectionStatus.Connected && state.value.environment?.id == environment.id)
         val long = generateSequence(LONG_RECONNECT_WAIT_MS.first) { (it * 2).coerceAtMost(LONG_RECONNECT_WAIT_MS.last) }
         autoReconnectJob = viewModelScope.launch {
