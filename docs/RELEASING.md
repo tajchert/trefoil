@@ -3,7 +3,10 @@
 Release `0.46.0` (`versionCode = 71`) follows T3 Code nightly `7a93e6fa8d66` and recovers a lost connection faster. Against
 local fixtures (`ReconnectTimingTest`), recovery after a network change with a dead socket took 171 ms instead of 1527 ms, and
 after a dropped stable connection 215 ms instead of 2026 ms. In the foreground the app now keeps retrying, every 30 s growing to
-5 min, instead of stopping after three attempts. The rest is fixes, listed in `IMPLEMENTATION_STATUS.md`. @@CHECKED@@
+5 min, instead of stopping after three attempts. The rest is fixes, listed in `IMPLEMENTATION_STATUS.md`. A
+changed SSH host key ends the automatic reconnecting. Checked with unit tests, lint, screenshot tests, an apksim launch
+and the signed build installed over 0.45.0 on an emulator (launch, network off and on, cold restart), not against a live
+T3 server; try a Wi-Fi to mobile data switch with a connected machine on a device.
 
 Release `0.45.0` (`versionCode = 70`) follows T3 Code nightly `fbe592ace0a7` and connects in fewer round trips, counted in
 `ConnectRoundTripTest` and not timed: a resumed thread list needs 6 instead of 9 over HTTPS and 7 instead of 10 over the T3
