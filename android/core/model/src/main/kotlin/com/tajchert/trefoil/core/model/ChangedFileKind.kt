@@ -9,12 +9,12 @@ enum class ChangedFileKind { Code, Tests, Mocks, Generated, Docs }
 private val GENERATED_FILES = setOf(
     // Yarn's Plug'n'Play loader, rewritten with yarn.lock.
     ".pnp.cjs", ".pnp.js", ".pnp.loader.mjs",
-    ".terraform.lock.hcl", "buf.lock", "bun.lock", "bun.lockb", "cargo.lock", "cartfile.resolved", "chart.lock", "composer.lock",
-    "conan.lock", "deno.lock", "flake.lock", "gemfile.lock", "gems.locked", "generated-uniwind-default-theme-variables.json",
+    ".terraform.lock.hcl", "berksfile.lock", "buf.lock", "bun.lock", "bun.lockb", "cargo.lock", "cartfile.resolved", "chart.lock", "composer.lock",
+    "conan.lock", "conda-lock.yml", "deno.lock", "devbox.lock", "devenv.lock", "flake.lock", "foundry.lock", "gemfile.lock", "gems.locked", "generated-uniwind-default-theme-variables.json",
     "generated-uniwind-theme-names.json", "generated-uniwind-themes.css", "go.sum", "go.work.sum", "gradle.lockfile", "gradlew",
-    "gradlew.bat", "lint-baseline.xml", "mise.lock", "mix.lock", "module.bazel.lock", "mvnw", "mvnw.cmd", "next-env.d.ts",
-    "npm-shrinkwrap.json", "package-lock.json", "package.resolved", "packages.lock.json", "paket.lock", "pdm.lock", "pipfile.lock",
-    "pixi.lock", "pnpm-lock.yaml", "podfile.lock", "poetry.lock", "pubspec.lock", "rebar.lock", "renv.lock", "symfony.lock",
+    "gradlew.bat", "jsonnetfile.lock.json", "lake-manifest.json", "lint-baseline.xml", "mise.lock", "mix.lock", "module.bazel.lock", "mvnw", "mvnw.cmd", "next-env.d.ts",
+    "npm-shrinkwrap.json", "package-lock.json", "package.resolved", "packages-lock.json", "packages.lock.json", "paket.lock", "pdm.lock", "pipfile.lock",
+    "pixi.lock", "pnpm-lock.yaml", "podfile.lock", "poetry.lock", "policyfile.lock.json", "pubspec.lock", "rebar.lock", "renv.lock", "shard.lock", "stack.yaml.lock", "symfony.lock",
     "uniwind-types.d.ts", "uv.lock", "verification-metadata.xml", "worker-configuration.d.ts", "yarn.lock",
 )
 
@@ -24,6 +24,15 @@ private val UNITY_META_PATH = Regex("""(^|/)(Assets|Packages)/.+\.meta$""")
 // Yarn downloads itself and its plugins here, and writes the editor SDKs. `.yarn/patches` holds edits people make.
 private val YARN_DOWNLOAD_PATH = Regex("""(^|/)\.yarn/(?:(?:releases|plugins)/.+\.[cm]?js|sdks/.+)$""")
 private val PYLOCK_NAME = Regex("""^pylock(?:\.[^.]+)?\.toml$""")
+
+// With gitBranchLockfile, pnpm writes e.g. pnpm-lock.fix!search.v2.yaml for fix/search.v2.
+private val PNPM_BRANCH_LOCKFILE = Regex("""^pnpm-lock\..+\.yaml$""")
+
+// Flutter regenerates these files when the desktop plugin list changes.
+private val FLUTTER_PLUGIN_PATH = Regex(
+    """(^|/)(?:(?:linux|windows)/flutter/(?:generated_plugin_registrant\.(?:cc|h)|generated_plugins\.cmake)|""" +
+        """macos/Flutter/GeneratedPluginRegistrant\.swift)$""",
+)
 private val GENERATED_NAME = Regex(
     """(^zz_generated\.|^models_gen\.go$|\.generated\.|\.gen\.|\.(g|freezed)\.dart$|\.designer\.(cs|vb)$|\.g(\.i)?\.cs$|""" +
         """\.pb\.((gw|validate)\.)?go$|\.connect\.go$|_easyjson\.go$|\.sql\.go$|_templ\.go$|\.twirp\.go$|""" +
@@ -68,7 +77,7 @@ private val MOCK_DIRS = setOf(
 // `API_SPEC.md` is a specification, `user_spec.rb` is a test.
 private val TEST_NAME = Regex(
     """(\.(test|spec|e2e|eval|stories)\.[^.]+$|\.(test|spec)-d\.[cm]?[jt]sx?$|\.(cy|story)\.[cm]?[jt]sx?$|_tests?\.[^.]+$|""" +
-        """_spec\.(?!(mdx?|markdown|rst|adoc|txt)$)[^.]+$|^test_.+\.py$|^tests\.(py|rs)$|\.tftest\.(hcl|json)$|^conftest\.py$|""" +
+        """_spec\.(?!(mdx?|markdown|mdown|mkd|rst|adoc|txt)$)[^.]+$|^test_.+\.py$|^tests\.(py|rs)$|\.tftest\.(hcl|json)$|^conftest\.py$|""" +
         """^(vitest|jest)\.setup\.[^.]+$|^setupTests\.[cm]?[jt]sx?$|\.bats$|\.feature$|\.robot$|\.tests\.ps1$)""",
     RegexOption.IGNORE_CASE,
 )
@@ -98,7 +107,10 @@ private val INTEGRATION_TEST_PATH = Regex("""^(?:(?!generators/)[^/]+/)*(?:e2e-t
 
 // Test folders in Ruby and JS projects, but `.kiro/specs/login/requirements.md` is a specification.
 private val SPEC_DIRS = setOf("spec", "specs")
-private val SPEC_DOC_NAME = Regex("""\.(mdx?|markdown|rst|adoc)$""", RegexOption.IGNORE_CASE)
+private val SPEC_DOC_NAME = Regex("""\.(mdx?|markdown|mdown|mkd|rst|adoc)$""", RegexOption.IGNORE_CASE)
+
+// `spec/openapi.yaml` and `spec/swagger.json` are API contracts, but `spec/dummy/spec/openapi.yaml` belongs to a test app.
+private val OPENAPI_NAME = Regex("""(?:^|[._-])(?:openapi|swagger)\.(?:ya?ml|json)$""", RegexOption.IGNORE_CASE)
 
 // Product code in Maven, Gradle and Kotlin Multiplatform projects, where `PodSpec.java` or a `spec` package is a
 // specification. Groovy and Scala test kits do keep `FooSpec` tests in `src/main`.
@@ -111,7 +123,7 @@ private val DOTNET_TEST_DIR = Regex("""\.(?:[A-Z][A-Za-z0-9]*)?Tests?$""")
 private val XCODE_TEST_PATH = Regex("""[^/]Tests/.*\.(?:swift|mm?|h|plist)$""")
 
 private val DOCS_NAME = Regex(
-    """^(?:readme|changelog|contributing|authors|contributors|license|licence|copying|notice)$|\.(md|mdx|markdown|rst|adoc|txt)$""",
+    """^(?:readme|changelog|contributing|authors|contributors|license|licence|copying|notice)$|\.(md|mdx|markdown|mdown|mkd|rst|adoc|txt)$""",
     RegexOption.IGNORE_CASE,
 )
 
@@ -144,7 +156,8 @@ fun classifyChangedFile(path: String): ChangedFileKind {
     val dirs = segments.subList(0, segments.size - 1).map { it.lowercase() }
     fun inDir(set: Set<String>) = dirs.any { it in set }
     return when {
-        name.lowercase() in GENERATED_FILES || PYLOCK_NAME.containsMatchIn(name) || GENERATED_NAME.containsMatchIn(name) ||
+        name.lowercase() in GENERATED_FILES || PYLOCK_NAME.containsMatchIn(name) || PNPM_BRANCH_LOCKFILE.containsMatchIn(name) ||
+            GENERATED_NAME.containsMatchIn(name) ||
             name == "wire_gen.go" || YARN_DOWNLOAD_PATH.containsMatchIn(path) || inDir(GENERATED_DIRS) ||
             TAPIOCA_RBI_PATH.containsMatchIn(path) -> ChangedFileKind.Generated
         MOCK_NAME.containsMatchIn(name) || DOTNET_SNAPSHOT_NAME.containsMatchIn(name) || MOCK_PREFIX.containsMatchIn(name) ||
@@ -153,7 +166,8 @@ fun classifyChangedFile(path: String): ChangedFileKind {
         TEST_NAME.containsMatchIn(name) || CLASS_TEST_NAME.containsMatchIn(name) || STANDALONE_JS_TEST.containsMatchIn(name) ||
             inDir(TEST_DIRS) ||
             (!JVM_MAIN_SOURCE.containsMatchIn(path) &&
-                (CLASS_SPEC_NAME.containsMatchIn(name) || (inDir(SPEC_DIRS) && !SPEC_DOC_NAME.containsMatchIn(name)))) ||
+                (CLASS_SPEC_NAME.containsMatchIn(name) || (inDir(SPEC_DIRS) && !SPEC_DOC_NAME.containsMatchIn(name) &&
+                    !(OPENAPI_NAME.containsMatchIn(name) && dirs.indexOfFirst { it in SPEC_DIRS } == dirs.lastIndex)))) ||
             segments.dropLast(1).any { DOTNET_TEST_DIR.containsMatchIn(it) } || PERL_TEST_PATH.containsMatchIn(path) ||
             GRADLE_TEST_PATH.containsMatchIn(path) || XCODE_TEST_PATH.containsMatchIn(path) || isCppTest(name, dirs) ->
             ChangedFileKind.Tests
@@ -166,6 +180,7 @@ fun classifyChangedFile(path: String): ChangedFileKind {
         UNITY_META_PATH.containsMatchIn(path) -> ChangedFileKind.Generated
         // After docs, so prose in these folders stays visible when tests are hidden.
         INTEGRATION_TEST_PATH.containsMatchIn(path) -> ChangedFileKind.Tests
+        FLUTTER_PLUGIN_PATH.containsMatchIn(path) -> ChangedFileKind.Generated
         else -> ChangedFileKind.Code
     }
 }

@@ -187,4 +187,19 @@ class ChangedFileKindTest {
         assertFalse(isGeneratedChangedFile("src/app.ts"))
         assertFalse(isGeneratedChangedFile("src/app.test.ts"))
     }
+
+    @Test fun `more lockfiles, pnpm branch lockfiles and flutter plugin files are generated`() {
+        listOf("Berksfile.lock", "conda-lock.yml", "devbox.lock", "devenv.lock", "foundry.lock", "jsonnetfile.lock.json", "lake-manifest.json",
+            "Packages/packages-lock.json", "Policyfile.lock.json", "shard.lock", "stack.yaml.lock", "pnpm-lock.main.yaml", "pnpm-lock.fix!search.v2.yaml",
+            "linux/flutter/generated_plugin_registrant.cc", "app/windows/flutter/generated_plugins.cmake", "macos/Flutter/GeneratedPluginRegistrant.swift",
+        ).forEach { assertEquals(it, Generated, classifyChangedFile(it)) }
+        assertEquals(Code, classifyChangedFile("PNPM-lock.main.yaml"))
+        assertEquals(Code, classifyChangedFile("lib/flutter/generated_plugins.cmake"))
+    }
+
+    @Test fun `an openapi document directly under spec is not a test, mdown and mkd specs are docs`() {
+        listOf("spec/openapi.yaml", "specs/swagger.json", "api/spec/v1.openapi.yml").forEach { assertEquals(it, Code, classifyChangedFile(it)) }
+        listOf("spec/x/openapi.yaml", "spec/dummy/spec/openapi.yaml", "spec/openapi_helper.rb").forEach { assertEquals(it, Tests, classifyChangedFile(it)) }
+        listOf("spec/x.mkd", "spec/x.mdown", "user_spec.mkd", "notes.mdown").forEach { assertEquals(it, Docs, classifyChangedFile(it)) }
+    }
 }
