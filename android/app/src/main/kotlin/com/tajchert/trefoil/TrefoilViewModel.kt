@@ -90,6 +90,12 @@ internal fun clientActivityId(application: Application): String {
 private const val CLIENT_ACTIVITY_ID_KEY = "client_activity_id"
 /** Waits before each automatic reconnect attempt after an unexpected drop; one episode per drop. */
 internal val AUTO_RECONNECT_BACKOFF_MS = listOf(2_000L, 5_000L, 15_000L)
+/** A connection up for this long was healthy (T3 `BACKOFF_RESET_AFTER_MS`): losing it is likely a restart or a network hiccup. */
+internal const val STABLE_CONNECTION_MS = 30_000L
+/** The extra first wait after losing a stable connection (T3 `SESSION_LOSS_RETRY_DELAY_MS`), random so clients of one host spread out. */
+internal val STABLE_RECONNECT_WAIT_MS = 125L..250L
+/** In the foreground the episode goes on after [AUTO_RECONNECT_BACKOFF_MS]: every wait doubles from the first to the last of these. */
+internal val LONG_RECONNECT_WAIT_MS = 30_000L..300_000L
 /** After a default-network change, the live connection must answer a ping within this or it is dropped and reconnected. */
 internal const val LINK_CHECK_TIMEOUT_MS = 4_000L
 /** On resume, a retained socket silent for longer than this is probed ([TrefoilClient.verifyResumedLink]); one that just spoke is alive. */
@@ -464,6 +470,8 @@ class TrefoilViewModel internal constructor(
      * disconnect this view model makes, so a later drop to Error/Disconnected is unexpected and reconnects once.
      */
     private var liveEnvironment: SavedEnvironment? = null
+    /** When [liveEnvironment] connected, in time since boot. */
+    private var liveSince: Long? = null
     /** The saved machine the latest [connect] attempt targets; null for pairing, plain SSH and other attempts. */
     private var attemptEnvironmentId: String? = null
     private var autoReconnectJob: Job? = null
@@ -474,6 +482,8 @@ class TrefoilViewModel internal constructor(
     private var autoReconnectEnvironment: SavedEnvironment? = null
     /** The active episode only waits out its backoff: no attempt of it is running. */
     private var autoReconnectWaiting = false
+    /** The active episode used up [AUTO_RECONNECT_BACKOFF_MS] and only goes on while the app is in the foreground. */
+    private var autoReconnectLong = false
     /** The [connectionEpoch] the active episode expects; once a user action moves the epoch on, the episode is obsolete. */
     private var autoReconnectEpoch = 0L
     private val _authRejected = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -609,6 +619,8 @@ class TrefoilViewModel internal constructor(
     private fun connectionAction(failure: String, kind: ConnectionKind, silent: Boolean, block: suspend () -> Unit): Job {
         backgroundDisconnectJob?.cancel(); backgroundDisconnectJob = null
         reconnectWhenOnline = null
+        // This attempt makes an episode that only waits obsolete; its own attempts are not waiting.
+        if (autoReconnectWaiting && autoReconnectJob?.isActive == true) { autoReconnectJob?.cancel(); autoReconnectJob = null }
         keepAliveLatched = false
         val epoch = ++connectionEpoch
         silentAttemptEpoch = if (silent) epoch else null
@@ -638,7 +650,10 @@ class TrefoilViewModel internal constructor(
                             if (silent) _notice.value = connectionNotice()
                             _connectionAttempt.value = ConnectionAttempt(epoch, kind, ConnectionPhase.Succeeded, "Connected")
                             _sshLogin.value = null
-                            if (state.value.connection == ConnectionStatus.Connected) liveEnvironment = selectedEnvironment ?: state.value.environment?.forStorage()
+                            if (state.value.connection == ConnectionStatus.Connected) {
+                                liveEnvironment = selectedEnvironment ?: state.value.environment?.forStorage()
+                                liveSince = android.os.SystemClock.elapsedRealtime()
+                            }
                             (selectedEnvironment ?: state.value.environment)?.id?.let { id ->
                                 if (state.value.connection == ConnectionStatus.Connected) clearSignInRejected(id)
                                 prefs.edit().putString(LAST_ENVIRONMENT, id).apply()
@@ -1145,7 +1160,9 @@ class TrefoilViewModel internal constructor(
         // Only SSH is left and its login is not saved: connecting would prompt, so the user decides.
         val input = environment.ssh?.let { environment.sshInput() }
         if (input != null && !input.hasSavedLogin() && environment.candidateRoutes().all { it.kind == RouteKind.Ssh }) return ReconnectNudge.NeedsUser
-        if (_working.value || autoReconnectJob?.isActive == true || (silentAttemptEpoch == connectionEpoch && connectionJob?.isActive == true)) return ReconnectNudge.InFlight
+        // An episode minutes away from its next attempt does not count: the nudge replaces it.
+        val episodeInFlight = autoReconnectJob?.isActive == true && !(autoReconnectLong && autoReconnectWaiting)
+        if (_working.value || episodeInFlight || (silentAttemptEpoch == connectionEpoch && connectionJob?.isActive == true)) return ReconnectNudge.InFlight
         reconnectForUpdate(environment)
         return ReconnectNudge.Started
     }
@@ -1626,8 +1643,11 @@ class TrefoilViewModel internal constructor(
         probeJob?.cancel(); probeJob = null
         _machineProbes.update { probes -> probes.mapValues { (_, probe) -> if (probe == MachineProbe.Checking) MachineProbe.Unknown else probe } }
         resumeEnvironment = if (state.value.connection in setOf(ConnectionStatus.Connected, ConnectionStatus.Connecting, ConnectionStatus.Reconnecting))
-            selectedEnvironment ?: state.value.environment?.forStorage() else null
+            selectedEnvironment ?: state.value.environment?.forStorage()
+            // A machine still being reconnected is the one to bring back.
+            else autoReconnectEnvironment?.takeIf { autoReconnectJob?.isActive == true && autoReconnectEpoch == connectionEpoch }
         if (keepAlive) {
+            if (autoReconnectLong && autoReconnectWaiting) { autoReconnectJob?.cancel(); autoReconnectJob = null }
             // The service keeps the connection, auto-reconnect and a running attempt going; interactive SSH prompts still
             // wait for the foreground, as without it.
             if (_sshHostKey.value != null || (_sshLogin.value != null && !sshFilePickerActive)) cancelSsh()
@@ -1878,18 +1898,24 @@ class TrefoilViewModel internal constructor(
     private fun connectionDropped(environmentId: String?) {
         val live = liveEnvironment ?: return
         liveEnvironment = null
+        val stable = liveSince?.let { android.os.SystemClock.elapsedRealtime() - it >= STABLE_CONNECTION_MS } == true
+        liveSince = null
         val afterNetworkChange = networkChangeEpoch == connectionEpoch
         networkChangeEpoch = null
         if (live.id != environmentId || !(foreground || keepAlive) || _working.value || _sshLogin.value != null) return
-        scheduleAutoReconnect(live, immediate = afterNetworkChange)
+        scheduleAutoReconnect(live, when { afterNetworkChange -> ReconnectStart.Now; stable -> ReconnectStart.Soon; else -> ReconnectStart.Backoff })
     }
 
+    /** The first attempt of a reconnect episode: at once (a network change or return), soon (a stable connection was lost), or after the backoff. */
+    private enum class ReconnectStart { Now, Soon, Backoff }
+
     /**
-     * One reconnect episode through the plan, attempts after [AUTO_RECONNECT_BACKOFF_MS] ([immediate]: the first without
-     * waiting, as after a network change). It only re-reads (connect never replays a mutation) and stops at success, a
-     * user action or pause (epoch change), a forgotten machine, a rejected sign-in ([authRejected]), or offline.
+     * One reconnect episode through the plan, attempts after [AUTO_RECONNECT_BACKOFF_MS] (see [ReconnectStart] for the
+     * first), then in the foreground only, and without a failure notice each time, after [LONG_RECONNECT_WAIT_MS]. It only
+     * re-reads (connect never replays a mutation) and stops at success, a user action or pause (epoch change), a forgotten
+     * machine, a rejected sign-in ([authRejected]), or offline.
      */
-    private fun scheduleAutoReconnect(environment: SavedEnvironment, immediate: Boolean = false) {
+    private fun scheduleAutoReconnect(environment: SavedEnvironment, start: ReconnectStart) {
         autoReconnectJob?.cancel(); autoReconnectJob = null
         // A rejected sign-in only gets worse with retries: the user pairs again or connects on purpose.
         if (signInRejected(environment.id)) { if (reconnectWhenOnline?.id == environment.id) reconnectWhenOnline = null; return }
@@ -1897,16 +1923,24 @@ class TrefoilViewModel internal constructor(
         reconnectWhenOnline = null
         var epoch = connectionEpoch
         // Only the active episode writes these: a cancelled one stops at its next suspension, before any write.
-        autoReconnectEnvironment = environment; autoReconnectWaiting = true; autoReconnectEpoch = epoch
+        autoReconnectEnvironment = environment; autoReconnectWaiting = true; autoReconnectLong = false; autoReconnectEpoch = epoch
+        val short = when (start) {
+            ReconnectStart.Now -> listOf(0L) + AUTO_RECONNECT_BACKOFF_MS.drop(1)
+            ReconnectStart.Soon -> listOf(STABLE_RECONNECT_WAIT_MS.random()) + AUTO_RECONNECT_BACKOFF_MS
+            ReconnectStart.Backoff -> AUTO_RECONNECT_BACKOFF_MS
+        }
+        val long = generateSequence(LONG_RECONNECT_WAIT_MS.first) { (it * 2).coerceAtMost(LONG_RECONNECT_WAIT_MS.last) }
         autoReconnectJob = viewModelScope.launch {
-            for (wait in if (immediate) listOf(0L) + AUTO_RECONNECT_BACKOFF_MS.drop(1) else AUTO_RECONNECT_BACKOFF_MS) {
-                autoReconnectWaiting = true
+            for ((index, wait) in (short.asSequence() + long).withIndex()) {
+                val silent = index >= short.size
+                if (silent && !foreground) return@launch
+                autoReconnectWaiting = true; autoReconnectLong = silent
                 delay(wait)
                 autoReconnectWaiting = false
                 if (!(foreground || keepAlive) || epoch != connectionEpoch || _sshLogin.value != null || _environments.value.none { it.id == environment.id } ||
                     signInRejected(environment.id)) return@launch
                 if (!networkAvailable) { reconnectWhenOnline = environment; return@launch }
-                val attempt = connectionAction("Connection lost. Check the network and server, then reconnect.") {
+                val attempt = connectionAction("Connection lost. Check the network and server, then reconnect.", ConnectionKind.Saved, silent) {
                     connectThroughPlan(environment, interactive = false)
                 }
                 epoch = connectionEpoch; autoReconnectEpoch = epoch
@@ -1933,7 +1967,10 @@ class TrefoilViewModel internal constructor(
         networkKnown = true; defaultNetwork = handle; networkAvailable = true
         if (changed) client.networkChanged()
         if (!(foreground || keepAlive)) return
-        reconnectWhenOnline?.let { scheduleAutoReconnect(it, immediate = true); return }
+        reconnectWhenOnline?.let { scheduleAutoReconnect(it, ReconnectStart.Now); return }
+        // The episode was waiting for a network like this one.
+        if (changed && autoReconnectJob?.isActive == true && autoReconnectWaiting && autoReconnectEpoch == connectionEpoch)
+            autoReconnectEnvironment?.let { scheduleAutoReconnect(it, ReconnectStart.Now); return }
         if (changed && state.value.connection == ConnectionStatus.Connected) {
             verifyLink()
             if (foreground) {

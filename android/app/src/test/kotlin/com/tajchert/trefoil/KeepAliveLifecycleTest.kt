@@ -668,6 +668,31 @@ class KeepAliveLifecycleTest {
         mutex.unlock(); advance(0)
     }
 
+    @Test fun aBackgroundEpisodeStopsAfterItsShortAttempts() {
+        armLiveConnection()
+        enableKeepAlive()
+        // Nothing listens there, so every attempt fails at once.
+        val down = environment.copy(baseUrl = "https://127.0.0.1:1/")
+        @Suppress("UNCHECKED_CAST")
+        (field("_environments").get(model) as MutableStateFlow<List<SavedEnvironment>>).value = listOf(down)
+        field("liveEnvironment").set(model, down)
+        model.pause()
+        val before = field("connectionEpoch").getLong(model)
+        dropConnection()
+        val waiting = { field("autoReconnectWaiting").getBoolean(model) }
+        val running = { (field("autoReconnectJob").get(model) as kotlinx.coroutines.Job?)?.isActive == true }
+        AUTO_RECONNECT_BACKOFF_MS.forEachIndexed { index, wait ->
+            advance(wait)
+            assertEquals(before + index + 1, field("connectionEpoch").getLong(model))
+            idleUntil { waiting() || !running() }
+        }
+        idleUntil { !running() && !control.running.value }
+        // The service has nothing left to hold; its release also moves the epoch, no attempt does.
+        val ended = field("connectionEpoch").getLong(model)
+        advance(600_000)
+        assertEquals(ended, field("connectionEpoch").getLong(model))
+    }
+
     @Test fun resumeDuringABackgroundReconnectDelayConnectsOnceRightAway() {
         armLiveConnection()
         enableKeepAlive()

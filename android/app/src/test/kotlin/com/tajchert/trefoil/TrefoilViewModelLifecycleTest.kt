@@ -53,6 +53,12 @@ class TrefoilViewModelLifecycleTest {
         val http = T3Client::class.java.getDeclaredField("http").apply { isAccessible = true }
         http.set(client, (http.get(client) as okhttp3.OkHttpClient).newBuilder()
             .addInterceptor { offline.await(); throw java.io.IOException("Fixture network is unreachable") }.build())
+        // Route preflights have their own client; there only the fixture host hangs, so a test can still use an address that fails.
+        val handshakes = T3Client::class.java.getDeclaredField("handshakeHttp").apply { isAccessible = true }
+        handshakes.set(client, (handshakes.get(client) as okhttp3.OkHttpClient).newBuilder().addInterceptor { chain ->
+            if (chain.request().url.host == "fixture.invalid") { offline.await(); throw java.io.IOException("Fixture network is unreachable") }
+            chain.proceed(chain.request())
+        }.build())
         setPongAge(0)
     }
 
@@ -214,6 +220,91 @@ class TrefoilViewModelLifecycleTest {
         advance(1)
         assertEquals(ConnectionPhase.Testing, model.connectionAttempt.value.phase)
         assertTrue(model.connectionAttempt.value.id > 0)
+    }
+
+    /** Nothing listens there, so every attempt fails at once. */
+    private val down = environment.copy(baseUrl = "https://127.0.0.1:1/")
+    private fun armDownMachine(upFor: Long? = null) {
+        armLiveConnection()
+        @Suppress("UNCHECKED_CAST")
+        (field("_environments").get(model) as MutableStateFlow<List<SavedEnvironment>>).value = listOf(down)
+        field("liveEnvironment").set(model, down)
+        mutable.value = mutable.value.copy(environment = down)
+        upFor?.let { field("liveSince").set(model, android.os.SystemClock.elapsedRealtime()); advance(it) }
+    }
+    private fun attempts() = field("connectionEpoch").getLong(model)
+    private fun episodeRuns() = (field("autoReconnectJob").get(model) as kotlinx.coroutines.Job?)?.isActive == true
+    /** Lets a started attempt fail; the episode then waits again or has ended. */
+    private fun settle() {
+        val deadline = System.currentTimeMillis() + 30_000
+        do { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) } while ((episodeRuns() && !field("autoReconnectWaiting").getBoolean(model)) && System.currentTimeMillis() < deadline)
+        assertTrue(!episodeRuns() || field("autoReconnectWaiting").getBoolean(model))
+    }
+    private fun expectAttemptAfter(wait: Long) {
+        val before = attempts()
+        advance(wait - 1); assertEquals("Waits $wait ms", before, attempts())
+        advance(1); assertEquals("After $wait ms", before + 1, attempts())
+        settle()
+    }
+
+    @Test fun losingAStableConnectionRetriesAlmostAtOnceAndThenBacksOff() {
+        armDownMachine(upFor = STABLE_CONNECTION_MS)
+        val before = attempts()
+        dropConnection(); advance(STABLE_RECONNECT_WAIT_MS.first - 1)
+        assertEquals(before, attempts())
+        advance(STABLE_RECONNECT_WAIT_MS.last - STABLE_RECONNECT_WAIT_MS.first + 1)
+        assertEquals(before + 1, attempts())
+        settle()
+        AUTO_RECONNECT_BACKOFF_MS.forEach(::expectAttemptAfter)
+    }
+
+    @Test fun losingAShortLivedConnectionWaitsTheBackoff() {
+        armDownMachine(upFor = STABLE_CONNECTION_MS - 1)
+        dropConnection()
+        expectAttemptAfter(2_000)
+    }
+
+    @Test fun inTheForegroundTheEpisodeGoesOnQuietlyWithLongerWaits() {
+        armDownMachine()
+        dropConnection()
+        AUTO_RECONNECT_BACKOFF_MS.forEach(::expectAttemptAfter)
+        val shown = model.connectionAttempt.value
+        for (wait in listOf(30_000L, 60_000L, 120_000L, 240_000L, 300_000L, 300_000L)) expectAttemptAfter(wait)
+        assertEquals("Nothing new on screen", shown, model.connectionAttempt.value)
+        model.disconnect(); settle()
+        val last = attempts()
+        advance(600_000); assertEquals("The user's disconnect ends it", last, attempts())
+    }
+
+    @Test fun aNewNetworkEndsTheWaitOfAnEpisode() {
+        model.onDefaultNetwork(1)
+        armDownMachine()
+        dropConnection()
+        (AUTO_RECONNECT_BACKOFF_MS + 30_000L).forEach(::expectAttemptAfter)
+        val before = attempts()
+        model.onDefaultNetwork(1); advance(1_000); assertEquals("The same network changes nothing", before, attempts())
+        model.onDefaultNetwork(2); advance(0); assertEquals(before + 1, attempts())
+        settle(); expectAttemptAfter(5_000)
+    }
+
+    @Test fun aPauseEndsTheLongEpisodeAndTheReturnConnectsOnce() {
+        armDownMachine()
+        dropConnection()
+        (AUTO_RECONNECT_BACKOFF_MS + 30_000L).forEach(::expectAttemptAfter)
+        model.pause(); val before = attempts()
+        advance(600_000); assertFalse(episodeRuns())
+        val paused = attempts()
+        assertTrue("No attempt in the background", paused - before <= 1)
+        model.resume(); advance(0)
+        assertEquals(paused + 1, attempts())
+    }
+
+    @Test fun aConnectTheUserStartsEndsTheWaitingEpisode() {
+        armDownMachine()
+        dropConnection(); advance(500)
+        assertTrue(episodeRuns())
+        model.connect(down)
+        assertFalse(episodeRuns())
     }
 
     @Test fun aNetworkChangeAsksTheMachineOnEveryUsableRoute() {
