@@ -5,6 +5,7 @@ import com.tajchert.trefoil.core.model.RouteKind.*
 import com.tajchert.trefoil.core.model.RouteSource.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
@@ -148,18 +149,81 @@ class RouteMonitorTest {
         assertEquals(listOf(60_000L to lan, 360_000L to lan), recorder.offered)
     }
 
-    @Test fun hangingPreflightCountsAsSilentAndDoesNotHideAnAnsweringRoute() = runTest {
+    @Test fun hangingPreflightDoesNotHideAnAnsweringRoute() = runTest {
         val recorder = Recorder()
         val monitor = monitor(recorder) { route -> if (route == lan) awaitCancellation() else true }
         monitor.watch(RouteWatch("env", tunnel, listOf(lan, public, tunnel), false))
         advance(60_000)
         assertTrue(recorder.offered.isEmpty())
-        advance(4_000)
-        assertEquals(listOf(64_000L to public), recorder.offered)
+        advance(BETTER_ROUTE_HEAD_START_MS)
+        assertEquals(listOf(60_500L to public), recorder.offered)
         assertEquals(15_000L, recorder.timeouts[Public])
-        // The silent LAN route backs off; public is asked again on the next tick.
+        // The cancelled LAN route has no backoff: it is asked again on the next tick.
         advance(60_000)
-        assertEquals(listOf(lan, public, public), recorder.asked.map { it.second })
+        assertEquals(listOf(lan, public, lan, public), recorder.asked.map { it.second })
+    }
+
+    /** A preflight as the client runs it: silent until its own timeout. */
+    private suspend fun silentFor(route: EnvironmentRoute): Boolean { delay(preflightTimeoutMillis(route.kind)); return false }
+
+    @Test fun aSilentBetterRouteHoldsTheAnsweringOneBackForTheHeadStartOnly() = runTest {
+        val recorder = Recorder()
+        val monitor = monitor(recorder) { route -> if (route == lan) silentFor(route) else true }
+        monitor.watch(RouteWatch("env", tunnel, listOf(lan, tailnet, tunnel), false))
+        advance(120_000 - 1)
+        assertEquals(listOf(60_000L + BETTER_ROUTE_HEAD_START_MS to tailnet), recorder.offered)
+    }
+
+    @Test fun theBestRouteIsTakenAtOnceWithoutWaitingForLowerOnes() = runTest {
+        val recorder = Recorder()
+        val monitor = monitor(recorder) { route -> if (route == public) silentFor(route) else true }
+        monitor.watch(RouteWatch("env", tunnel, listOf(lan, public, tunnel), false))
+        advance(90_000)
+        assertEquals(listOf(60_000L to lan), recorder.offered)
+    }
+
+    @Test fun aBetterRouteAnsweringWithinTheHeadStartWins() = runTest {
+        val recorder = Recorder()
+        val monitor = monitor(recorder) { route -> if (route == lan) delay(300); true }
+        monitor.watch(RouteWatch("env", tunnel, listOf(lan, tailnet, tunnel), false))
+        advance(90_000)
+        assertEquals(listOf(60_300L to lan), recorder.offered)
+    }
+
+    @Test fun aCancelledRouteGetsNoBackoff() = runTest {
+        val recorder = Recorder()
+        var cancelled = 0
+        val monitor = monitor(recorder, canSwitch = { false }) { route ->
+            if (route != lan) true else try { awaitCancellation() } finally { cancelled++ }
+        }
+        monitor.watch(RouteWatch("env", tunnel, listOf(lan, tailnet, tunnel), false))
+        advance(60_000 + BETTER_ROUTE_HEAD_START_MS)
+        assertEquals(1, cancelled)
+        advance(60_000)
+        assertEquals(2, recorder.asked.count { it.second == lan })
+    }
+
+    @Test fun aNetworkChangeRestartsARunningCheck() = runTest {
+        val recorder = Recorder()
+        var answers = false
+        val monitor = monitor(recorder) { route -> if (answers) true else silentFor(route) }
+        monitor.watch(RouteWatch("env", tunnel, listOf(public, tunnel), false))
+        advance(65_000)
+        answers = true
+        monitor.requestCheck(networkChanged = true)
+        runCurrent()
+        assertEquals(listOf(65_000L to public), recorder.offered)
+        // The abandoned check left no backoff and the interval restarts.
+        advance(60_000)
+        assertEquals(listOf(60_000L, 65_000L, 125_000L), recorder.asked.map { it.first })
+    }
+
+    @Test fun aClosedSwitchGateStillBlocksAnEarlyAnswer() = runTest {
+        val recorder = Recorder()
+        val monitor = monitor(recorder, canSwitch = { false }) { route -> if (route == lan) silentFor(route) else true }
+        monitor.watch(RouteWatch("env", tunnel, listOf(lan, tailnet, tunnel), false))
+        advance(90_000)
+        assertTrue(recorder.offered.isEmpty())
     }
 
     @Test fun learnedRoutesJoinThePlanWithoutRestartingTheInterval() = runTest {

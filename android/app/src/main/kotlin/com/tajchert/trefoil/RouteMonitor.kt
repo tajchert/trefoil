@@ -7,6 +7,7 @@ import kotlinx.coroutines.channels.Channel
 internal const val BETTER_ROUTE_CHECK_INTERVAL_MS = 60_000L
 internal const val SILENT_ROUTE_BACKOFF_MAX_MS = 600_000L
 internal const val BETTER_ROUTE_COOLDOWN_MS = 300_000L
+internal const val BETTER_ROUTE_HEAD_START_MS = 500L
 
 /** What [RouteMonitor] watches: the live connection of [environmentId] on [active], and its connection [plan]. */
 internal data class RouteWatch(val environmentId: String, val active: EnvironmentRoute, val plan: List<EnvironmentRoute>, val allowInsecureHttp: Boolean)
@@ -56,7 +57,9 @@ internal fun silentRouteBackoffMillis(failures: Int): Long =
 
 /**
  * While connected on a route that is not the best of its plan, checks every [BETTER_ROUTE_CHECK_INTERVAL_MS] (and on
- * [requestCheck]) whether a better route answers a credential-free preflight. A route that stays silent backs off
+ * [requestCheck]) whether a better route answers a credential-free preflight. The best one is taken as soon as it answers;
+ * a lower-ranked answer waits [BETTER_ROUTE_HEAD_START_MS] for the ones above it (T3's endpoint race), then the other
+ * preflights are cancelled. A route that stays silent backs off
  * ([silentRouteBackoffMillis]); a route whose switch failed is not offered again for [BETTER_ROUTE_COOLDOWN_MS]. When a
  * better route answers and [canSwitch] (no mutation or draft send in flight), [onBetterRoute] is called once; otherwise
  * the next tick tries again. It never switches by itself: the caller reconnects and reports failure via [switchFailed].
@@ -73,6 +76,7 @@ internal class RouteMonitor(
     private class Silent(val failures: Int, val until: Long)
     private var current: RouteWatch? = null
     private var job: Job? = null
+    private var checking = false
     private val triggers = Channel<Unit>(Channel.CONFLATED)
     private val silent = mutableMapOf<String, Silent>()
     private val cooldowns = mutableMapOf<String, Long>()
@@ -90,9 +94,15 @@ internal class RouteMonitor(
         if (previous?.environmentId != next.environmentId) silent.clear()
         // A learned route or consent change only updates the plan; a new connection restarts the interval.
         if (job?.isActive == true && previous != null && previous.environmentId == next.environmentId && sameRoute(previous.active, next.active)) return
+        start(checkNow = false)
+    }
+
+    private fun start(checkNow: Boolean) {
         job?.cancel()
+        checking = false
         triggers.tryReceive()
         job = scope.launch {
+            if (checkNow) check()
             while (true) {
                 withTimeoutOrNull(BETTER_ROUTE_CHECK_INTERVAL_MS) { triggers.receive() }
                 check()
@@ -100,10 +110,14 @@ internal class RouteMonitor(
         }
     }
 
-    /** Checks soon. A network change ([networkChanged]) also forgets silent-route backoff: those routes may answer now. */
+    /**
+     * Checks soon. A network change ([networkChanged]) also forgets silent-route backoff (those routes may answer now)
+     * and abandons a running check, whose preflights went out on the old network.
+     */
     fun requestCheck(networkChanged: Boolean) {
         if (networkChanged) silent.clear()
-        if (job?.isActive == true) triggers.trySend(Unit)
+        if (job?.isActive != true) return
+        if (networkChanged && checking) start(checkNow = true) else triggers.trySend(Unit)
     }
 
     /** The switch to [route] did not end on it; do not offer it again for [BETTER_ROUTE_COOLDOWN_MS]. */
@@ -120,30 +134,55 @@ internal class RouteMonitor(
             (silent[key]?.until ?: 0) <= start && (cooldowns[key] ?: 0) <= start
         }
         if (due.isEmpty()) return
-        val answered = coroutineScope {
-            due.map { route ->
-                async {
-                    val timeout = preflightTimeoutMillis(route.kind)
-                    try { withTimeoutOrNull(timeout + 1_000) { preflight(target.environmentId, route, target.allowInsecureHttp, timeout) } == true }
-                    catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { false }
-                }
-            }.awaitAll()
-        }
+        checking = true
+        val answered = race(target, due)
+        checking = false
         val finished = now()
         due.forEachIndexed { index, route ->
             val key = key(target.environmentId, route)
-            if (answered[index]) silent.remove(key)
-            else {
+            // A route cancelled by the race neither answered nor stayed silent, so its backoff is left as it was.
+            if (answered[index] == true) silent.remove(key)
+            else if (answered[index] == false) {
                 val failures = (silent[key]?.failures ?: 0) + 1
                 silent[key] = Silent(failures, finished + silentRouteBackoffMillis(failures))
             }
         }
-        val best = due.indices.firstOrNull { answered[it] }?.let(due::get) ?: return
+        val best = due.indices.firstOrNull { answered[it] == true }?.let(due::get) ?: return
         // The connection may have changed during the preflight; a later tick re-evaluates.
         val live = current ?: return
         if (live.environmentId != target.environmentId || !sameRoute(live.active, target.active) || live.plan.none { sameRoute(it, best) }) return
         if (!canSwitch()) return
         onBetterRoute(live, best)
+    }
+
+    /**
+     * Preflights [due] (best first) side by side until the best answering route is settled: every route above it failed,
+     * or [BETTER_ROUTE_HEAD_START_MS] passed since the first answer. Null entries were cancelled without an outcome.
+     */
+    private suspend fun race(target: RouteWatch, due: List<EnvironmentRoute>): List<Boolean?> = coroutineScope {
+        val outcomes = Channel<Pair<Int, Boolean>>(due.size)
+        val probes = due.mapIndexed { index, route ->
+            launch {
+                val timeout = preflightTimeoutMillis(route.kind)
+                val answered = try { withTimeoutOrNull(timeout + 1_000) { preflight(target.environmentId, route, target.allowInsecureHttp, timeout) } == true }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { false }
+                outcomes.send(index to answered)
+            }
+        }
+        val answered = arrayOfNulls<Boolean>(due.size)
+        var deadline: Long? = null
+        while (null in answered) {
+            val best = answered.indexOfFirst { it == true }
+            if (best >= 0) {
+                if ((0 until best).all { answered[it] != null }) break
+                if (deadline == null) deadline = now() + BETTER_ROUTE_HEAD_START_MS
+            }
+            val until = deadline
+            val (index, outcome) = if (until == null) outcomes.receive() else withTimeoutOrNull(until - now()) { outcomes.receive() } ?: break
+            answered[index] = outcome
+        }
+        probes.forEach { it.cancel() }
+        answered.toList()
     }
 }
