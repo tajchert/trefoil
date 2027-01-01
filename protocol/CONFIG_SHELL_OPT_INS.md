@@ -69,7 +69,8 @@ functions; `ServerConfigOptInsTest` checks hydrate, strip and patch against it.
 `DEFAULT_SERVER_SETTINGS` with `Schema.encodeSync(Schema.toCodecJson(ServerSettings))`. Then replace
 `ENCODED_DEFAULT_SERVER_SETTINGS_JSON` in `ServerSettingsDefaults.kt`, set `SERVER_SETTINGS_DEFAULTS_DIGEST` to upstream's
 `SERVER_SETTINGS_DEFAULTS_DIGEST`, and update the nested and legacy key lists. `pinnedDefaultsHashToTheUpstreamDigest`
-fails until the three agree.
+fails until the three agree. Regenerate the fixture's `full` and `nextFull` from its `sparse` and `patch` with upstream's
+`decodeSparseServerSettings` and `applyServerSettingsWirePatch` too, then run the whole `:core:session:test`.
 
 ## Scoped PR refreshes
 
