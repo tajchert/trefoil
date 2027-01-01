@@ -1,5 +1,14 @@
 # Android releases
 
+Release `0.45.0` (`versionCode = 70`) follows T3 Code nightly `fbe592ace0a7` and connects in fewer round trips, counted in
+`ConnectRoundTripTest` and not timed: a resumed thread list needs 6 instead of 9 over HTTPS and 7 instead of 10 over the T3
+Connect tunnel. Messages an agent sends mid-turn show as its own words, messages from other agents and automations name their
+sender, questions respect a maximum number of choices, and a queued skill can be restarted. The full list is in
+`IMPLEMENTATION_STATUS.md`. The sparse settings digest is `673d42e4fcbe5f3d`; other servers send full settings. The shell
+cache format is now 16, so the cached thread list is rebuilt once. Checked with unit tests, lint, screenshot tests,
+instrumented tests, an apksim launch and an upgrade from 0.44.0 to the signed build on an emulator, not against a live T3
+server; check connecting and reconnecting on a device.
+
 Release `0.44.0` (`versionCode = 69`) follows T3 Code nightly `33d3f5594d16` and adds two searches. The thread list also
 searches message text (`orchestration.searchThreads`), and a result opens the conversation at that message. Find in thread
 (`orchestration.searchThread`, servers with `threadFind`) counts, highlights and steps through matches. The catch-up itself is

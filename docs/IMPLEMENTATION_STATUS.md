@@ -361,7 +361,7 @@ Follows T3 Code `33d3f5594d16` (nightly `0.1.19-nightly.20261229.6992`); the pre
 
 Not ported: guest links (`guestShare.list`), folding background updates, issue status badges (`issues.summaries`), Bitbucket and Forgejo page links as clone URLs, and the new mobile settings screens.
 
-## Catch-up with T3 Code nightly 7111 (unreleased)
+## Catch-up with T3 Code nightly 7111 (0.45.0)
 
 Follows T3 Code `fbe592ace0a7` (nightly `0.1.19-nightly.20270101.7111`); the previous pin was `33d3f5594d16`. No RPC was removed or renamed in between, and every new field is optional, so older servers keep working.
 
