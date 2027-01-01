@@ -55,9 +55,39 @@ class ConnectRoundTripTest {
         }
     }
 
-    @Test fun bearerOverHttpsWithoutACursor() = assertEquals(8, measure(tls = true, RouteKind.Public, AccessTokenType.Bearer, cursor = false))
-    @Test fun bearerOverHttpsResuming() = assertEquals(9, measure(tls = true, RouteKind.Public, AccessTokenType.Bearer, cursor = true))
-    @Test fun dpopOverATunnelResuming() = assertEquals(10, measure(tls = true, RouteKind.Tunnel, AccessTokenType.DPoP, cursor = true))
-    @Test fun dpopOverDirectHttpsResuming() = assertEquals(10, measure(tls = true, RouteKind.Public, AccessTokenType.DPoP, cursor = true))
-    @Test fun bearerOverPlainHttpResuming() = assertEquals(7, measure(tls = false, RouteKind.Lan, AccessTokenType.Bearer, cursor = true))
+    private fun connected(host: ConnectHost, tokenType: AccessTokenType, kind: RouteKind) = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val key = ConnectHost.dpopKey()
+        val client = T3Client(scope, dpopKey = { key }, http = host.http())
+        try {
+            client.connect(host.environment(tokenType), host.routes(kind))
+            host.nextShell()
+            assertEquals(ConnectionStatus.Connected, client.state.value.connection)
+            host.requests.filter { it.path.orEmpty().substringBefore("?") in setOf(ConnectHost.DESCRIPTOR_PATH, "/api/auth/session", "/api/auth/websocket-ticket/rpc", "/ws") }.map { it.sequenceNumber }
+        } finally { client.close(); scope.cancel() }
+    }
+
+    @Test fun theSocketReusesTheConnectionThatVerifiedTheHost() {
+        for (tls in listOf(false, true)) {
+            ConnectHost(tls).use { assertEquals(listOf(0, 1, 2), connected(it, AccessTokenType.Bearer, RouteKind.Public)) }
+            ConnectHost(tls).use { assertEquals("With its ticket", listOf(0, 1, 2, 3), connected(it, AccessTokenType.DPoP, RouteKind.Tunnel)) }
+        }
+    }
+
+    @Test fun aHostThatClosesAfterEachAnswerStillConnects() = ConnectHost().use { host ->
+        host.intercept = { request ->
+            when (request.path) {
+                ConnectHost.DESCRIPTOR_PATH -> ConnectHost.json(host.descriptor)
+                "/api/auth/session" -> ConnectHost.json("""{"authenticated":true,"permissions":["orchestration:read"]}""")
+                else -> null
+            }?.setHeader("Connection", "close")?.setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AT_END)
+        }
+        assertEquals(listOf(0, 0, 0), connected(host, AccessTokenType.Bearer, RouteKind.Lan))
+    }
+
+    @Test fun bearerOverHttpsWithoutACursor() = assertEquals(6, measure(tls = true, RouteKind.Public, AccessTokenType.Bearer, cursor = false))
+    @Test fun bearerOverHttpsResuming() = assertEquals(7, measure(tls = true, RouteKind.Public, AccessTokenType.Bearer, cursor = true))
+    @Test fun dpopOverATunnelResuming() = assertEquals(8, measure(tls = true, RouteKind.Tunnel, AccessTokenType.DPoP, cursor = true))
+    @Test fun dpopOverDirectHttpsResuming() = assertEquals(8, measure(tls = true, RouteKind.Public, AccessTokenType.DPoP, cursor = true))
+    @Test fun bearerOverPlainHttpResuming() = assertEquals(6, measure(tls = false, RouteKind.Lan, AccessTokenType.Bearer, cursor = true))
 }

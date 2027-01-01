@@ -168,6 +168,13 @@ class T3Client(
     private var maintenanceSession: JsonObject? = null
     private val ownsPool = http == null
     private val http = (http ?: OkHttpClient()).newBuilder().followRedirects(false).followSslRedirects(false).build()
+    /**
+     * [http] limited to HTTP/1.1, for the requests that lead up to a socket (descriptor, session, ticket). OkHttp opens a
+     * WebSocket over HTTP/1.1 only and pools connections per protocol list, so the upgrade reuses the connection these
+     * left behind, where after an HTTP/2 request it would pay for a second TCP and TLS handshake. All of them use it: one
+     * on [http] would open a connection of its own. Everything after the connect stays on [http].
+     */
+    private val handshakeHttp = this.http.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).build()
     private val fileDownloads = mutableSetOf<Call>()
     /** Attachment uploads in flight; cancelled with the connection (never resumed or repeated). */
     private val attachmentCalls = mutableSetOf<Call>()
@@ -481,8 +488,8 @@ class T3Client(
      * even while the call is stuck where cancelling it does not reach (a DNS lookup); route preflights use it so a
      * losing route never holds up the winner.
      */
-    private suspend fun fetch(request: Request, timeoutMillis: Long? = null, enqueued: Boolean = false, maxBodyBytes: Long? = null, onSuccess: ((Response) -> Unit)? = null): JsonObject {
-        val call = http.newCall(request)
+    private suspend fun fetch(request: Request, timeoutMillis: Long? = null, enqueued: Boolean = false, maxBodyBytes: Long? = null, client: OkHttpClient = http, onSuccess: ((Response) -> Unit)? = null): JsonObject {
+        val call = client.newCall(request)
         timeoutMillis?.let { call.timeout().timeout(it, java.util.concurrent.TimeUnit.MILLISECONDS) }
         if (!enqueued) return execute(call, onSuccess, maxBodyBytes)
         val response = suspendCancellableCoroutine { continuation ->
@@ -527,19 +534,19 @@ class T3Client(
      * other DPoP 401 renews once and retries; anything else propagates (401/403: pair again). [headers] are added to
      * every attempt (e.g. [ORCHESTRATION_PROTOCOL_HEADER]).
      */
-    private suspend fun authorizedFetch(environment: SavedEnvironment, method: String, url: HttpUrl, timeoutMillis: Long? = null, body: JsonObject? = null, headers: Map<String, String> = emptyMap(), maxBodyBytes: Long? = null, onSuccess: ((Response) -> Unit)? = null): JsonObject {
+    private suspend fun authorizedFetch(environment: SavedEnvironment, method: String, url: HttpUrl, timeoutMillis: Long? = null, body: JsonObject? = null, headers: Map<String, String> = emptyMap(), maxBodyBytes: Long? = null, client: OkHttpClient = http, onSuccess: ((Response) -> Unit)? = null): JsonObject {
         val base = url.newBuilder().encodedPath("/").query(null).fragment(null).build()
         var current = usableToken(environment, base)
         // Off the caller's thread: a DPoP proof is a keystore signature.
         suspend fun request() = withContext(Dispatchers.IO) {
             authorizer.authorize(Request.Builder().url(url).apply { headers.forEach { (name, value) -> header(name, value) } }, current, method, url).apply { if (method == "POST") post(body?.toString()?.toRequestBody(JSON_MEDIA_TYPE) ?: ByteArray(0).toRequestBody()) }.build()
         }
-        return try { fetch(request(), timeoutMillis, onSuccess = onSuccess, maxBodyBytes = maxBodyBytes) } catch (error: HttpFailure) {
+        return try { fetch(request(), timeoutMillis, maxBodyBytes = maxBodyBytes, client = client, onSuccess = onSuccess) } catch (error: HttpFailure) {
             when {
-                error.dpopRetry -> fetch(request(), timeoutMillis, onSuccess = onSuccess, maxBodyBytes = maxBodyBytes)
+                error.dpopRetry -> fetch(request(), timeoutMillis, maxBodyBytes = maxBodyBytes, client = client, onSuccess = onSuccess)
                 error.status == 401 && current.tokenType == AccessTokenType.DPoP -> {
                     current = tokens.fresh(current, base, rejectedToken = current.accessToken).also(::adoptToken)
-                    fetch(request(), timeoutMillis, onSuccess = onSuccess, maxBodyBytes = maxBodyBytes)
+                    fetch(request(), timeoutMillis, maxBodyBytes = maxBodyBytes, client = client, onSuccess = onSuccess)
                 }
                 else -> throw error
             }
@@ -621,7 +628,7 @@ class T3Client(
     /** The config stream was rejected or ended before its first snapshot: the connect asks `server.getConfig` instead. */
     private class ConfigStreamUnavailable : IllegalStateException("Server config stream unavailable")
     /** Credential-free: the public descriptor never receives a token. */
-    private suspend fun descriptor(base: HttpUrl, timeoutMillis: Long? = null, enqueued: Boolean = false, requireProtocol: Boolean = true): JsonObject = fetch(Request.Builder().url(base.resolve("/.well-known/t3/environment")!!).build(), timeoutMillis, enqueued).also {
+    private suspend fun descriptor(base: HttpUrl, timeoutMillis: Long? = null, enqueued: Boolean = false, requireProtocol: Boolean = true, client: OkHttpClient = http): JsonObject = fetch(Request.Builder().url(base.resolve("/.well-known/t3/environment")!!).build(), timeoutMillis, enqueued, client = client).also {
         if (requireProtocol && !supportsProtocol(it)) throw PairingException(UNSUPPORTED_PROTOCOL)
     }
     private fun supportsProtocol(descriptor: JsonObject) = (descriptor["orchestrationProtocolVersion"] as? JsonPrimitive)?.intOrNull == 2
@@ -729,7 +736,7 @@ class T3Client(
                     val base = try { url(route.baseUrl, environment.allowInsecureHttp) }
                         catch (error: PairingException) { throw RouteSelectionFailed(ConnectFailure.UrlPolicy, error) }
                     // OkHttp's call timeout cannot interrupt a DNS lookup; the coroutine timeout ends the wait regardless.
-                    val answer = withTimeoutOrNull(timeout) { descriptor(base, timeout, enqueued = true, requireProtocol = false) } ?: throw java.io.InterruptedIOException("timeout")
+                    val answer = withTimeoutOrNull(timeout) { descriptor(base, timeout, enqueued = true, requireProtocol = false, client = handshakeHttp) } ?: throw java.io.InterruptedIOException("timeout")
                     if (answer.string("environmentId") != environment.id) throw PairingException("Environment identity changed; pair again")
                     // The saved machine itself answered: an incompatible server is the same server on every route (T3 `unsupported`).
                     if (!supportsProtocol(answer)) throw RouteSelectionFailed(ConnectFailure.Identity, PairingException(UNSUPPORTED_PROTOCOL), incompatible = true)
@@ -758,7 +765,7 @@ class T3Client(
                 currentCoroutineContext().ensureActive()
                 if (epoch != generation) throw RouteSelectionFailed(ConnectFailure.Other, IllegalStateException("Connection was cancelled"))
                 // Identity verified: the bearer goes to this route only.
-                val session = try { authorizedFetch(environment, "GET", base.resolve("/api/auth/session")!!) }
+                val session = try { authorizedFetch(environment, "GET", base.resolve("/api/auth/session")!!, client = handshakeHttp) }
                 catch (error: CancellationException) { throw error }
                 catch (error: HttpFailure) {
                     // T3's own verdict on the credential holds on every route; a bare refusal may be a proxy on this one.
@@ -846,7 +853,7 @@ class T3Client(
         try {
             val (route, base, session, ackWindow, slim) = selectRoute(environment, routes, epoch)
             sessionChecked = true
-            suspend fun ticketRequest(path: String) = authorizedFetch(environment, "POST", base.resolve(path)!!)
+            suspend fun ticketRequest(path: String) = authorizedFetch(environment, "POST", base.resolve(path)!!, client = handshakeHttp)
             val permissions = (session["permissions"] ?: session["scopes"]) as? JsonArray
             val mayOperate = permissions?.any { it.jsonPrimitive.content == "orchestration:operate" } == true
             val mayReadUsage = permissions?.any { (it as? JsonPrimitive)?.contentOrNull == "diagnostics:read" } == true
