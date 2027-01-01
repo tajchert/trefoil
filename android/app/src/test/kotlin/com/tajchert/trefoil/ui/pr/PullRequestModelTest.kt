@@ -106,6 +106,18 @@ class PullRequestModelTest {
         assertNull(prChipModel(emptyList()))
     }
 
+    @Test fun chipStateCoversEveryLinkedPullRequest() {
+        fun link(state: PrState? = PrState.Open, draft: Boolean = false) =
+            ThreadPullRequest(key, "https://example.test/pr/7", "manual", state?.let { snapshot(draft = draft).copy(state = it) })
+        fun state(vararg links: ThreadPullRequest) = prChipModel(links.toList())!!.state
+
+        assertNull(state(link(), link(PrState.Merged)))
+        assertNull(state(link(), link(state = null)))
+        assertEquals(PrDisplayState.Merged, state(link(PrState.Merged), link(PrState.Merged)))
+        assertEquals(PrDisplayState.Open, state(link(draft = true), link()))
+        assertEquals(PrDisplayState.Draft, state(link(draft = true), link(draft = true)))
+    }
+
     @Test fun displayStateFollowsStateAndDraft() {
         assertEquals(PrDisplayState.Merged, prDisplayState(PrState.Merged, true))
         assertEquals(PrDisplayState.Closed, prDisplayState(PrState.Closed, false))

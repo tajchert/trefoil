@@ -367,6 +367,20 @@ fun PullRequest_Chips_Light() {
     }
 }
 
+/** Several linked pull requests: open with merged is neutral, two drafts are draft. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 120)
+@Composable
+fun PullRequest_Chips_Linked_Light() {
+    PinnedTheme {
+        Row(Modifier.fillMaxWidth().background(Tf.colors.bg).padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (links in listOf(
+                listOf(PrFixtures.link(), PrFixtures.link(PrState.Merged)), listOf(PrFixtures.link(draft = true), PrFixtures.link(draft = true)),
+            )) prChipModel(links)?.let { PullRequestChipContent(it, onClick = {}) }
+        }
+    }
+}
+
 /* ---------- Merge queue and artifacts ---------- */
 
 /** A queued pull request: the Overview "Queue" row reads "Queued (#2, waiting)". */

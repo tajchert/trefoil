@@ -105,10 +105,23 @@ internal fun checkStatusLabel(status: PrCheckStatus): String = when (status) {
 /** The header chip: state, checks dot, number. [extra] counts further linked pull requests behind this one. */
 internal data class PrChipModel(val number: Int, val state: PrDisplayState?, val checks: PrChecksTone, val extra: Int, val description: String)
 
-/** The chip's model for the first of [links]; [panel] (when the caller has it) refines the snapshot with fresher detail and checks. */
+/**
+ * One state for all linked pull requests, as upstream shows it: theirs when they agree, otherwise null (neutral; also when any is
+ * unknown). Open ones read as draft only when every one is a draft. Each pair is a state and its draft flag.
+ */
+internal fun linkedPrState(states: List<Pair<PrState, Boolean>?>): PrDisplayState? {
+    val common = states.map { it?.first }.distinct().singleOrNull() ?: return null
+    return prDisplayState(common, isDraft = states.all { it?.second == true })
+}
+
+/**
+ * The chip's model: number and checks of the first of [links], state of all of them. [panel] (when the caller has it) refines the
+ * first one's snapshot with fresher detail and checks.
+ */
 internal fun prChipModel(links: List<ThreadPullRequest>, panel: PrPanelState? = null): PrChipModel? {
     val link = links.firstOrNull() ?: return null
-    val state = panel?.detail?.let { prDisplayState(it.state, it.isDraft) } ?: (panel?.snapshot ?: link.snapshot)?.let { prDisplayState(it.state, it.isDraft) }
+    val first = panel?.detail?.let { it.state to it.isDraft } ?: (panel?.snapshot ?: link.snapshot)?.let { it.state to it.isDraft }
+    val state = linkedPrState(listOf(first) + links.drop(1).map { other -> other.snapshot?.let { it.state to it.isDraft } })
     val checks = checksTone((panel?.snapshot ?: link.snapshot)?.checksState, panel?.visibleChecks)
     val extra = links.size - 1
     val description = buildString {

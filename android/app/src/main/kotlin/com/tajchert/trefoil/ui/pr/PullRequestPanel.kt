@@ -556,7 +556,7 @@ internal fun PullRequestChipContent(model: PrChipModel, onClick: () -> Unit, mod
         modifier = modifier.padding(end = 2.dp).focusRing(shape).handPointer().semantics { contentDescription = model.description; role = Role.Button },
     ) {
         Row(Modifier.heightIn(min = 32.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            model.state?.let { StatusDot(prStateColor(it), size = 8.dp) } ?: Icon(TfIcons.Branch, null, Modifier.size(14.dp))
+            model.state?.let { StatusDot(prStateColor(it), size = 8.dp) } ?: Icon(TfIcons.Branch, null, Modifier.size(14.dp), tint = c.muted)
             Text("#${model.number}", style = TrefoilType.meta.copy(color = c.text), maxLines = 1)
             if (model.extra > 0) Text("+${model.extra}", style = TrefoilType.meta.copy(color = c.muted), maxLines = 1)
             ChecksDot(model.checks, Modifier.clip(CircleShape))
