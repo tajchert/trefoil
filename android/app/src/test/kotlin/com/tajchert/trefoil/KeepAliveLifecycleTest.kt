@@ -685,8 +685,10 @@ class KeepAliveLifecycleTest {
         val waiting = { field("autoReconnectWaiting").getBoolean(model) }
         val running = { (field("autoReconnectJob").get(model) as kotlinx.coroutines.Job?)?.isActive == true }
         AUTO_RECONNECT_BACKOFF_MS.forEachIndexed { index, wait ->
+            holdConnects() // The last failure releases the service, which moves the epoch too.
             advance(wait)
             assertEquals(before + index + 1, field("connectionEpoch").getLong(model))
+            (field("connectionMutex").get(model) as kotlinx.coroutines.sync.Mutex).unlock()
             idleUntil { waiting() || !running() }
         }
         idleUntil { !running() && !control.running.value }
