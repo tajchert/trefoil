@@ -699,14 +699,15 @@ class KeepAliveLifecycleTest {
         model.pause()
         dropConnection(); advance(1_000)
         assertEquals(ConnectionAttempt(), model.connectionAttempt.value)
+        val waiting = field("autoReconnectJob").get(model) as kotlinx.coroutines.Job
         model.resume(); advance(0)
         // Testing, or already Failed: the fixture host never resolves.
         val attempt = model.connectionAttempt.value
         assertTrue(attempt.id > 0)
         assertNotEquals(ConnectionPhase.Idle, attempt.phase)
-        assertNull(field("autoReconnectJob").get(model))
-        // The cancelled episode never adds a second connect when its backoff would have ended.
-        advance(30_000)
+        assertFalse(waiting.isActive)
+        // The replaced wait never adds a second connect when it would have ended; a failed attempt is retried later than that.
+        advance(AUTO_RECONNECT_BACKOFF_MS.first() - 500)
         assertEquals(attempt.id, model.connectionAttempt.value.id)
     }
 

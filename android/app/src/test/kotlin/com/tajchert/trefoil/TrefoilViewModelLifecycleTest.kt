@@ -307,6 +307,62 @@ class TrefoilViewModelLifecycleTest {
         assertFalse(episodeRuns())
     }
 
+    private fun nudge() = TrefoilViewModel::class.java.getDeclaredMethod("nudgeReconnectForUpdate", String::class.java).apply { isAccessible = true }.invoke(model, down.id)
+    private fun waitOutTheShortAttempts() { armDownMachine(); dropConnection(); AUTO_RECONNECT_BACKOFF_MS.forEach(::expectAttemptAfter) }
+    private fun expectNoMoreAttempts() {
+        val deadline = System.currentTimeMillis() + 30_000
+        while ((field("connectionJob").get(model) as kotlinx.coroutines.Job).isActive && System.currentTimeMillis() < deadline) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(5) }
+        settle()
+        val last = attempts(); advance(600_000); assertEquals(last, attempts())
+    }
+
+    @Test fun anUpdateNudgeThatFailsLeavesTheEpisodeGoing() {
+        waitOutTheShortAttempts()
+        repeat(2) {
+            val before = attempts()
+            assertEquals(ReconnectNudge.Started, nudge()); assertEquals(ReconnectNudge.InFlight, nudge())
+            assertEquals(before + 1, attempts()); settle()
+        }
+        expectAttemptAfter(30_000); expectAttemptAfter(60_000)
+        nudge(); model.disconnect(); expectNoMoreAttempts()
+    }
+
+    @Test fun aReturnThatFailsToConnectLeavesTheEpisodeGoing() {
+        waitOutTheShortAttempts()
+        // The second return interrupts the first one's attempt.
+        repeat(2) { model.pause(); advance(1_000); val before = attempts(); model.resume(); advance(0); assertEquals(before + 1, attempts()) }
+        settle()
+        (AUTO_RECONNECT_BACKOFF_MS + 30_000L).forEach(::expectAttemptAfter)
+        model.pause(); expectNoMoreAttempts()
+    }
+
+    @Test fun anAttemptThatFindsTheSignInRejectedEndsTheEpisode() {
+        waitOutTheShortAttempts()
+        nudge(); rejectSignIn(down.id); expectNoMoreAttempts()
+    }
+
+    @Test fun aReturnThatFindsTheSignInRejectedEndsTheEpisode() {
+        waitOutTheShortAttempts()
+        model.pause(); model.resume(); advance(0); rejectSignIn(down.id); expectNoMoreAttempts()
+    }
+
+    @Test fun aNudgeThatFailsOfflineWaitsForTheNetwork() {
+        model.onDefaultNetwork(1)
+        waitOutTheShortAttempts()
+        nudge(); model.onDefaultNetworkLost(1); expectNoMoreAttempts()
+        val before = attempts()
+        model.onDefaultNetwork(2); advance(0); assertEquals(before + 1, attempts())
+    }
+
+    @Test fun aConnectTheUserStartedIsNotRetried() {
+        waitOutTheShortAttempts()
+        model.connect(down); expectNoMoreAttempts()
+        // Nor is one that takes over from a nudge.
+        armDownMachine(); mutable.value = mutable.value.copy(connection = ConnectionStatus.Connected); advance(0)
+        dropConnection(); AUTO_RECONNECT_BACKOFF_MS.forEach(::expectAttemptAfter)
+        nudge(); model.connect(down); expectNoMoreAttempts()
+    }
+
     @Test fun aNetworkChangeAsksTheMachineOnEveryUsableRoute() {
         connectedWithALanRouteAbove()
         val asked = mutableListOf<List<String>>()
