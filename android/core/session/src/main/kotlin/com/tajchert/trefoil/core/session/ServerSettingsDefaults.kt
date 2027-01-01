@@ -1,5 +1,5 @@
 /*
- * The JSON-encoded `DEFAULT_SERVER_SETTINGS` of T3 Code at fbe592ace (packages/contracts/src/settings.ts, MIT),
+ * The JSON-encoded `DEFAULT_SERVER_SETTINGS` of T3 Code at 7a93e6fa8d6 (packages/contracts/src/settings.ts, MIT),
  * pinned so sparse wire settings (`sparseSettings`) rebuild to the full form. Regenerate it together with
  * [SERVER_SETTINGS_DEFAULTS_DIGEST] when the pinned upstream SHA moves (see protocol/CONFIG_SHELL_OPT_INS.md).
  * Copyright (c) 2026 T3 Tools Inc. See licenses/T3-Code-MIT.txt.

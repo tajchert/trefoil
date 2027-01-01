@@ -1,6 +1,6 @@
 # Config stream, PR refresh and shell resume opt-ins
 
-Pinned to T3 Code `53262fd9d93` (scoped PR refreshes since `eb1265b8e58`; sparse settings defaults and digest at `fbe592ace`). Sources: `packages/contracts/src/server.ts`
+Pinned to T3 Code `53262fd9d93` (scoped PR refreshes since `eb1265b8e58`; sparse settings defaults and digest at `7a93e6fa8d6`). Sources: `packages/contracts/src/server.ts`
 (`ServerConfigStreamEvent`, `CompactServerConfig`, `expandCompactServerConfig`, `expandProviderModelCapabilities`,
 `applyServerProviderCheckStamps`), `packages/contracts/src/settings.ts` (`hydrateSparseEncodedServerSettings`,
 `stripDefaultEncodedServerSettings`, `applyServerSettingsWirePatch`, `SERVER_SETTINGS_DEFAULTS_DIGEST`,
