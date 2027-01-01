@@ -44,6 +44,7 @@ class FileMentionInsertTest {
         assertEquals("/repo", threadWorkspaceCwd(state, thread))
         assertEquals("/work/tree", threadWorkspaceCwd(state, thread.copy(worktreePath = "/work/tree")))
         assertEquals("/repo", threadWorkspaceCwd(state, thread.copy(worktreePath = " ")))
+        assertEquals("Spaces around a folder name are part of it", "/work/tree ", threadWorkspaceCwd(state, thread.copy(worktreePath = "/work/tree ")))
         assertNull(threadWorkspaceCwd(state, thread.copy(projectId = "other")))
         assertNull(threadWorkspaceCwd(ClientState(projects = listOf(Project("p1", "App", ""))), thread))
     }

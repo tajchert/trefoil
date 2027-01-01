@@ -42,7 +42,7 @@ private val LOOKUP_FATAL = setOf(WorkspaceFilesFailure.Offline, WorkspaceFilesFa
 
 /** The workspace root a thread works in: its own worktree, else its project's root (upstream `threadWorkspace.ts`). Null when it has neither. */
 internal fun threadWorkspaceCwd(state: ClientState, thread: ThreadSummary): String? =
-    (thread.worktreePath?.takeIf { it.isNotBlank() } ?: state.projects.firstOrNull { it.id == thread.projectId }?.path?.takeIf { it.isNotBlank() })?.trim()
+    thread.worktreePath?.takeIf { it.isNotBlank() } ?: state.projects.firstOrNull { it.id == thread.projectId }?.path?.takeIf { it.isNotBlank() }
 
 /** What the browser can say about a failed read, in words for the user; never carries a path. */
 internal fun WorkspaceFilesFailure.userMessage(): String = when (this) {
