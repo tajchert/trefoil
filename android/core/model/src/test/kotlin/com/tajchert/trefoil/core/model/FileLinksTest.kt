@@ -23,6 +23,13 @@ class FileLinksTest {
         assertEquals("src/a.ts", resolve("C:\\work\\repo\\src\\a.ts", "c:\\work\\repo"))
     }
 
+    @Test fun spacesAroundTheWorkspaceRootAreKept() {
+        assertEquals("a.kt", resolve("src/../a.kt", "/work/app "))
+        assertEquals("a.kt", resolve("/work/app%20/a.kt", "/work/app "))
+        assertNull(resolve("/work/app/a.kt", "/work/app "))
+        assertNull(resolve("src/a.kt", "  "))
+    }
+
     @Test fun angleBracketWrappersAreStrippedAndStrayOnesRejected() {
         assertEquals("src/a.ts", resolve("<$root/src/a.ts>"))
         assertEquals("src/a.ts", resolve("<src/a.ts:4>"))

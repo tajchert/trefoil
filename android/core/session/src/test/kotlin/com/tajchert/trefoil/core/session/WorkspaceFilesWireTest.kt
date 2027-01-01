@@ -64,7 +64,9 @@ class WorkspaceFilesWireTest {
     }
 
     @Test fun payloadsMatchTheContract() {
-        assertEquals(json("""{"cwd":"/w","directoryPath":""}"""), workspaceListPayload(" /w ", ""))
+        assertEquals(json("""{"cwd":"/w","directoryPath":""}"""), workspaceListPayload("/w", ""))
+        // A folder name may begin or end with a space (T3 a6d5ca38585).
+        assertEquals(json("""{"cwd":" /w ","directoryPath":""}"""), workspaceListPayload(" /w ", ""))
         assertEquals(json("""{"cwd":"/w","directoryPath":"src/app"}"""), workspaceListPayload("/w", "src/app"))
         assertEquals(json("""{"cwd":"/w","query":"main","limit":200}"""), workspaceSearchPayload("/w", " main ", 5_000))
         assertEquals(1, workspaceSearchPayload("/w", "q", 0)["limit"]!!.jsonPrimitive.int)

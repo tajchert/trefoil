@@ -32,7 +32,7 @@ fun unwrapLinkDestination(destination: String): String {
  * enforces the workspace root again on every read.
  */
 fun workspaceFileLinkPath(href: String, cwd: String?): String? {
-    val root = cwd?.trim()?.replace('\\', '/')?.trimEnd('/') ?: return null
+    val root = cwd?.takeIf { it.isNotBlank() }?.replace('\\', '/')?.trimEnd('/') ?: return null
     if (root.isEmpty()) return null
     var target = unwrapLinkDestination(href)
     if ('<' in target || '>' in target) return null

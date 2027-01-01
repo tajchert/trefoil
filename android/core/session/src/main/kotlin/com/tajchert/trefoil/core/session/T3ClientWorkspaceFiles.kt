@@ -36,10 +36,10 @@ private fun JsonObject.wireText(key: String): String? = (get(key) as? JsonPrimit
 /** A JSON boolean only; a quoted "true" is not one. */
 private fun JsonObject.wireFlag(key: String): Boolean? = (get(key) as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
 
+/** Sent as it is: a folder name may begin or end with a space (T3 a6d5ca38585). */
 private fun requireCwd(cwd: String): String {
-    val trimmed = cwd.trim()
-    if (trimmed.isEmpty() || trimmed.any { it.isISOControl() }) throw WorkspaceFilesException(WorkspaceFilesFailure.Missing, "This thread has no workspace folder")
-    return trimmed
+    if (cwd.isBlank() || cwd.any { it.isISOControl() }) throw WorkspaceFilesException(WorkspaceFilesFailure.Missing, "This thread has no workspace folder")
+    return cwd
 }
 
 /** A workspace-relative path: not absolute (`/x`, `\\x`) and with no `..` segment. The server confines paths too; this keeps a stray row from being shown as an in-workspace file. */
