@@ -29,12 +29,14 @@ class HtmlRenderHeightFollowerTest {
         time = end
     }
 
-    @Test fun aPageThatKeepsFlippingIsHeldAtItsTallerHeightForGood() {
+    @Test fun aPageThatKeepsFlippingIsHeldAtItsTallerHeightUntilItsWidthChanges() {
         listOf(300f, 400f, 300f, 400f, 300f).forEach { report(it) }
         assertEquals(400f, report(400f))
         assertEquals(400f, report(300f))
         assertEquals(400f, report(900f, after = 5000))
-        assertEquals(400f, report(200f, width = 500))
+        // At a new width it is a new layout: followed again, and held only by flips seen there.
+        assertEquals(200f, report(200f, width = 500))
+        assertEquals(260f, report(260f, width = 500))
     }
 
     @Test fun aPageChasingItsFrameIsPausedTwiceThenHeld() {
