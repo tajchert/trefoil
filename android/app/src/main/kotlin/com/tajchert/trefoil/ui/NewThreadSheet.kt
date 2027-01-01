@@ -232,8 +232,8 @@ internal fun NewThreadSheetContent(
         chosenFast?.let { FAST_MODE_OPTION_ID to it },
     ).toMap()
     val explicitOptions: ModelOptionValues = model?.validOptions(baseOptions + chosenOptions, picked = chosenOptions.keys).orEmpty()
-    LaunchedEffect(model, reasoning) { if (chosenEffort != null && (reasoning == null || model.validOptions(mapOf(reasoning.id to chosenEffort!!)).isEmpty())) chosenEffort = null }
-    LaunchedEffect(model) { if (chosenFast != null && (model == null || model.validOptions(mapOf(FAST_MODE_OPTION_ID to chosenFast!!)).isEmpty())) chosenFast = null }
+    LaunchedEffect(model, reasoning) { if (chosenEffort != null && (reasoning == null || !model.offersOptionValue(reasoning.id, chosenEffort!!))) chosenEffort = null }
+    LaunchedEffect(model) { if (chosenFast != null && (model == null || !model.offersOptionValue(FAST_MODE_OPTION_ID, chosenFast!!))) chosenFast = null }
     // Seed from the stored draft: it may arrive after the sheet opens (the store loads asynchronously) and is applied
     // only while the user has not touched anything.
     LaunchedEffect(composerDrafts.drafts, loaded, state.models, state.modelPreferences, state.projects, environmentId) {
