@@ -476,6 +476,22 @@ class NewThreadFlowTest {
     }
   }
 
+  @Test fun setModelOptionMovesTheOptionThePickCannotRunWith() {
+    val capped = config.replace("""{"id":"high","label":"High"}]""", """{"id":"high","label":"High","conflictsWith":[{"id":"fastMode","value":false}]}]""")
+    withServer(projections = mapOf("legacy" to legacyOptionsThread), custom = { ws, id, tag, _ ->
+      when (tag) {
+        "server.getConfig" -> ws.send(success(id, capped))
+        "subscribeServerConfig" -> ws.send("""{"_tag":"Chunk","requestId":"$id","values":[{"version":1,"type":"snapshot","config":$capped}]}""")
+        else -> false
+      }
+    }) { f ->
+      f.client.open("legacy")
+      f.client.setModelOption("reasoningEffort", "high")
+      assertEquals(mapOf("reasoningEffort" to "high", "fastMode" to true),
+        modelOptionValues(f.payloads("orchestration.dispatchCommand").single().obj("modelSelection")["options"]))
+    }
+  }
+
   @Test fun setModelOptionRefusesValuesTheModelDoesNotOffer() = withServer(projections = mapOf("legacy" to legacyOptionsThread)) { f ->
     f.client.open("legacy")
     for ((id, value) in listOf<Pair<String, Any>>("reasoningEffort" to "extreme", "reasoningEffort" to true, "fastMode" to "on", "unknown" to "x")) {

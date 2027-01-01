@@ -244,6 +244,18 @@ class ThreadDraftControllerTest {
         assertTrue("Drafts never mutate the server", h.client.optionChanges.isEmpty())
     }
 
+    @Test fun aDraftOptionPickMovesTheOptionItCannotRunWith() = runTest {
+        val effort = ModelOptionDescriptor.Select("effort", "Effort", choices = listOf(ModelOptionChoice("low", "Low"), ModelOptionChoice("max", "Max", conflictsWith = listOf(ModelOptionConflict("fastMode", true)))), isReasoning = true)
+        val opus = ModelOption("claude", "opus", "Opus", descriptors = listOf(effort, ModelOptionDescriptor.Toggle("fastMode", "Fast mode")))
+        val h = harness(connected.copy(models = listOf(opus)))
+        h.controller.start(draft.copy(model = opus))
+        h.controller.setModelOption("effort", "max")
+        h.controller.setModelOption("fastMode", true)
+        assertEquals("The later pick wins", mapOf("effort" to "low", "fastMode" to true), h.controller.draft.value!!.modelOptions)
+        h.controller.setModelOption("effort", "max")
+        assertEquals(mapOf("effort" to "max", "fastMode" to false), h.controller.draft.value!!.modelOptions)
+    }
+
     @Test fun threadModelOptionDispatchesToTheClient() = runTest {
         val h = harness()
         h.controller.setModelOption("effort", "high")

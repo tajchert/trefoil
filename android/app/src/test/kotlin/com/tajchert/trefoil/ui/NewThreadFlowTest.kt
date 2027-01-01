@@ -393,6 +393,21 @@ class NewThreadFlowTest {
         }
     }
 
+    @Test fun aPickInThePickerMovesTheOptionItCannotRunWith() {
+        var started: ThreadDraft? = null
+        val capped = effort.copy(choices = listOf(
+            ModelOptionChoice("low", "Low", isDefault = true), ModelOptionChoice("high", "High", conflictsWith = listOf(ModelOptionConflict("fastMode", true))),
+        ))
+        sheet(state.copy(models = listOf(ModelOption("claude", "opus", "Opus", descriptors = listOf(capped, fast))))) { draft, _ -> started = draft }
+        compose.onNodeWithContentDescription("Model: Opus").performClick()
+        compose.onNodeWithContentDescription("Fast mode").performClick()
+        compose.onNodeWithContentDescription("Model: Opus · Fast").assertExists()
+        compose.onNodeWithContentDescription("Reasoning High").performClick()
+        compose.onNodeWithContentDescription("Model: Opus").assertExists()
+        compose.onNodeWithContentDescription("Start").performClick()
+        compose.runOnIdle { assertEquals(mapOf<String, Any>("effort" to "high", "fastMode" to false), started!!.modelOptions) }
+    }
+
     @Test fun switchingToModelWithoutFastDropsIt() {
         var started: ThreadDraft? = null
         sheet(fastState) { draft, _ -> started = draft }

@@ -281,7 +281,13 @@ data class ModelOption(
     /** Same provider instance and model slug. */
     fun sameModelAs(other: ModelOption?): Boolean = other != null && instanceId == other.instanceId && model == other.model
 }
-data class ModelOptionChoice(val id: String, val label: String, val description: String? = null, val isDefault: Boolean = false)
+data class ModelOptionChoice(
+    val id: String, val label: String, val description: String? = null, val isDefault: Boolean = false,
+    /** Values of the model's other options that cannot run with this choice. One side names the pair. */
+    val conflictsWith: List<ModelOptionConflict> = emptyList(),
+)
+/** Value [value] (String or Boolean) of option [id]. */
+data class ModelOptionConflict(val id: String, val value: Any)
 /** T3 `ProviderOptionDescriptor`. */
 sealed interface ModelOptionDescriptor {
     val id: String; val label: String; val description: String?

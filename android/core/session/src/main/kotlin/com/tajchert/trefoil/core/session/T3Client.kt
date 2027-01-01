@@ -4806,7 +4806,7 @@ class T3Client(
             check(base.instanceId.isNotBlank() && base.model.isNotBlank()) { "This conversation has no model yet" }
             val model = current.models.firstOrNull { it.instanceId == base.instanceId && it.model == base.model } ?: error("The conversation's model is not offered by this server")
             model.requireOptionValue(id, value)
-            val options = model.validOptions(base.options) + (id to value)
+            val options = model.pickOptionValue(base.options, id, value)
             ModelSelection(model.instanceId, model.model, options) to buildJsonObject { put("modelSelection", buildJsonObject {
                 put("instanceId", model.instanceId); put("model", model.model); put("options", modelOptionsJson(options))
             }) }

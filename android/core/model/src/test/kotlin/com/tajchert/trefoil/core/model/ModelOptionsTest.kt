@@ -53,6 +53,35 @@ class ModelOptionsTest {
         assertEquals(mapOf("effort" to "low"), model.validOptions(mapOf("effort" to "low", "fastMode" to "yes", "gone" to "x")))
     }
 
+    private val thinkingOff = listOf(ModelOptionConflict("thinking", false))
+    private val capped = ModelOptionDescriptor.Select("effort", "Effort", choices = listOf(
+        ModelOptionChoice("low", "Low", isDefault = true), ModelOptionChoice("high", "High"),
+        ModelOptionChoice("xhigh", "Extra High", conflictsWith = thinkingOff), ModelOptionChoice("max", "Max", conflictsWith = thinkingOff),
+    ), isReasoning = true)
+    private val thinking = ModelOptionDescriptor.Toggle("thinking", "Thinking", currentValue = true)
+    private val cursor = ModelOption("cursor", "m", descriptors = listOf(capped, thinking))
+
+    @Test fun aPickMovesTheOptionItCannotRunWithToTheNearestValue() {
+        val both = mapOf<String, Any>("effort" to "max", "thinking" to false)
+        assertEquals(mapOf("effort" to "max", "thinking" to true), cursor.validOptions(both, picked = setOf("effort")))
+        assertEquals(mapOf("effort" to "high", "thinking" to false), cursor.validOptions(both, picked = setOf("thinking")))
+        assertEquals("Without a pick the first listed option wins", mapOf("effort" to "max", "thinking" to true), cursor.validOptions(both))
+        assertEquals(mapOf("effort" to "high", "thinking" to false), cursor.pickOptionValue(mapOf("effort" to "max"), "thinking", false))
+        assertEquals(mapOf("effort" to "max", "thinking" to true), cursor.pickOptionValue(mapOf("thinking" to false), "effort", "max"))
+        assertEquals("Compatible values are left alone", mapOf("effort" to "low", "thinking" to false), cursor.pickOptionValue(mapOf("thinking" to false), "effort", "low"))
+    }
+
+    @Test fun selectedValuesOutrankDefaults() {
+        assertEquals("A moved default is written out", mapOf("thinking" to false), cursor.validOptions(mapOf("thinking" to false)))
+        val maxByDefault = ModelOption("cursor", "m", descriptors = listOf(capped.copy(currentValue = "max"), thinking))
+        assertEquals(mapOf("thinking" to false, "effort" to "high"), maxByDefault.validOptions(mapOf("thinking" to false)))
+        assertEquals("high", maxByDefault.resolvedOptionValue(capped.copy(currentValue = "max"), mapOf("thinking" to false)))
+        assertEquals(false, cursor.resolvedOptionValue(thinking, mapOf("thinking" to false)))
+        assertEquals("What cannot run is not shown as on", false, ModelOption("cursor", "m", descriptors = listOf(capped.copy(currentValue = "max"), thinking.copy(currentValue = false)))
+            .resolvedOptionValue(thinking, mapOf("effort" to "low")))
+        assertEquals(true, cursor.resolvedOptionValue(thinking.copy(currentValue = false), mapOf("effort" to "max")))
+    }
+
     @Test fun modelsCompareByInstanceAndSlug() {
         assertTrue(model.sameModelAs(ModelOption("claude", "opus")))
         assertFalse(model.sameModelAs(ModelOption("claude", "sonnet")))

@@ -4,6 +4,7 @@ import com.tajchert.trefoil.core.model.ModelDefault
 import com.tajchert.trefoil.core.model.ModelKey
 import com.tajchert.trefoil.core.model.ModelOption
 import com.tajchert.trefoil.core.model.ModelOptionChoice
+import com.tajchert.trefoil.core.model.ModelOptionConflict
 import com.tajchert.trefoil.core.model.ModelOptionDescriptor
 import com.tajchert.trefoil.core.model.ModelOptionValues
 import com.tajchert.trefoil.core.model.ModelPreferences
@@ -39,7 +40,7 @@ internal fun modelOptionDescriptors(model: JsonObject): List<ModelOptionDescript
                 id, label, d.text("description"),
                 choices = d.objects("options").mapNotNull { option ->
                     val choiceId = option.text("id") ?: return@mapNotNull null
-                    ModelOptionChoice(choiceId, option.text("label") ?: choiceId, option.text("description"), (option["isDefault"] as? JsonPrimitive)?.booleanOrNull == true)
+                    ModelOptionChoice(choiceId, option.text("label") ?: choiceId, option.text("description"), (option["isDefault"] as? JsonPrimitive)?.booleanOrNull == true, optionConflicts(option["conflictsWith"]))
                 },
                 currentValue = (d["currentValue"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() },
                 promptInjectedValues = (d["promptInjectedValues"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.orEmpty(),
@@ -54,6 +55,12 @@ private fun optionValue(element: JsonElement?): Any? {
     val primitive = element as? JsonPrimitive ?: return null
     return if (primitive.isString) primitive.content.trim().takeIf { it.isNotEmpty() } else primitive.booleanOrNull
 }
+
+/** A choice's `conflictsWith` (`[{id, value}]`); absent on most models and on older servers. */
+private fun optionConflicts(element: JsonElement?): List<ModelOptionConflict> = (element as? JsonArray)?.mapNotNull { entry ->
+    val conflict = entry as? JsonObject ?: return@mapNotNull null
+    ModelOptionConflict(conflict.text("id") ?: return@mapNotNull null, optionValue(conflict["value"]) ?: return@mapNotNull null)
+}.orEmpty()
 
 /**
  * `modelSelection.options` in either wire form: canonical `[{id, value}]` or legacy `{id: value}`.

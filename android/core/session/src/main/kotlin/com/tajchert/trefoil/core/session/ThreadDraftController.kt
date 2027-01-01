@@ -143,7 +143,7 @@ class ThreadDraftController(
         val current = _draft.value
         if (current != null) {
             val refusal = runCatching { catalogEntry(current.model).requireOptionValue(id, value) }.exceptionOrNull()
-            if (refusal != null) notice(refusal.message) else _draft.value = current.copy(modelOptions = current.modelOptions + (id to value))
+            if (refusal != null) notice(refusal.message) else _draft.value = current.copy(modelOptions = catalogEntry(current.model).pickOptionValue(current.modelOptions, id, value))
         } else mutate("Model option change outcome is uncertain. Reconnect and check the thread.") { client.setModelOption(id, value) }
     }
     /** The server catalog entry for [model] (current descriptors), or [model] itself when the catalog lacks it. */

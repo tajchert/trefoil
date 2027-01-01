@@ -31,6 +31,15 @@ class ModelOptionsWireTest {
         assertEquals(descriptors[1], option.fastMode)
     }
 
+    @Test fun parsesChoiceConflictsAndSkipsMalformedOnes() {
+        val select = modelOptionDescriptors(obj("""{"capabilities":{"optionDescriptors":[{"id":"effort","type":"select","options":[
+            {"id":"max","conflictsWith":[{"id":"thinking","value":false},{"id":"fast","value":"on"},{"id":"x"},{"value":true},7]},
+            {"id":"low","conflictsWith":"thinking"}
+        ]}]}}""".replace("\n", ""))).single() as ModelOptionDescriptor.Select
+        assertEquals(listOf(ModelOptionConflict("thinking", false), ModelOptionConflict("fast", "on")), select.choices[0].conflictsWith)
+        assertTrue(select.choices[1].conflictsWith.isEmpty())
+    }
+
     @Test fun missingOrNullCapabilitiesGiveNoDescriptors() {
         assertTrue(modelOptionDescriptors(obj("""{"slug":"gpt-5"}""")).isEmpty())
         assertTrue(modelOptionDescriptors(obj("""{"slug":"gpt-5","capabilities":null}""")).isEmpty())

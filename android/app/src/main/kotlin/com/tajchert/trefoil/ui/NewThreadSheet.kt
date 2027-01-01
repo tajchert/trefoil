@@ -227,10 +227,11 @@ internal fun NewThreadSheetContent(
     // The configured default's options (effort, Fast mode, ...) ride along while its model is used; an effort or Fast
     // mode the user picked replaces the default's.
     val baseOptions = if (model != null && model.sameModelAs(defaults.model)) defaults.options else emptyMap()
-    val explicitOptions: ModelOptionValues = model?.validOptions(baseOptions + listOfNotNull(
+    val chosenOptions = listOfNotNull(
         reasoning?.id?.let { id -> chosenEffort?.let { id to it } },
         chosenFast?.let { FAST_MODE_OPTION_ID to it },
-    )).orEmpty()
+    ).toMap()
+    val explicitOptions: ModelOptionValues = model?.validOptions(baseOptions + chosenOptions, picked = chosenOptions.keys).orEmpty()
     LaunchedEffect(model, reasoning) { if (chosenEffort != null && (reasoning == null || model.validOptions(mapOf(reasoning.id to chosenEffort!!)).isEmpty())) chosenEffort = null }
     LaunchedEffect(model) { if (chosenFast != null && (model == null || model.validOptions(mapOf(FAST_MODE_OPTION_ID to chosenFast!!)).isEmpty())) chosenFast = null }
     // Seed from the stored draft: it may arrive after the sheet opens (the store loads asynchronously) and is applied
@@ -628,8 +629,15 @@ internal fun NewThreadSheetContent(
             // An effort pick takes the chosenEffort path, the Fast switch the chosenFast one; both persist with the draft.
             onSetModelOption = { id, value ->
                 val effortId = model?.reasoning?.id
-                if (loaded && id == effortId && value is String) { chosenEffort = value; touched = true; persist(effort = value) }
-                else if (loaded && id == FAST_MODE_OPTION_ID && value is Boolean && model?.fastMode != null) { chosenFast = value; touched = true; persist(fast = value) }
+                val effort = id == effortId && value is String
+                val fast = id == FAST_MODE_OPTION_ID && value is Boolean && model?.fastMode != null
+                if (loaded && model != null && (effort || fast)) {
+                    // A pick can move the other control's earlier pick, which is then kept as it moved.
+                    val next = model.pickOptionValue(explicitOptions, id, value)
+                    if (effort) chosenEffort = value as String else if (chosenEffort != null) chosenEffort = next[effortId] as? String
+                    if (fast) chosenFast = value as Boolean else if (chosenFast != null) chosenFast = next[FAST_MODE_OPTION_ID] as? Boolean
+                    touched = true; persist()
+                }
             },
             preferences = state.modelPreferences, canWriteSettings = state.canWriteSettings, onToggleFavorite = onSetModelFavorite, showFast = true,
             loading = modelPickerLoading(state.models, state.connection),
