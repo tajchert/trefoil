@@ -88,6 +88,6 @@ class ConnectRoundTripTest {
     @Test fun bearerOverHttpsWithoutACursor() = assertEquals(6, measure(tls = true, RouteKind.Public, AccessTokenType.Bearer, cursor = false))
     @Test fun bearerOverHttpsResuming() = assertEquals(6, measure(tls = true, RouteKind.Public, AccessTokenType.Bearer, cursor = true))
     @Test fun dpopOverATunnelResuming() = assertEquals(7, measure(tls = true, RouteKind.Tunnel, AccessTokenType.DPoP, cursor = true))
-    @Test fun dpopOverDirectHttpsResuming() = assertEquals(7, measure(tls = true, RouteKind.Public, AccessTokenType.DPoP, cursor = true))
+    @Test fun dpopOverDirectHttpsResuming() = assertEquals(6, measure(tls = true, RouteKind.Public, AccessTokenType.DPoP, cursor = true))
     @Test fun bearerOverPlainHttpResuming() = assertEquals(5, measure(tls = false, RouteKind.Lan, AccessTokenType.Bearer, cursor = true))
 }

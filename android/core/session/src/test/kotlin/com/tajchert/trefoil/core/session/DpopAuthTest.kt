@@ -162,7 +162,9 @@ class DpopAuthTest {
             server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}"""))
             server.enqueue(json("""{"ticket":"rpc-ticket"}"""))
             server.enqueue(MockResponse().withWebSocketUpgrade(listener))
-            client.connect(dpopEnvironment(server.url("/").toString()))
+            // Over a tunnel the upgrade uses a ticket; HeaderUpgradeTest covers direct addresses.
+            val url = server.url("/").toString()
+            client.connect(dpopEnvironment(url), listOf(EnvironmentRoute(RouteKind.Tunnel, url, RouteSource.Paired)))
             withTimeout(30_000) { client.state.first { it.connection == ConnectionStatus.Connected } }
             server.takeRequest()
             val rejected = server.takeRequest(30, TimeUnit.SECONDS)!!; val session = server.takeRequest(30, TimeUnit.SECONDS)!!

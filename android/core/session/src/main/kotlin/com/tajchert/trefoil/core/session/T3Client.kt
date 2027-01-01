@@ -156,6 +156,10 @@ class T3Client(
     private val releaseCheckTimeoutMillis: Long = 20_000,
     /** How long [updateServer] follows the server's download and install before its outcome counts as unknown. */
     private val serverUpdateTimeoutMillis: Long = 900_000,
+    /** Time since boot, sleep included, for ages that a wall clock change must not touch; the app passes `elapsedRealtime`. */
+    elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000 },
+    /** How long a DPoP upgrade by headers may take to open before a ticket replaces it; tests change it. */
+    private val headerSocketPatienceMillis: Long = HEADER_SOCKET_PATIENCE_MS,
 ) : TrefoilClient {
     private val clientActivityId = clientActivityId?.takeIf(::clientActivityIdValid)
     private val authorizer = tokens.authorizer
@@ -178,6 +182,7 @@ class T3Client(
     private val fileDownloads = mutableSetOf<Call>()
     /** Attachment uploads in flight; cancelled with the connection (never resumed or repeated). */
     private val attachmentCalls = mutableSetOf<Call>()
+    private val headerUpgrades = HeaderUpgradeMemory(elapsedMillis)
     @Volatile private var socket: WebSocket? = null
     /** The live socket's Ack batching (`?ackWindow`); replaced with each socket. Guarded by [lifecycleLock]. */
     private var chunkAcks = ChunkAcks()
@@ -892,15 +897,39 @@ class T3Client(
             // server `authenticateWebSocketUpgrade` falling back to `authenticateRequest`), which saves the ticket round
             // trip on every connect. Same verified origin as every other request; redirects are off, so the header never
             // leaves it. A server that refuses it (401/403 on the upgrade, before any session exists) gets one ticketed retry.
+            // A DPoP session does the same with its token and a proof (T3 8083cb1681), except over a tunnel, whose edge may drop
+            // such headers; an origin that refused them or stayed silent is asked with a ticket for a while ([headerUpgrades]).
             val bearerUpgrade = environment.tokenType != AccessTokenType.DPoP
-            var request = if (bearerUpgrade) Request.Builder().url(endpoint(null, null)).header("Authorization", "Bearer ${environment.accessToken}").build() else ticketed()
-            val opened = openSocket(epoch, request, refusable = bearerUpgrade)
-            try { withTimeout(connectionTimeoutMillis) { opened.await() } } catch (_: UpgradeRefused) {
+            val originKey = "${base.scheme}://${base.host}:${base.port}"
+            val token = tokens.current(environment)
+            val headerRequest = when {
+                bearerUpgrade -> Request.Builder().url(endpoint(null, null)).header("Authorization", "Bearer ${environment.accessToken}").build()
+                route.kind == RouteKind.Tunnel || headerUpgrades.usesTicket(originKey) -> null
+                // Off the caller's thread: the proof is a keystore signature.
+                else -> withContext(Dispatchers.IO) { authorizer.authorize(Request.Builder().url(endpoint(null, null)), token, "GET", socketBase).build() }
+            }
+            val authenticated = headerRequest != null && try {
+                // No request has shown yet that the host takes a DPoP credential on an upgrade, and a proxy in front of it may
+                // answer with anything or drop the connection, so any failure to open leaves it to the ticket.
+                val opened = openSocket(epoch, headerRequest) { !bearerUpgrade || it?.code == 401 || it?.code == 403 }
+                when {
+                    bearerUpgrade -> { withTimeout(connectionTimeoutMillis) { opened.await() }; true }
+                    withTimeoutOrNull(headerSocketPatienceMillis) { opened.await() } != null -> true
+                    abandonUnopened(epoch, opened) -> false
+                    // It was decided just as the time ran out.
+                    else -> { opened.await(); true }
+                }
+            } catch (_: UpgradeRefused) { false }
+            if (authenticated) { if (!bearerUpgrade) headerUpgrades.worked(originKey) }
+            else {
                 synchronized(lifecycleLock) { check(epoch == generation) { "Connection was cancelled" } }
-                request = ticketed()
+                val request = ticketed()
                 // A newer connect may have started during the ticket round trip; this one must not open a socket over it.
                 synchronized(lifecycleLock) { check(epoch == generation) { "Connection was cancelled" } }
-                withTimeout(connectionTimeoutMillis) { openSocket(epoch, request, refusable = false).await() }
+                withTimeout(connectionTimeoutMillis) { openSocket(epoch, request).await() }
+                // Remembered only now: the ticket opened what the headers did not, so neither the network, a newer connect
+                // nor a token renewed meanwhile was the reason.
+                if (headerRequest != null && !bearerUpgrade && tokens.current(environment).accessToken == token.accessToken) headerUpgrades.refused(originKey)
             }
             pongAt = System.currentTimeMillis()
             heartbeat = scope.launch {
@@ -1068,21 +1097,37 @@ class T3Client(
     /** The upgrade was refused with 401/403 before any session existed; the caller retries once with a ticket. */
     private class UpgradeRefused : IllegalStateException("WebSocket upgrade refused")
     /**
-     * Opens [request] as the live socket of [epoch]; the result completes once it is open. With [refusable], a 401/403
-     * answer to the upgrade completes it with [UpgradeRefused] instead of failing the connection.
+     * Gives up on the socket that should have completed [opened], so a ticketed one can take its place. False when it opened
+     * after all. It stops being [socket] before it is cancelled, so its failure can no longer end the connection.
      */
-    private fun openSocket(epoch: Long, request: Request, refusable: Boolean): CompletableDeferred<Unit> {
+    private fun abandonUnopened(epoch: Long, opened: CompletableDeferred<Unit>): Boolean {
+        val abandoned = synchronized(lifecycleLock) {
+            check(epoch == generation) { "Connection was cancelled" }
+            if (opened.isCompleted) return false
+            socket.also { socket = null }
+        }
+        abandoned?.cancel()
+        return true
+    }
+    /**
+     * Opens [request] as the live socket of [epoch]; the result completes once it is open. When [refused] accepts a failure
+     * before that (with the answer, if there was one), it completes with [UpgradeRefused] instead of failing the connection.
+     * A socket that is no longer [socket] says nothing about the connection, even within the same epoch.
+     */
+    private fun openSocket(epoch: Long, request: Request, refused: (Response?) -> Boolean = { false }): CompletableDeferred<Unit> {
         val opened = CompletableDeferred<Unit>()
         // This socket's parts; a new socket starts with a new joiner, and a superseded one drops what it held. Only the
         // socket's reader thread touches it.
         val parts = FramePartJoiner(maxFrameChars)
+        // Caller holds [lifecycleLock].
+        fun current(webSocket: WebSocket) = epoch == generation && webSocket === socket
         val listener = object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) { synchronized(lifecycleLock) { if (epoch == generation) opened.complete(Unit) else webSocket.cancel() } }
+            override fun onOpen(webSocket: WebSocket, response: Response) { synchronized(lifecycleLock) { if (current(webSocket)) opened.complete(Unit) else webSocket.cancel() } }
             override fun onMessage(webSocket: WebSocket, text: String) {
                 // Every part is a frame on the wire, so each one proves the socket alive (T3 counts socket messages). It is
                 // counted before the decode, so a link check never mistakes a socket busy decoding a large frame for a silent one.
                 synchronized(lifecycleLock) {
-                    if (epoch != generation) { parts.reset(); return }
+                    if (!current(webSocket)) { parts.reset(); return }
                     frameAt = System.currentTimeMillis(); awaitingReply = false; inboundFrames.update { it + 1 }
                 }
                 // Joined and parsed on the reader thread outside the lock (T3 audit: a multi-MB snapshot parsed under the
@@ -1092,7 +1137,7 @@ class T3Client(
                 val whole = try { parts.accept(text) } catch (error: Exception) { failure = error; null }
                 if (whole != null) try { frames = EffectRpc.decode(whole, maxFrameChars) } catch (error: Exception) { failure = error }
                 synchronized(lifecycleLock) {
-                    if (epoch != generation) { parts.reset(); return }
+                    if (!current(webSocket)) { parts.reset(); return }
                     when (val error = failure) {
                         is FrameTooLarge -> oversizedFrame(epoch, error)
                         null -> try { frames?.forEach { if (epoch == generation) receive(it) } } catch (_: Exception) { fail(epoch, "Invalid server RPC response") }
@@ -1101,10 +1146,14 @@ class T3Client(
                 }
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (refusable && !opened.isCompleted && (response?.code == 401 || response?.code == 403)) { opened.completeExceptionally(UpgradeRefused()); return }
-                opened.completeExceptionally(IllegalStateException("Connection failed")); fail(epoch, "Connection lost; any pending command outcome is uncertain. Reconnect to refresh.")
+                if (!opened.isCompleted && refused(response)) { opened.completeExceptionally(UpgradeRefused()); return }
+                synchronized(lifecycleLock) {
+                    val live = current(webSocket)
+                    opened.completeExceptionally(IllegalStateException("Connection failed"))
+                    if (live) fail(epoch, "Connection lost; any pending command outcome is uncertain. Reconnect to refresh.")
+                }
             }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { fail(epoch, "Connection closed; reconnect to refresh") }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { synchronized(lifecycleLock) { if (current(webSocket)) fail(epoch, "Connection closed; reconnect to refresh") } }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null) }
         }
         // Created and published under the lock, and only for the current connection: a newer connect keeps its own

@@ -62,7 +62,6 @@ class TokenRenewalTest {
             server.enqueue(json(descriptor))
             server.enqueue(renewal("new-secret"))
             server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}"""))
-            server.enqueue(json("""{"ticket":"rpc-ticket"}"""))
             server.enqueue(MockResponse().withWebSocketUpgrade(socketListener))
             val before = System.currentTimeMillis()
             // Expired an hour ago: the session still renews, so connect renews before using the token.
@@ -99,7 +98,6 @@ class TokenRenewalTest {
         try {
             server.enqueue(json(descriptor))
             server.enqueue(json("""{"authenticated":true,"permissions":["orchestration:operate"]}"""))
-            server.enqueue(json("""{"ticket":"rpc-ticket"}"""))
             server.enqueue(MockResponse().withWebSocketUpgrade(socketListener))
             server.enqueue(renewal("new-secret"))
             // Not due at connect; due about a second later.
@@ -344,7 +342,7 @@ class TokenRenewalTest {
         try {
             // Due but unexpired, renewal fails: the current token still connects.
             server.enqueue(json(descriptor)); server.enqueue(MockResponse().setResponseCode(503))
-            server.enqueue(json("""{"authenticated":true,"permissions":[]}""")); server.enqueue(json("""{"ticket":"rpc-ticket"}"""))
+            server.enqueue(json("""{"authenticated":true,"permissions":[]}"""))
             server.enqueue(MockResponse().withWebSocketUpgrade(socketListener))
             client.connect(environment(server.url("/").toString(), System.currentTimeMillis() + 30_000))
             withTimeout(30_000) { client.state.first { it.connection == ConnectionStatus.Connected } }
