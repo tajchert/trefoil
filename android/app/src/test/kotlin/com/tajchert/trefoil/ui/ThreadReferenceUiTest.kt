@@ -183,6 +183,15 @@ class ThreadReferenceUiTest {
         assertEquals(SideChatMark.None, sideChatMark(sideChat("a", "A")))
     }
 
+    @Test fun aSideChatWaitingOnItsBackgroundWorkKeepsSpinning() {
+        val parked = sideChat("a", "A").copy(completionHeldBackgroundWork = true)
+        assertEquals(SideChatMark.Working, sideChatMark(parked))
+        assertEquals(SideChatMark.Approval, sideChatMark(parked.copy(pendingRequestKind = "approval")))
+        assertEquals(SideChatMark.Input, sideChatMark(parked.copy(pendingRequestKind = "user_input")))
+        // A failed run needs the user first.
+        assertEquals(SideChatMark.Error, sideChatMark(parked.copy(status = "failed")))
+    }
+
     @Test fun sentTextSplitsIntoWordsAndReferencesInOrder() {
         val text = "before ${plan.marker()} ${notes.marker()} after"
         val parts = userTextParts(text, collectContextLinkMatches(text))

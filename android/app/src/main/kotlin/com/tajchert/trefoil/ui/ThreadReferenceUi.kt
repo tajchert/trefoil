@@ -54,6 +54,7 @@ import com.tajchert.trefoil.core.model.ClientState
 import com.tajchert.trefoil.core.model.SideThreadKind
 import com.tajchert.trefoil.core.model.ThreadReference
 import com.tajchert.trefoil.core.model.ThreadSummary
+import com.tajchert.trefoil.core.model.parkedOnBackgroundWork
 import com.tajchert.trefoil.core.model.ContextLinkMatch
 import com.tajchert.trefoil.core.model.collectContextLinkMatches
 import com.tajchert.trefoil.core.model.joinCitationDraft
@@ -201,7 +202,8 @@ internal fun sideChatMark(thread: ThreadSummary): SideChatMark = when (threadInd
     "input" -> SideChatMark.Input
     "working" -> SideChatMark.Working
     "error" -> SideChatMark.Error
-    else -> SideChatMark.None
+    // T3 `threadFollowsConnection`: idle while background work holds its completion is still running.
+    else -> if (thread.parkedOnBackgroundWork) SideChatMark.Working else SideChatMark.None
 }
 
 /** The side chats of the open thread, newest first: one chip each, with an approval or input dot while it waits for the user. */
