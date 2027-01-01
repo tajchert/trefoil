@@ -457,6 +457,68 @@ class TrefoilViewModelLifecycleTest {
         assertEquals("A probe the socket answers keeps the session", ConnectionAttempt(), model.connectionAttempt.value)
     }
 
+    /** Refuses Send now with the skill offer, and records each restart the user confirms. */
+    private inner class SkillSendsSpy(var refusal: String? = null) : TrefoilClient by client {
+        val restarts = mutableListOf<QueuedSkillRestart>()
+        override suspend fun steerQueuedMessage(runId: String) { throw QueuedSkillNeedsNewTurn(skillOffer) }
+        override suspend fun restartForQueuedSkill(restart: QueuedSkillRestart) {
+            restarts += restart
+            refusal?.let { throw QueuedSkillRestartRefused(it) }
+        }
+    }
+
+    private val skillOffer = QueuedSkillRestart("fixture", "thread", "run-q", "run-1", "att-1")
+
+    private fun offeredRestart(spy: SkillSendsSpy = SkillSendsSpy()): SkillSendsSpy {
+        openFreshThread()
+        mutable.value = mutable.value.copy(activeRunId = "run-1", runs = listOf(ConversationRun("run-1", "running", activeAttemptId = "att-1")),
+            queuedMessages = listOf(QueuedMessage("run-q", "msg-q", "later", canSendNow = true)))
+        model.queueSends = spy
+        model.steerQueued("run-q")
+        advance(500)
+        assertEquals(skillOffer, model.skillRestart.value)
+        return spy
+    }
+
+    @Test fun aSkillRestartOfferIsDroppedOnceWhatItWouldStopOrSendIsGone() {
+        val changes = listOf<Pair<String, (ClientState) -> ClientState>>(
+            "another thread" to { it.copy(selectedThreadId = "other") },
+            "the message left the queue" to { it.copy(queuedMessages = emptyList()) },
+            "another run is active" to { it.copy(activeRunId = "run-2") },
+            "the run ended" to { it.copy(activeRunId = null) },
+            "a new attempt" to { it.copy(runs = listOf(ConversationRun("run-1", "running", activeAttemptId = "att-2"))) },
+        )
+        val spy = offeredRestart()
+        val shownState = mutable.value
+        for ((name, change) in changes) {
+            mutable.value = shownState; advance(0)
+            model.steerQueued("run-q"); advance(500)
+            assertEquals(name, skillOffer, model.skillRestart.value)
+            mutable.value = change(shownState); advance(0)
+            assertEquals(name, null, model.skillRestart.value)
+            model.confirmSkillRestart(); advance(500)
+        }
+        assertTrue(spy.restarts.isEmpty())
+    }
+
+    @Test fun confirmingASkillRestartClearsTheOfferAndSendsExactlyOnce() {
+        val spy = offeredRestart()
+        model.confirmSkillRestart()
+        model.confirmSkillRestart()
+        advance(500)
+        assertEquals(null, model.skillRestart.value)
+        assertEquals(listOf(skillOffer), spy.restarts)
+    }
+
+    @Test fun aRefusedSkillRestartShowsTheServersReason() {
+        val spy = offeredRestart(SkillSendsSpy(refusal = "The turn or queue changed."))
+        model.confirmSkillRestart()
+        advance(500)
+        assertEquals("The turn or queue changed.", model.notice.value)
+        assertEquals(null, model.skillRestart.value)
+        assertEquals(1, spy.restarts.size)
+    }
+
     /** Records which shell read each path asks for; each read waits for its gate, as a slow snapshot would. */
     private inner class ShellReadsSpy : TrefoilClient by client {
         val calls = mutableListOf<String>()

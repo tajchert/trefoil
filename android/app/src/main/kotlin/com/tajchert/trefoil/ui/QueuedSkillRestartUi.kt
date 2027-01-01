@@ -19,10 +19,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.tajchert.trefoil.core.model.ClientState
 import com.tajchert.trefoil.core.model.QueuedSkillRestart
 
 /** The offer the server's refusal of "Send now" left open, and the user's answer to it. */
 data class QueuedSkillRestartUi(val restart: QueuedSkillRestart? = null, val onConfirm: () -> Unit = {}, val onDismiss: () -> Unit = {})
+
+/** The offer holds only while [state] still shows that thread, the queued message and the run attempt it would stop. */
+internal fun QueuedSkillRestart.stillApplies(state: ClientState): Boolean =
+    state.environment?.id == environmentId && state.selectedThreadId == threadId && state.activeRunId == targetRunId &&
+        state.queuedMessages.any { it.runId == runId } && state.runs.any { it.id == targetRunId && it.activeAttemptId == attemptId }
 
 val LocalQueuedSkillRestart = staticCompositionLocalOf { QueuedSkillRestartUi() }
 

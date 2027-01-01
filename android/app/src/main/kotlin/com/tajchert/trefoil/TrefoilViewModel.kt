@@ -26,6 +26,7 @@ import com.tajchert.trefoil.ui.loadSwipeActions
 import com.tajchert.trefoil.ui.saveSwipeActions
 import com.tajchert.trefoil.ui.threadWriteReport
 import com.tajchert.trefoil.ui.stopKey
+import com.tajchert.trefoil.ui.stillApplies
 import com.tajchert.trefoil.ui.ComposerCatalogTarget
 import com.tajchert.trefoil.ui.composerCatalogTarget
 import com.tajchert.trefoil.core.session.EnvironmentProbe
@@ -120,12 +121,14 @@ class TrefoilViewModel internal constructor(
         threadDiskCache = threadDiskCache, elapsedMillis = android.os.SystemClock::elapsedRealtime)
     /** Shell re-reads (pull-to-refresh, resume catch-up) go through this; replaced only by tests. */
     internal var shellReads: TrefoilClient = client
+    /** "Send now" and the skill restart go through this; replaced only by tests. */
+    internal var queueSends: TrefoilClient = client
     val usageController = UsageController(viewModelScope, { client }, onReport = {
         try { widgetSync.report(it) } catch (e: CancellationException) { throw e } catch (_: Exception) { /* Widget storage must not fail app reads. */ }
     })
     val usage = usageController.state
     private val _skillRestart = MutableStateFlow<QueuedSkillRestart?>(null)
-    /** "Stop turn and send" as offered after a refused Send now; dropped when another thread is selected. */
+    /** "Stop turn and send" as offered after a refused Send now; dropped once it no longer [stillApplies]. */
     internal val skillRestart: StateFlow<QueuedSkillRestart?> = _skillRestart.asStateFlow()
 
     init {
@@ -328,7 +331,7 @@ class TrefoilViewModel internal constructor(
                 val key = stopKey(it.environment?.id, it.selectedThreadId)
                 if (!it.canStop) stopGuard.release(key)
                 queueGuard.onState(key) { it.queueSignature() }
-                _skillRestart.update { offer -> offer?.takeIf { o -> o.environmentId == it.environment?.id && o.threadId == it.selectedThreadId } }
+                _skillRestart.update { offer -> offer?.takeIf { o -> o.stillApplies(it) } }
             }
         }
         // A launch whose thread a connected snapshot lists is settled, also one restored from an earlier session. Only the
@@ -1231,8 +1234,8 @@ class TrefoilViewModel internal constructor(
     }
     fun cancelQueued(runId: String) = queueOperation("Could not remove the queued message. Check the queue before trying again.") { client.cancelQueuedMessage(runId) }
     fun steerQueued(runId: String) = queueOperation(QUEUED_SEND_FAILED, handled = { error ->
-        (error as? QueuedSkillNeedsNewTurn)?.also { _skillRestart.value = it.restart } != null
-    }) { client.steerQueuedMessage(runId) }
+        (error as? QueuedSkillNeedsNewTurn)?.also { _skillRestart.value = it.restart.takeIf { offer -> offer.stillApplies(client.state.value) } } != null
+    }) { queueSends.steerQueuedMessage(runId) }
     fun dismissSkillRestart() { _skillRestart.value = null }
     /** The user's consent to stop the turn: one new command, gone from the screen as soon as it is taken. */
     fun confirmSkillRestart() {
@@ -1241,7 +1244,7 @@ class TrefoilViewModel internal constructor(
             (error as? QueuedSkillRestartRefused)?.also { _notice.value = it.message } != null
         }) {
             _skillRestart.value = null
-            client.restartForQueuedSkill(restart)
+            queueSends.restartForQueuedSkill(restart)
         }
     }
     fun reorderQueued(runId: String, beforeRunId: String?) = queueOperation("Could not move the queued message. Check the queue before trying again.") { client.reorderQueuedMessage(runId, beforeRunId) }

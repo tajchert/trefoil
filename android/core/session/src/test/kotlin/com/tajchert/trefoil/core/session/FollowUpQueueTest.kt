@@ -357,6 +357,15 @@ class FollowUpQueueTest {
     assertTrue(error is IllegalStateException && error !is QueuedSkillNeedsNewTurn)
   }
 
+  @Test fun skillRestartForAnotherThreadIsRefusedBeforeSending() = connected(busy()) {
+    for (other in listOf(QueuedSkillRestart("env-1", "other", "q-1", "run-1", "att-1"), QueuedSkillRestart("env-2", "parent", "q-1", "run-1", "att-1"))) {
+      val error = runCatching { client.restartForQueuedSkill(other) }.exceptionOrNull()
+      assertEquals("The thread changed; try again", error?.message)
+    }
+    assertTrue(sent().isEmpty())
+    assertTrue(client.state.value.canWrite)
+  }
+
   @Test fun skillRestartIsNotSentAfterDisconnect() = connected(busy()) {
     client.disconnect()
     assertTrue(runCatching { client.restartForQueuedSkill(QueuedSkillRestart("env-1", "parent", "q-1", "run-1", "att-1")) }.isFailure)
