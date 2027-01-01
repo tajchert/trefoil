@@ -88,6 +88,8 @@ internal fun clientActivityId(application: Application): String {
     return "mobile-${UUID.randomUUID()}".also { prefs.edit().putString(CLIENT_ACTIVITY_ID_KEY, it).apply() }
 }
 private const val CLIENT_ACTIVITY_ID_KEY = "client_activity_id"
+/** How long the cold-start connect runs without a result before its machine is probed too. */
+private const val COLD_PROBE_DELAY_MS = 1_000L
 /** Waits before each automatic reconnect attempt after an unexpected drop; one episode per drop. */
 internal val AUTO_RECONNECT_BACKOFF_MS = listOf(2_000L, 5_000L, 15_000L)
 /** A connection up for this long was healthy (T3 `BACKOFF_RESET_AFTER_MS`): losing it is likely a restart or a network hiccup. */
@@ -900,8 +902,9 @@ class TrefoilViewModel internal constructor(
      * Routes that cannot work on plain cellular are left out ([usableRoutes]); when the network stops being plain cellular
      * during the attempt, they are tried before it fails (through the client, so the URL policy still applies).
      *
-     * While [quiet] holds (the cold-start connect, see [startConnect]), a machine without SSH is probed alongside the
-     * attempt; a failure ends quietly ([QuietStartupFailure]) only when that probe finds the machine unreachable. Anything
+     * While [quiet] holds (the cold-start connect, see [startConnect]), a machine without SSH is probed once the attempt
+     * failed, or beside it when it has no result after [COLD_PROBE_DELAY_MS]; a connect that answers sooner asks the host
+     * nothing twice. A failure ends quietly ([QuietStartupFailure]) only when that probe finds the machine unreachable. Anything
      * a probe reports otherwise (sign-in rejected, blocked address, another machine, a server that answers while the
      * session fails) and every SSH failure or login prompt is a normal failure.
      */
@@ -928,7 +931,9 @@ class TrefoilViewModel internal constructor(
             try { ensureSaved() } catch (e: MachineRemovedException) { client.disconnect(); throw e }
         }
         val keys = hostKeys
+        val connectFailed = CompletableDeferred<Unit>()
         val reachability = if (quiet != null && environment.ssh == null) viewModelScope.async {
+            withTimeoutOrNull(COLD_PROBE_DELAY_MS) { connectFailed.await() }
             try { machineProbe(environment, keys) } catch (e: CancellationException) { throw e } catch (_: Exception) { MachineProbe.Unknown }
         } else null
         try {
@@ -954,8 +959,11 @@ class TrefoilViewModel internal constructor(
                     if (error.isAuthRejectedFailure()) _authRejected.update { it + (environment.id to (error.message ?: "Session expired; pair again.")) }
                     // Quiet only when the connect itself failed to reach the machine: a sign-in rejected, an address refused by
                     // the URL policy or anything after a successful session check is shown, whatever the probe found.
-                    if (reachability != null && error.isUnreachableFailure() && reachability.await() == MachineProbe.Unreachable && quiet?.invoke() == true)
-                        throw QuietStartupFailure(environment.id)
+                    if (reachability != null && error.isUnreachableFailure() && quiet?.invoke() == true) {
+                        connectFailed.complete(Unit)
+                        // Asked again: the user may have taken the attempt over while the probe ran.
+                        if (reachability.await() == MachineProbe.Unreachable && quiet.invoke()) throw QuietStartupFailure(environment.id)
+                    }
                     throw error
                 }
             }

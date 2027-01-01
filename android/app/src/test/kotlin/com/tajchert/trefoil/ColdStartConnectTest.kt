@@ -34,6 +34,18 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlinx.coroutines.cancel
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import java.time.Duration
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -142,6 +154,51 @@ class ColdStartConnectTest {
         override fun close() { socket.close() }
     }
     private val closeables = mutableListOf<AutoCloseable>()
+
+    /** A whole host over plain loopback HTTP, up to a live shell; [requests] are the paths asked, in order. */
+    private inner class LiveServer(private val environmentId: String) : AutoCloseable {
+        private val server = MockWebServer()
+        val requests = CopyOnWriteArrayList<String>()
+        init {
+            closeables += this
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty().substringBefore('?')
+                    requests += path
+                    fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
+                    return when (path) {
+                        "/.well-known/t3/environment" -> json("""{"environmentId":"$environmentId","orchestrationProtocolVersion":2}""")
+                        "/api/auth/session" -> json("""{"authenticated":true,"permissions":["orchestration:operate"]}""")
+                        // Held back a little, so anything asked beside the connect arrives before its shell.
+                        "/ws" -> MockResponse().withWebSocketUpgrade(listener).setHeadersDelay(300, TimeUnit.MILLISECONDS)
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            server.start()
+        }
+        private val listener = object : WebSocketListener() {
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null) }
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val parsed = Json.parseToJsonElement(text)
+                for (frame in (parsed as? JsonArray)?.map { it.jsonObject } ?: listOf(parsed.jsonObject)) {
+                    val id = frame["id"]?.jsonPrimitive?.content
+                    when (frame["_tag"]?.jsonPrimitive?.content) {
+                        "Ping" -> webSocket.send("""{"_tag":"Pong"}""")
+                        "Request" -> when (frame["tag"]?.jsonPrimitive?.content) {
+                            "subscribeServerConfig" -> webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"version":1,"type":"snapshot","config":{"providers":[]}}]}""")
+                            "orchestration.subscribeShell" -> webSocket.send("""{"_tag":"Chunk","requestId":"$id","values":[{"kind":"snapshot","snapshot":{"projects":[],"threads":[]}},{"kind":"synchronized"}]}""")
+                        }
+                    }
+                }
+            }
+        }
+        val url: String get() = server.url("/").toString()
+        override fun close() { server.shutdown() }
+    }
+
+    /** Moves the main looper's clock on. */
+    private fun advance(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
 
     /** The view model's private last-used key (lastEnvironmentId). */
     private val LAST_ENVIRONMENT = "lastEnvironmentId"
@@ -258,7 +315,7 @@ class ColdStartConnectTest {
         val alphaServer = HangingServer(); val betaServer = HangingServer()
         start(MemoryStore(listOf(machine("alpha", alphaServer), machine("beta", betaServer))), lastUsed = "alpha", probes = emptyMap())
         awaitTrue { alphaServer.accepted.get() >= 1 }
-        assertEquals("Only the connecting machine is probed, alongside its attempt", listOf("alpha"), probed.toList())
+        assertTrue("A connect that has only just started is not probed", probed.isEmpty())
         alphaServer.refuse()
         awaitTrue { "beta" in probed }
         assertNull(model.notice.value)
@@ -273,6 +330,30 @@ class ColdStartConnectTest {
         assertEquals(acceptedAfterSettling, alphaServer.accepted.get())
         assertEquals(1L, connects())
         assertFalse(model.working.value)
+    }
+
+    @Test fun theColdStartConnectIsProbedOnlyAfterASecondWithoutAResult() {
+        val alphaServer = HangingServer()
+        start(MemoryStore(listOf(machine("alpha", alphaServer))), lastUsed = "alpha", probes = emptyMap())
+        awaitTrue { alphaServer.accepted.get() >= 1 }
+        idleFor(200)
+        advance(900)
+        assertTrue("Still connecting, within the second", probed.isEmpty())
+        advance(200)
+        assertEquals(listOf("alpha"), probed.toList())
+        assertTrue("The attempt goes on beside the probe", model.working.value)
+    }
+
+    @Test fun aColdStartConnectThatSucceedsAsksTheHostNothingTwice() {
+        val server = LiveServer("alpha")
+        val alpha = SavedEnvironment("alpha", "Alpha", server.url, "alpha-token", allowInsecureHttp = true, tokenType = AccessTokenType.Bearer)
+        // The real prober, so a probe beside the connect would show in the requests.
+        start(MemoryStore(listOf(alpha)), lastUsed = "alpha")
+        awaitTrue { model.state.value.shellLive }
+        idleFor(300)
+        println("COLDSTART requests before the first live shell: ${server.requests}")
+        // The link state is read once the shell is live: not part of the connect.
+        assertEquals(listOf("/.well-known/t3/environment", "/api/auth/session", "/ws"), server.requests.filter { it != "/api/connect/link-state" })
     }
 
     @Test fun aFailureTheProbeCannotExplainStaysLoudAndNothingAutoConnects() {
