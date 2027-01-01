@@ -6,6 +6,7 @@ package com.tajchert.trefoil.ui
 import com.tajchert.trefoil.core.model.ProviderRetry
 import com.tajchert.trefoil.core.model.RemoteFileReference
 import com.tajchert.trefoil.core.model.ToolActivity
+import com.tajchert.trefoil.core.model.nonEmptyStructuredContent
 import java.math.BigDecimal
 import java.math.RoundingMode
 import kotlinx.serialization.json.Json
@@ -517,7 +518,7 @@ private fun t3ResultFailed(value: JsonElement?, depth: Int): Boolean {
             (value["is_error"] as? JsonPrimitive)?.booleanOrNull == true ||
             (value["_tag"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.let { errorTag.containsMatchIn(it) } == true ||
             (value["error"] != null && value["error"] !is JsonNull) ||
-            t3ResultFailed(value["structuredContent"] ?: value["content"], depth + 1)
+            t3ResultFailed(nonEmptyStructuredContent(value["structuredContent"]) ?: value["content"], depth + 1)
     }
 }
 

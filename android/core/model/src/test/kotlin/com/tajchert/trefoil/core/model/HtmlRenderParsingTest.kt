@@ -50,6 +50,23 @@ class HtmlRenderParsingTest {
         assertNull(render("html_render", """{"content":[{"type":"text","text":"not json"}]}"""))
     }
 
+    @Test fun emptyStructuredContentDoesNotHideContent() {
+        val block = """{"type":"text","text":${JsonPrimitive("""{"htmlRender":$chartJson}""")}}"""
+        val sent = """{"type":"text","text":"{\"sentMessage\":\"Hi\"}"}"""
+        listOf("{}", "[]", "null").forEach { empty ->
+            assertEquals(empty, chart, render("html_render", """{"structuredContent":$empty,"content":[$block]}"""))
+            assertEquals(empty, "Hi", sentMessageFromToolItem("dynamic_tool", "completed", "mcp__t3-code__send_to_user", json("""{"structuredContent":$empty,"content":[$sent]}""")))
+        }
+    }
+
+    @Test fun wrappedContentEntriesAreUnwrapped() {
+        val block = """{"type":"content","content":{"type":"text","text":${JsonPrimitive("""{"htmlRender":$chartJson}""")}}}"""
+        assertEquals(chart, render("html_render", "[$block]"))
+        assertEquals(chart, render("html_render", """{"structuredContent":{},"content":[$block]}"""))
+        val sent = """{"type":"content","content":{"type":"text","text":"{\"sentMessage\":\"Hi\"}"}}"""
+        assertEquals("Hi", sentMessageFromToolItem("dynamic_tool", "completed", "mcp__t3-code__send_to_user", json("[$sent]")))
+    }
+
     @Test fun toolNameResolution() {
         val output = """{"htmlRender":$chartJson}"""
         listOf("html_render", "mcp__t3-code__html_render", "mcp__t3_code__html_render", "mcp__T3-Code__html_render",

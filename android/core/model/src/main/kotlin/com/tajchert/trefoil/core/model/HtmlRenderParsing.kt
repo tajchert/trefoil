@@ -97,6 +97,13 @@ fun readHtmlRenderReference(value: JsonElement?): HtmlRenderReference? {
 private class ResultReadBudget(var remainingBytes: Int = MAX_PARSED_BYTES, var remainingNodes: Int = MAX_ENVELOPE_NODES, var exceeded: Boolean = false)
 private class ResultEnvelope(val data: JsonObject? = null, val failed: Boolean = false)
 
+/**
+ * Port of `nonEmptyStructuredContent` in T3's toolOutput.ts: MCP servers can send empty `structuredContent` beside
+ * the real result in `content`. Null when [value] is absent, JSON null, `{}` or `[]`.
+ */
+fun nonEmptyStructuredContent(value: JsonElement?): JsonElement? =
+    value?.takeUnless { it is JsonNull || (it is JsonObject && it.isEmpty()) || (it is JsonArray && it.isEmpty()) }
+
 /** Port of `readResult` in T3's toolOutput.ts: unwraps stringified JSON, content blocks and MCP envelopes. */
 private fun readResult(value: JsonElement?, budget: ResultReadBudget, depth: Int = 0): ResultEnvelope {
     if (depth > MAX_ENVELOPE_DEPTH || budget.remainingNodes-- <= 0) {
@@ -118,7 +125,10 @@ private fun readResult(value: JsonElement?, budget: ResultReadBudget, depth: Int
             if (value.size > MAX_CONTENT_BLOCKS) { budget.exceeded = true; return ResultEnvelope() }
             var data: JsonObject? = null
             var failed = false
-            for (block in value) {
+            for (entry in value) {
+                // Some providers wrap each block as `{type: "content", content: {type: "text", text}}`.
+                val wrapper = (entry as? JsonObject)?.takeIf { (it["type"] as? JsonPrimitive)?.let { type -> type.isString && type.content == "content" } == true }
+                val block = if (wrapper != null) wrapper["content"] else entry
                 val text = (block as? JsonObject)?.get("text")
                 val inner = if (text is JsonObject) text["text"]?.takeIf { it !is JsonNull } ?: text else text
                 val result = readResult(inner, budget, depth + 1)
@@ -134,7 +144,7 @@ private fun readResult(value: JsonElement?, budget: ResultReadBudget, depth: Int
                 (value["is_error"] as? JsonPrimitive)?.let { !it.isString && it.content == "true" } == true ||
                 (value["_tag"] as? JsonPrimitive)?.takeIf { it.isString }?.content == "OrchestratorMcpFailure" ||
                 present("error") != null
-            val content = present("structuredContent") ?: value["content"]
+            val content = nonEmptyStructuredContent(value["structuredContent"]) ?: value["content"]
             if (content != null) {
                 val nested = readResult(content, budget, depth + 1)
                 return ResultEnvelope(nested.data, failed || nested.failed)

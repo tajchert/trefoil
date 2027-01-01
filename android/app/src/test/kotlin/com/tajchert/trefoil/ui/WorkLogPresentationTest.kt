@@ -134,6 +134,13 @@ class WorkLogPresentationTest {
         assertFalse(preview(output = """{"content":[{"type":"text","text":"ok"}]}""").displayFailure)
     }
 
+    @Test fun emptyStructuredContentDoesNotHideAFailedT3Result() {
+        val failure = """{"type":"text","text":"{\"_tag\":\"OrchestratorMcpFailure\"}"}"""
+        listOf("{}", "[]", "null").forEach { empty ->
+            assertTrue(empty, preview(output = """{"structuredContent":$empty,"content":[$failure]}""").displayFailure)
+        }
+    }
+
     @Test fun oversizedT3FailureResultsAreStillDetected() {
         val filler = "x".repeat(60_000)
         // Trailing flag (typical MCP envelope), leading flag, string-escaped flag, and an error `_tag`.
