@@ -110,6 +110,14 @@ class AddProjectRulesTest {
         assertEquals("https://codeberg.org/o/r.git", R.defaultCloneUrl(RepositoryInfo("forgejo", "o/r", "https://codeberg.org/o/r.git", "git@codeberg.org:o/r.git")))
     }
 
+    @Test fun cloneCommandsWithGitAndScpAddressesNormalize() {
+        listOf("git://example.com/o/r.git", "me@example.com:o/r.git", "example.com:o/r.git", "git@host")
+            .forEach { assertEquals(it, it, R.normalizePastedCloneUrl("git clone $it")) }
+        assertEquals("me@example.com:o/r.git", R.normalizePastedCloneUrl("gh repo clone me@example.com:o/r.git"))
+        listOf("git clone C:\\x", "git clone --depth=1", "git clone me@example.com:o/r.git dir", "git clone ./local")
+            .forEach { assertEquals(it, it, R.normalizePastedCloneUrl(it)) }
+    }
+
     @Test fun pathsAndTitles() {
         assertEquals("Enter a project path.", R.resolvePathError("  ", windowsHost = false))
         assertEquals("Windows-style paths are only supported on Windows environments.", R.resolvePathError("C:\\code", windowsHost = false))
