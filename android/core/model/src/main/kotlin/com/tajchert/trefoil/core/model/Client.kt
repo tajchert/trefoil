@@ -634,6 +634,8 @@ interface TrefoilClient {
     val routeHints: Flow<RouteHints> get() = emptyFlow()
     /** Credential-free preflight: true when route answers /.well-known/t3/environment as environmentId (protocol 2) within timeoutMillis. Applies URL policy with allowInsecureHttp. */
     suspend fun preflight(environmentId: String, route: EnvironmentRoute, allowInsecureHttp: Boolean, timeoutMillis: Long): Boolean = false
+    /** The device moved to another network: which addresses were silent before says nothing about it. */
+    fun networkChanged() {}
     /** True when a route switch now cannot abandon an in-flight mutation (no pending dispatch, launch, respond, stop, thread action). */
     fun isIdleForRouteSwitch(): Boolean = false
     /** Pings the live connection: true when a pong arrives within [timeoutMillis]; otherwise the connection fails (its drop handling runs) and false. */

@@ -161,6 +161,44 @@ class RouteConnectTest {
         assertFalse("The cancelled loser never gets the token", lan.tokenSent())
     }
 
+    /** The head starts a connect asked for: true when every better route still running was silent before. */
+    private class HeadStarts(@Volatile var millis: Long = 50) : (Boolean) -> Long {
+        private val asked = CopyOnWriteArrayList<Boolean>()
+        override fun invoke(silentBefore: Boolean): Long { asked += silentBefore; return millis }
+        fun take(): Set<Boolean> = asked.toSet().also { asked.clear() }
+    }
+    private val noAnswer get() = MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
+
+    @Test fun aRouteSilentInTheLastConnectGetsAShortHeadStartUntilItAnswersOrTheNetworkChanges() = runBlocking {
+        assertEquals(500L, routeHeadStartMillis(silentBefore = false)); assertEquals(100L, routeHeadStartMillis(silentBefore = true))
+        val gone = java.util.concurrent.atomic.AtomicBoolean(true)
+        val lan = Host(descriptor = { if (gone.get()) noAnswer else json("""{"environmentId":"env-1","orchestrationProtocolVersion":2}""") })
+        val tunnel = Host()
+        val starts = HeadStarts()
+        val client = T3Client(scope, routeTimeoutMillis = { 30_000 }, headStartMillis = starts).also { clients += it }
+        val routes = listOf(lan.route(RouteKind.Lan, RouteSource.Paired), tunnel.route(RouteKind.Tunnel))
+        suspend fun connect(): Set<Boolean> { client.connect(environment(lan.url), routes); assertEquals(RouteKind.Tunnel, client.state.value.activeRoute?.kind); return starts.take() }
+        assertEquals(setOf(false), connect())
+        assertEquals(setOf(true), connect())
+        client.networkChanged()
+        assertEquals("Another network, another chance", setOf(false), connect())
+        assertEquals(setOf(true), connect())
+        gone.set(false)
+        assertTrue(client.preflight("env-1", routes.first(), allowInsecureHttp = false, timeoutMillis = 30_000))
+        gone.set(true)
+        assertEquals("It answered since", setOf(false), connect())
+        assertFalse(lan.tokenSent())
+    }
+
+    @Test fun anotherBetterRouteKeepsTheWholeHeadStart() = runBlocking {
+        val silent = Host(descriptor = { noAnswer }); val slow = Host(descriptor = { noAnswer }); val tunnel = Host()
+        val starts = HeadStarts()
+        val client = T3Client(scope, routeTimeoutMillis = { 30_000 }, headStartMillis = starts).also { clients += it }
+        client.connect(environment(silent.url), listOf(silent.route(RouteKind.Lan), tunnel.route(RouteKind.Tunnel))); starts.take()
+        client.connect(environment(silent.url), listOf(silent.route(RouteKind.Lan), slow.route(RouteKind.Tailnet), tunnel.route(RouteKind.Tunnel)))
+        assertEquals(setOf(false), starts.take())
+    }
+
     @Test fun losingRouteStuckInDnsNeverHoldsUpTheWinnerAndItsTimeoutEndsTheWait() = runBlocking {
         val release = java.util.concurrent.CountDownLatch(1)
         // Cancelling an OkHttp call does not reach a lookup in progress: this one only returns when released.

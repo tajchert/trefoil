@@ -1926,6 +1926,7 @@ class TrefoilViewModel internal constructor(
         val wasCellular = cellularOnly
         if (defaultNetwork != handle) cellularOnly = null
         networkKnown = true; defaultNetwork = handle; networkAvailable = true
+        if (changed) client.networkChanged()
         if (!(foreground || keepAlive)) return
         reconnectWhenOnline?.let { scheduleAutoReconnect(it, immediate = true); return }
         if (changed && state.value.connection == ConnectionStatus.Connected) {
@@ -1961,6 +1962,7 @@ class TrefoilViewModel internal constructor(
         if (defaultNetwork != handle || cellularOnly == plainCellular) return
         val wasCellular = cellularOnly
         cellularOnly = plainCellular
+        if (wasCellular == true) client.networkChanged()
         refreshRouteMonitor()
         // The same network gained a local transport (or VPN): its private routes may answer now.
         if (wasCellular == true && foreground && state.value.connection == ConnectionStatus.Connected) routeMonitor.requestCheck(networkChanged = true)

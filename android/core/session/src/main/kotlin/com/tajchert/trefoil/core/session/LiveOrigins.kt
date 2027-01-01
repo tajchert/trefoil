@@ -1,8 +1,11 @@
 package com.tajchert.trefoil.core.session
 
+import com.tajchert.trefoil.core.model.EnvironmentRoute
+import com.tajchert.trefoil.core.model.RouteKind
 import kotlinx.coroutines.*
 import kotlinx.coroutines.selects.select
 import okhttp3.HttpUrl
+import java.util.concurrent.ConcurrentHashMap
 
 /** Scheme, host and port: what a connection, and a memory of how it behaved, belongs to. */
 internal val HttpUrl.origin: String get() = "$scheme://$host:$port"
@@ -37,6 +40,19 @@ internal class LiveOrigins(private val nowMillis: () -> Long, private val idleLi
     }
     /** The idle connections are gone, and with them what was known about them. */
     @Synchronized fun forget() = answeredAt.clear()
+}
+
+/**
+ * Routes that did not answer when last asked (T3 `silentRouteIds`), such as the home address away from home: a connect gives
+ * them only a short head start before it takes a worse one. In memory only, and forgotten when the network changes.
+ */
+internal class SilentRoutes {
+    private val silent = ConcurrentHashMap.newKeySet<Pair<String, String>>()
+    /** An SSH tunnel's address is new each time, so it is never kept. */
+    fun add(environmentId: String, route: EnvironmentRoute) { if (route.kind != RouteKind.Ssh) silent += environmentId to route.baseUrl }
+    fun remove(environmentId: String, route: EnvironmentRoute) { silent -= environmentId to route.baseUrl }
+    fun contains(environmentId: String, route: EnvironmentRoute): Boolean = (environmentId to route.baseUrl) in silent
+    fun clear() = silent.clear()
 }
 
 /**

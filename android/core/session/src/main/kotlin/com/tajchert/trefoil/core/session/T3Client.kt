@@ -27,6 +27,9 @@ import kotlin.coroutines.resumeWithException
 private const val FRESH_THREAD_WAIT_MS = 3_000L
 /** After a route verifies, how long better-ranked routes still in flight may take to answer before it is chosen. */
 internal const val ROUTE_HEAD_START_MS = 500L
+/** T3 `NEARBY_ROUTE_GRACE_MS`: the same wait when all of those routes were silent in the last connect ([SilentRoutes]). */
+internal const val SILENT_ROUTE_GRACE_MS = 100L
+internal fun routeHeadStartMillis(silentBefore: Boolean): Long = if (silentBefore) SILENT_ROUTE_GRACE_MS else ROUTE_HEAD_START_MS
 private const val LINK_STATE_TIMEOUT_MS = 5_000L
 /** Shortest gap between two bounded-window refetches of the selected thread while its events stream in. */
 internal const val THREAD_REFRESH_INTERVAL_MS = 400L
@@ -162,6 +165,8 @@ class T3Client(
     private val headerSocketPatienceMillis: Long = HEADER_SOCKET_PATIENCE_MS,
     /** How long a route's descriptor may stay silent before it is asked a second time ([hedged]); tests change it. */
     private val descriptorHedgeMillis: Long = 2_000,
+    /** How long a verified route waits for better-ranked ones, by whether all of those were silent before; tests change it. */
+    private val headStartMillis: (silentBefore: Boolean) -> Long = ::routeHeadStartMillis,
 ) : TrefoilClient {
     private val clientActivityId = clientActivityId?.takeIf(::clientActivityIdValid)
     private val authorizer = tokens.authorizer
@@ -186,6 +191,7 @@ class T3Client(
     private val attachmentCalls = mutableSetOf<Call>()
     private val headerUpgrades = HeaderUpgradeMemory(elapsedMillis)
     private val liveOrigins = LiveOrigins(elapsedMillis)
+    private val silentRoutes = SilentRoutes()
     @Volatile private var socket: WebSocket? = null
     /** The live socket's Ack batching (`?ackWindow`); replaced with each socket. Guarded by [lifecycleLock]. */
     private var chunkAcks = ChunkAcks()
@@ -744,8 +750,8 @@ class T3Client(
     /**
      * Preflights [routes] concurrently: each passes the URL policy and must answer the credential-free descriptor as
      * `environment.id` within its kind's timeout before the bearer may go to it. The best-ranked verified route wins;
-     * once any route verifies, better-ranked routes still in flight get [ROUTE_HEAD_START_MS] (within their own
-     * timeout) to answer before a worse one is chosen. The token goes to the chosen route only. A route that is
+     * once any route verifies, better-ranked routes still in flight get [headStartMillis] (within their own
+     * timeout) to answer before a worse one is chosen, and are remembered as silent when they do not. The token goes to the chosen route only. A route that is
      * blocked, silent, failing or another machine is skipped, and so is one whose session read fails or is refused
      * without T3's verdict (a bare 401/403 may be a proxy guarding that route only: [ConnectFailure.Denied]); a host that
      * rejects the token itself (not authenticated, or a 401 with `credentialFailureReason`) stops, since the token belongs
@@ -784,6 +790,8 @@ class T3Client(
                 } catch (error: CancellationException) { throw error }
                 catch (error: RouteSelectionFailed) { RouteFailure(error.kind, error.error, error.incompatible) }
                 catch (error: Exception) { RouteFailure(preSessionKind(error), error) }
+                if ((outcome as? RouteFailure)?.error is java.io.InterruptedIOException) silentRoutes.add(environment.id, route)
+                else silentRoutes.remove(environment.id, route)
                 preflights.set(index, outcome)
                 settled.update { it + 1 }
             }
@@ -797,7 +805,7 @@ class T3Client(
         val incompatible = BooleanArray(routes.size)
         try {
             while (true) {
-                val index = preferredRoute(preflights, tried, settled) ?: break
+                val index = preferredRoute(environment.id, routes, preflights, tried, settled) ?: break
                 tried[index] = true
                 val verified = preflights.get(index) as VerifiedRoute
                 currentCoroutineContext().ensureActive()
@@ -841,25 +849,29 @@ class T3Client(
      * The best-ranked untried route whose preflight verified, once no better-ranked untried route is still running or
      * the head start since a verified answer is over; null when every untried route failed its preflight.
      */
-    private suspend fun preferredRoute(preflights: java.util.concurrent.atomic.AtomicReferenceArray<Any?>, tried: BooleanArray, settled: StateFlow<Int>): Int? {
-        var deadline: Long? = null
+    private suspend fun preferredRoute(environmentId: String, routes: List<EnvironmentRoute>, preflights: java.util.concurrent.atomic.AtomicReferenceArray<Any?>, tried: BooleanArray, settled: StateFlow<Int>): Int? {
+        var verifiedAt: Long? = null
         while (true) {
             val seen = settled.value
-            var betterRunning = false
+            val running = mutableListOf<EnvironmentRoute>()
             var verified = -1
             for (index in 0 until preflights.length()) {
                 if (tried[index]) continue
                 when (preflights.get(index)) {
-                    null -> betterRunning = true
+                    null -> running += routes[index]
                     is VerifiedRoute -> { verified = index; break }
                 }
             }
-            if (!betterRunning) return verified.takeIf { it >= 0 }
+            if (running.isEmpty()) return verified.takeIf { it >= 0 }
             if (verified < 0) { settled.first { it != seen }; continue }
             val now = System.nanoTime()
-            val until = deadline ?: (now + ROUTE_HEAD_START_MS * 1_000_000).also { deadline = it }
-            val remaining = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(until - now)
-            if (remaining <= 0 || withTimeoutOrNull(remaining) { settled.first { it != seen } } == null) return verified
+            val since = verifiedAt ?: now.also { verifiedAt = it }
+            val headStart = headStartMillis(running.all { silentRoutes.contains(environmentId, it) })
+            val remaining = headStart - java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(now - since)
+            if (remaining <= 0 || withTimeoutOrNull(remaining) { settled.first { it != seen } } == null) {
+                running.forEach { silentRoutes.add(environmentId, it) }
+                return verified
+            }
         }
     }
 
@@ -1511,9 +1523,15 @@ class T3Client(
     override suspend fun preflight(environmentId: String, route: EnvironmentRoute, allowInsecureHttp: Boolean, timeoutMillis: Long): Boolean {
         if (route.kind == RouteKind.Ssh || timeoutMillis <= 0) return false
         val base = try { url(route.baseUrl, allowInsecureHttp) } catch (_: PairingException) { return false }
-        return try { withTimeoutOrNull(timeoutMillis) { descriptor(base, timeoutMillis).string("environmentId") == environmentId } == true }
+        return try {
+            val answers = withTimeoutOrNull(timeoutMillis) { descriptor(base, timeoutMillis).string("environmentId") == environmentId } == true
+            if (answers) silentRoutes.remove(environmentId, route)
+            answers
+        }
         catch (error: CancellationException) { throw error } catch (_: Exception) { false }
     }
+
+    override fun networkChanged() = silentRoutes.clear()
 
     /**
      * Counts every mutation from its first local check until its outcome: message send, interrupt, thread stop, queue changes, request response,
