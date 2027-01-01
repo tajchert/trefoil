@@ -52,6 +52,23 @@ class ThreadHistoryMergeTest {
         assertEquals(listOf("item-2", "item-3", "item-0", "item-1"), merged.objects("turnItems").map { it.string("id") })
     }
 
+    private fun ordered(ordinal: Int, source: String = threadId, visibility: String = "local") = row(
+        JsonObject(item("item-$ordinal") + ("ordinal" to JsonPrimitive(ordinal))), ordinal, source, visibility)
+
+    @Test fun ordersACrossingPageWithoutASharedRowByOrdinal() {
+        val merged = ThreadHistoryMerge.mergeOlderPage(projection(listOf(ordered(2), ordered(5))), page(listOf(ordered(1), ordered(3), ordered(6))))
+        assertEquals(listOf("item-1", "item-2", "item-3", "item-5", "item-6"), ids(merged))
+        assertEquals(listOf(0, 1, 2, 3, 4), positions(merged))
+    }
+
+    @Test fun keepsThePageFirstWhenOrdinalsDoNotCrossOrRowsAreInherited() {
+        val inOrder = ThreadHistoryMerge.mergeOlderPage(projection(listOf(ordered(4), ordered(5))), page(listOf(ordered(1), ordered(2))))
+        assertEquals(listOf("item-1", "item-2", "item-4", "item-5"), ids(inOrder))
+        val inherited = ThreadHistoryMerge.mergeOlderPage(projection(listOf(ordered(2))),
+            page(listOf(ordered(1, source = "parent", visibility = "inherited"), ordered(3, source = "parent", visibility = "inherited"))))
+        assertEquals(listOf("item-1", "item-3", "item-2"), ids(inherited))
+    }
+
     @Test fun retainsLiveRowsThatArrivedAfterThePageWasFetched() {
         val merged = ThreadHistoryMerge.mergeOlderPage(projection(listOf(row(5), row(6))), page(listOf(row(3), row(4))))
         assertEquals(listOf("item-3", "item-4", "item-5", "item-6"), ids(merged))

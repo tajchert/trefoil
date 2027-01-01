@@ -163,13 +163,40 @@ internal object ThreadHistoryMerge {
             if (local && itemId !in turnItemById) { turnItemById[itemId] = row.obj("item"); turnItemsChanged = true }
         }
         if (page.isEmpty()) return projection
-        val visible = interleavePage(current, page, pageKeys)
+        val visible = if (crosses(current, page, threadId)) placeByOrdinal(current, page) else interleavePage(current, page, pageKeys)
         if (!turnItemsChanged && visible.size == current.size && visible.indices.all { visible[it] === current[it] }) return projection
         return JsonObject(projection + mapOf(
             "turnItems" to JsonArray(turnItemById.values.toList()),
             "visibleTurnItems" to JsonArray(renumber(visible)),
         ))
     }
+
+    /**
+     * A live update can restore a row before the end of the page, so the two ranges cross (T3 `crossesCurrent`). Only this
+     * thread's own rows have comparable ordinals.
+     */
+    private fun crosses(current: List<JsonObject>, page: List<JsonObject>, threadId: String): Boolean {
+        val first = current.firstOrNull()?.ordinal() ?: return false
+        val last = page.lastOrNull()?.ordinal() ?: return false
+        return first < last && (current + page).all {
+            it.string("visibility") == "local" && it.string("sourceThreadId") == threadId && it.ordinal() != null
+        }
+    }
+
+    private fun placeByOrdinal(current: List<JsonObject>, page: List<JsonObject>): List<JsonObject> {
+        val held = current.mapTo(HashSet(), ::rowKey)
+        val fresh = page.filter { rowKey(it) !in held }
+        val merged = ArrayList<JsonObject>(current.size + fresh.size)
+        var next = 0
+        for (row in current) {
+            while (next < fresh.size && fresh[next].ordinal()!! < row.ordinal()!!) merged += fresh[next++]
+            merged += row
+        }
+        merged += fresh.subList(next, fresh.size)
+        return merged
+    }
+
+    private fun JsonObject.ordinal(): Long? = (obj("item")["ordinal"] as? JsonPrimitive)?.longOrNull
 
     /**
      * A page is a contiguous history range, so current rows before its first shared row are older than the page start,
