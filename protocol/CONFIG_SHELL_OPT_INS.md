@@ -84,6 +84,14 @@ follow the last one, or a reset. Then every watched PR refetches. A signal equal
 ignored. The last signal is kept across stream restarts (unwatched then watched again, a reconnect) and cleared when the
 environment is forgotten, so a resubscribe's replay refetches nothing. Bare integers have no scope, so on older servers every watched PR refetches, as before.
 
+## Shell resume alongside the config
+
+A resume is sent together with `subscribeServerConfig` when the route's descriptor identifies the event log (environment,
+`serverVersion`, `databaseMigration`, slim capabilities). Its items are acknowledged but held until the config confirms that
+origin; a different origin drops them and loads a full snapshot. Writes stay off until then. A descriptor that lacks those
+fields keeps the order config, then shell. The descriptor, session and ticket requests use HTTP/1.1, so the WebSocket reuses
+their connection. `ConnectRoundTripTest` counts the round trips.
+
 ## Shell resume over HTTP
 
 A resume that asks for `httpSnapshotFallback` may be answered with one `{kind: "snapshot-required"}` instead of a socket

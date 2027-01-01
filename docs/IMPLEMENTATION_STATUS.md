@@ -360,3 +360,18 @@ Follows T3 Code `33d3f5594d16` (nightly `0.1.19-nightly.20261229.6992`); the pre
 - **Search:** the thread list also searches message text (`orchestration.searchThreads`); a match shows who wrote it and opens the conversation at that message. Find in thread (`orchestration.searchThread`) counts, highlights and steps through matches on servers that advertise `threadFind`.
 
 Not ported: guest links (`guestShare.list`), folding background updates, issue status badges (`issues.summaries`), Bitbucket and Forgejo page links as clone URLs, and the new mobile settings screens.
+
+## Catch-up with T3 Code nightly 7111 (unreleased)
+
+Follows T3 Code `fbe592ace0a7` (nightly `0.1.19-nightly.20270101.7111`); the previous pin was `33d3f5594d16`. No RPC was removed or renamed in between, and every new field is optional, so older servers keep working.
+
+- **Connection speed:** round trips until the thread list is current, counted in `ConnectRoundTripTest` and not timed: bearer over HTTPS 8 to 6 without a cursor and 9 to 6 when resuming; plain HTTP on a LAN 7 to 5 when resuming; DPoP when resuming 10 to 7 over the tunnel and 10 to 6 on direct HTTPS. The socket reuses the verified connection, the thread list resumes alongside the config, direct DPoP sockets authenticate on the upgrade, a cold start resumes the slim list from disk (shell cache format 16), and the settings digest `673d42e4fcbe5f3d` lets current servers send sparse settings again.
+- **Connection reliability:** pooled connections idle for over 20 s are not reused, and a descriptor request silent for 2 s gets one second try on a new connection. Nothing else is repeated.
+- **Conversation:** `send_to_user` text shows as the agent's own message. Prompts from another agent or an automation are folded under their sender. A pending steer keeps its label, a command is failed only when the server says so, an edit stopped before approval reads "Tried to …", and a running workflow counts its agents.
+- **Questions and sending:** `maxSelections` is respected. A queued skill the provider cannot steer offers "Stop turn and send" (`restartForSkillAttemptId`). Stop is ignored for 500 ms after Send.
+- **Threads:** a side chat whose folder is gone can continue without a project. Older history pages are placed by ordinal. Cleanup events no longer change the active provider thread.
+- **Files and diffs:** "Ignore whitespace" (turn diffs only) and "Start collapsed" are saved. More lock and generated files are recognised. Links with en dash line ranges open. A running download holds the connection in the background, with the keep-alive notification.
+- **Projects, PRs and issues:** pasted `git://` and `user@host:path` clones; folder names ending in a space are refused on Windows too; the PR chip reflects all linked PRs; an issue shows its title and state while it loads.
+- **Machines** shows the app version and, in release builds, the commit it was built from (the parent of the `chore(release)` commit).
+
+Not ported: hiding tagged threads, keeping unsent attachments across a relaunch, swiping between a group's images, stopping a thread's dev server (`preview.stopLocalServer`), the phone-alert hold switch (`holdPhoneAlertsAtComputer` affects T3's relay pushes, not Trefoil's local alerts), and T3 Connect session renewal.
