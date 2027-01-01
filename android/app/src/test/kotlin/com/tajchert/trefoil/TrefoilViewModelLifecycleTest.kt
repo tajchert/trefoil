@@ -212,11 +212,14 @@ class TrefoilViewModelLifecycleTest {
         field("liveEnvironment").set(model, environment)
     }
     private fun dropConnection() { mutable.value = mutable.value.copy(connection = ConnectionStatus.Error, canWrite = false, error = "Connection lost") }
+    /** Keeps the next attempt in Testing, however fast the fixture host fails to resolve. */
+    private fun holdConnects() = assertTrue((field("connectionMutex").get(model) as kotlinx.coroutines.sync.Mutex).tryLock())
 
     @Test fun unexpectedDropReconnectsThroughThePlanAfterABackoff() {
         armLiveConnection()
         dropConnection(); advance(1_999)
         assertEquals(ConnectionAttempt(), model.connectionAttempt.value)
+        holdConnects()
         advance(1)
         assertEquals(ConnectionPhase.Testing, model.connectionAttempt.value.phase)
         assertTrue(model.connectionAttempt.value.id > 0)
@@ -410,6 +413,7 @@ class TrefoilViewModelLifecycleTest {
 
     @Test fun anotherMachinesRejectedSignInLeavesThisOneReconnecting() {
         armLiveConnection(); rejectSignIn("other")
+        holdConnects()
         dropConnection(); advance(2_000)
         assertEquals(ConnectionPhase.Testing, model.connectionAttempt.value.phase)
     }
@@ -471,6 +475,7 @@ class TrefoilViewModelLifecycleTest {
         armLiveConnection()
         dropConnection(); advance(30_000)
         assertEquals(ConnectionAttempt(), model.connectionAttempt.value)
+        holdConnects()
         model.onDefaultNetwork(2); advance(2_000)
         assertEquals(ConnectionPhase.Testing, model.connectionAttempt.value.phase)
     }
@@ -492,6 +497,7 @@ class TrefoilViewModelLifecycleTest {
         advance(LINK_CHECK_TIMEOUT_MS - 1)
         assertEquals(ConnectionStatus.Connected, model.state.value.connection)
         assertEquals(ConnectionAttempt(), model.connectionAttempt.value)
+        holdConnects()
         advance(1)
         // Dropped and already walking the plan: no initial 2 s backoff.
         assertEquals(ConnectionPhase.Testing, model.connectionAttempt.value.phase)
@@ -544,6 +550,7 @@ class TrefoilViewModelLifecycleTest {
         assertEquals(ConnectionAttempt(), model.connectionAttempt.value)
         dropConnection(); advance(1_999)
         assertEquals(ConnectionAttempt(), model.connectionAttempt.value)
+        holdConnects()
         advance(1)
         assertEquals(ConnectionPhase.Testing, model.connectionAttempt.value.phase)
     }
