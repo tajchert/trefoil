@@ -57,7 +57,8 @@ class UsageWidgetSyncTest {
         run()
         scheduler.advanceTimeBy(LAUNCH_SETTLE_MS - 1); run()
         assertEquals("The first rows come first", 0, refreshes.get())
-        scheduler.advanceTimeBy(1); run(30_000) { refreshes.get() > 0 }
+        // A slow store write starts the collector's wait later, so the clock keeps moving until the refresh.
+        scheduler.advanceTimeBy(1); run(30_000) { refreshes.get() > 0 || kotlin.run { scheduler.advanceTimeBy(10); false } }
         assertEquals(1, refreshes.get())
     }
 

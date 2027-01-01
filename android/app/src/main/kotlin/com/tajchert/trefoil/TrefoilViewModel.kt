@@ -564,7 +564,10 @@ class TrefoilViewModel internal constructor(
             initialized.await()
             // A safety net behind the wipe on forget, so it can wait for the first rows; without any, it runs later.
             withTimeoutOrNull(CACHE_CLEANUP_LATEST_MS) { client.state.awaitSettled { it.shellLive } }
-            if (vaultRead) _environments.value.mapTo(HashSet()) { it.id }.let { saved -> shellCacheWriter.retainOnly(saved); threadDiskCache.retainOnly(saved) }
+            // Under the lock: a machine paired meanwhile is in the set or waits until both are clean.
+            if (vaultRead) vaultMutex.withLock {
+                _environments.value.mapTo(HashSet()) { it.id }.let { saved -> shellCacheWriter.retainOnly(saved); threadDiskCache.retainOnly(saved) }
+            }
         }
         // Only synchronized shell state is cached: a checkpoint schedules a write, and a dropped connection writes the
         // last checkpoint at once (rows a catch-up applied before its marker never reach the disk).
