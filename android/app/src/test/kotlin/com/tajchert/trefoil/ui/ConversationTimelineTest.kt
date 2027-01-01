@@ -57,6 +57,11 @@ class ConversationTimelineTest {
         val entries = conversationTimeline(listOf(user("a", null), user("b", "steer"), user("c", "steer"), user("d", "steer", linked = true), user("e", "steer")), emptyList())
         assertEquals(listOf(false, false, true, false, false), entries.map { (it as ConversationEntry.Message).continuesSteer })
     }
+    @Test fun aPendingSteerKeepsItsLabelUnderADeliveredOne() {
+        fun steer(id: String, status: String) = ConversationMessage(id, "user", id, inputIntent = "steer", itemStatus = status)
+        val entries = conversationTimeline(listOf(steer("a", "completed"), steer("b", "pending"), steer("c", "pending")), emptyList())
+        assertEquals(listOf(false, false, true), entries.map { (it as ConversationEntry.Message).continuesSteer })
+    }
     @Test fun aRunCutOffByHistoryPagingIsTimedFromItsOwnStart() {
         val run = ConversationRun("r", "completed", startedAt = "2026-01-01T12:00:00Z", completedAt = "2026-01-01T12:05:00Z", userMessageId = "u")
         val newer = ConversationRun("n", "completed", ordinal = 2)

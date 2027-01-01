@@ -63,7 +63,9 @@ internal fun conversationTimeline(messages: List<ConversationMessage>, activitie
             val previous = (result.lastOrNull() as? ConversationEntry.Message)?.message
             val stacked = previous?.role == "user" && item.message.role == "user"
             result += ConversationEntry.Message(item.message, stacked, stacked && !item.message.linkedSender && !previous.linkedSender &&
-                previous.inputIntent in steerIntents && item.message.inputIntent in steerIntents)
+                previous.inputIntent in steerIntents && item.message.inputIntent in steerIntents &&
+                // A steer still waiting keeps its own label under one already delivered.
+                (item.message.itemStatus != "pending" || previous.itemStatus == "pending"))
         } else if (item.activity?.htmlRender != null) {
             result += ConversationEntry.HtmlRender(item.activity)
         } else if (item.activity != null) {
