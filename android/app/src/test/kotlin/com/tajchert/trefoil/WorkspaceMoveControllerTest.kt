@@ -70,6 +70,22 @@ class WorkspaceMoveControllerTest {
         assertTrue("a failed move does not block", canMoveThreadWorkspace(base.copy(selectedThreadHandoff = ThreadHandoff(HandoffState.Failed, "h", "e2", "Mini"))))
     }
 
+    private val sideChatGone = ThreadSummary("t", "p", "T", sideChat = true, lastError = "This thread's workspace folder no longer exists or is not a directory: /work/app")
+
+    @Test fun aSideChatWhoseFolderIsGoneMayOnlyContinueInScratch() = run(sideChatGone) { fake, controller, _ ->
+        assertTrue(canMoveThreadWorkspace(fake.state.value))
+        controller.openSheet(WorkspaceMoveMode.Project)
+        assertNull("never to another project", controller.state.value.sheet)
+        controller.openSheet(WorkspaceMoveMode.Scratch)
+        val id = controller.sheetId
+        controller.move(id, ThreadWorkspaceTarget.Project("w"))
+        assertEquals(WORKSPACE_MOVE_UNAVAILABLE, controller.state.value.sheet?.error)
+        assertTrue(fake.moves.isEmpty())
+        controller.move(id, ThreadWorkspaceTarget.Scratch)
+        controller.state.first { it.sheet == null }
+        assertEquals(listOf(Triple("env", "t", ThreadWorkspaceTarget.Scratch)), fake.moves.toList())
+    }
+
     @Test fun sheetListsProjectsWithTheCurrentOneMarkedAndScratch() {
         val choices = workspaceProjectChoices(listOf(web, scratch, app), ThreadSummary("t", "p", "T"))
         assertEquals(listOf("p", "w"), choices.map { it.project.id })

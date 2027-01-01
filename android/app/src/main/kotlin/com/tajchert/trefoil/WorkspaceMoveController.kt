@@ -58,9 +58,12 @@ data class WorkspaceMoveState(
         canMoveThreadWorkspace(client) && !blocks(client.environment?.id, client.selectedThreadId)
 }
 
-/** T3 eligibility for a move: not deleted or archived, not a subagent or side chat, and no thread handoff waiting or under way. */
-internal fun ThreadSummary.workspaceMoveEligible(handoff: ThreadHandoff?): Boolean =
-    deletedAt == null && !archived && archivedAt == null && relationshipToParent != "subagent" && !sideChat && handoff.canStartHandoff
+/**
+ * T3 eligibility for a move: not deleted or archived, not a subagent, and no thread handoff waiting or under way. A side chat
+ * stays with its project, except that one whose folder is gone ([folderMissing]) may continue in scratch.
+ */
+internal fun ThreadSummary.workspaceMoveEligible(handoff: ThreadHandoff?, folderMissing: Boolean = false): Boolean =
+    deletedAt == null && !archived && archivedAt == null && relationshipToParent != "subagent" && (!sideChat || folderMissing) && handoff.canStartHandoff
 
 /**
  * Whether [threadId] can change project now: the server supports `threads.moveWorkspace`, thread writes are allowed on a live,
@@ -70,8 +73,11 @@ internal fun canMoveThreadWorkspace(state: ClientState, threadId: String? = stat
     if (!state.threadWorkspaceMovesSupported || state.connection != ConnectionStatus.Connected || !state.canWriteThreads || !state.shellLive) return false
     val thread = state.threads.firstOrNull { it.id == threadId } ?: return false
     val handoff = if (thread.id == state.selectedThreadId) state.selectedHandoff else thread.handoff
-    return thread.workspaceMoveEligible(handoff)
+    return thread.workspaceMoveEligible(handoff, thread.missingWorkspace(state.projects.firstOrNull { it.id == thread.projectId }) != null)
 }
+
+/** Whether [threadId] may move to another project, not only to scratch: never a side chat. */
+private fun canChangeThreadProject(state: ClientState, threadId: String): Boolean = state.threads.none { it.id == threadId && it.sideChat }
 
 internal const val WORKSPACE_MOVE_UNKNOWN = "The project change may or may not have happened. Check the thread's project before trying again."
 internal const val WORKSPACE_MOVE_FAILED = "Could not change the project."
@@ -126,6 +132,7 @@ class WorkspaceMoveController(
         val environmentId = current.environment?.id ?: return
         val threadId = current.selectedThreadId ?: return
         if (!canMoveThreadWorkspace(current, threadId)) return
+        if (mode == WorkspaceMoveMode.Project && !canChangeThreadProject(current, threadId)) return
         _state.update { if (it.blocks(environmentId, threadId)) it else it.copy(sheet = WorkspaceMoveSheet(newSheetId(), environmentId, threadId, mode)) }
     }
 
@@ -142,7 +149,8 @@ class WorkspaceMoveController(
         if (before.blocks(environmentId, threadId)) return
         val snapshot = client.state.value
         val refusal = when {
-            snapshot.environment?.id != environmentId || snapshot.selectedThreadId != threadId || !canMoveThreadWorkspace(snapshot, threadId) -> WORKSPACE_MOVE_UNAVAILABLE
+            snapshot.environment?.id != environmentId || snapshot.selectedThreadId != threadId || !canMoveThreadWorkspace(snapshot, threadId) ||
+                (target is ThreadWorkspaceTarget.Project && !canChangeThreadProject(snapshot, threadId)) -> WORKSPACE_MOVE_UNAVAILABLE
             target is ThreadWorkspaceTarget.Project && snapshot.projects.none { it.id == target.projectId && !it.isScratch } -> "That project is no longer available."
             else -> null
         }

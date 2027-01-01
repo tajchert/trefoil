@@ -912,7 +912,7 @@ fun TrefoilApp(
                                                 onOpenFiles = if (workspaceFiles != null && draft == null && com.tajchert.trefoil.ui.files.threadWorkspaceCwd(state, it) != null) ({ showFiles = true }) else null,
                                                 onFind = threadSearchUi.findAction(live, draft, shortcutHost.registry),
                                                 onContinueElsewhere = if (canStartThreadHandoff(state)) handoff.onContinueElsewhere else null,
-                                                onChangeProject = if (workspace.canMove) ({ workspace.onOpenSheet(WorkspaceMoveMode.Project) }) else null, onAction = { target, operation, value ->
+                                                onChangeProject = if (workspace.canMove && state.threads.none { it.id == state.selectedThreadId && it.sideChat }) ({ workspace.onOpenSheet(WorkspaceMoveMode.Project) }) else null, onAction = { target, operation, value ->
                                                 onThreadAction(target, operation, value)
                                                 if (settleLeavesConversation(operation, twoPane)) showThread = false
                                             }) }
