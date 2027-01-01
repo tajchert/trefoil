@@ -69,10 +69,11 @@ data class SubagentNativeTaskRef(val nativeId: String? = null, val strength: Str
 /** Workflow coordinator detail. Member timestamps are epoch millis on the wire and are not kept. */
 data class SubagentWorkflow(val name: String? = null, val agents: List<SubagentWorkflowAgent> = emptyList())
 
-/** `state` is `queued|running|completed|failed`. */
+/** `state` is `queued|running|completed|failed`; a [stopped] member no longer works whatever its state says. */
 data class SubagentWorkflowAgent(
     val index: Int, val label: String, val state: String,
     val childThreadId: String? = null, val model: String? = null, val phaseTitle: String? = null,
+    val stopped: Boolean = false,
 )
 
 /** T3 `NATIVE_SUBAGENT_STOP_DRIVERS`: drivers that can stop one of their own subagents. */

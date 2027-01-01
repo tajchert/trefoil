@@ -96,6 +96,7 @@ internal fun subagents(projection: JsonObject): List<Subagent> = projection.obje
                     index = (agent["index"] as? JsonPrimitive)?.intOrNull ?: position, label = agent.string("label"),
                     state = agent.string("state"), childThreadId = agent.optionalText("childThreadId"),
                     model = agent.optionalText("model"), phaseTitle = agent.optionalText("phaseTitle"),
+                    stopped = (agent["stopped"] as? JsonPrimitive)?.booleanOrNull == true,
                 )
             })
         },

@@ -545,7 +545,7 @@ class PresentationProjectionTest {
            "updatedAt":"2026-11-12T10:00:00.000Z",
            "workflow":{"name":"review-flow","phases":[{"index":0,"title":"Scan"}],"agents":[
              {"index":0,"label":"Scanner","state":"completed","childThreadId":"scan-child","model":"haiku","phaseIndex":0,"phaseTitle":"Scan","startedAt":1762941600000},
-             {"index":1,"label":"Fixer","state":"queued"}]}},
+             {"index":1,"label":"Fixer","state":"queued","stopped":true}]}},
           {"id":"","threadId":"parent","status":"running"},
           {"threadId":"parent","status":"running"},
           {"id":"node-minimal"},
@@ -554,7 +554,7 @@ class PresentationProjectionTest {
         assertEquals(listOf("node-flow", "node-minimal", "node-future"), agents.map { it.id })
         val flow = agents[0].workflow!!
         assertEquals("review-flow", flow.name)
-        assertEquals(listOf(SubagentWorkflowAgent(0, "Scanner", "completed", "scan-child", "haiku", "Scan"), SubagentWorkflowAgent(1, "Fixer", "queued")), flow.agents)
+        assertEquals(listOf(SubagentWorkflowAgent(0, "Scanner", "completed", "scan-child", "haiku", "Scan"), SubagentWorkflowAgent(1, "Fixer", "queued", stopped = true)), flow.agents)
         assertNull(agents[0].runId); assertFalse("workflow stop is deferred", agents[0].canStop)
         val minimal = agents[1]
         assertEquals(Subagent(id = "node-minimal", threadId = ""), minimal)

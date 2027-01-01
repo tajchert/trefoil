@@ -76,6 +76,16 @@ class SubagentPresentationTest {
         assertEquals(listOf("m0", "m1"), ids(r)); assertEquals("1/2", subagentPill(r)?.label)
     }
 
+    @Test fun aRunningWorkflowCountsAsItsAgents() {
+        fun member(state: String, child: String? = null, stopped: Boolean = false) = SubagentWorkflowAgent(0, "m", state, childThreadId = child, stopped = stopped)
+        fun flow(vararg members: SubagentWorkflowAgent) = SubagentWorkflow(agents = members.toList())
+        val running = flow(member("queued"), member("running", "child-m"), member("running", stopped = true), member("completed"))
+        // Two unfinished of four, plus one plain agent; the member's own row is not counted again.
+        assertEquals("3/5", pill(listOf(active), agent("w", workflow = running), agent("m"), agent("a")))
+        assertEquals("1/1", pill(listOf(active), agent("w", workflow = flow())))
+        assertEquals("1/2", pill(listOf(active), agent("w", workflow = flow(member("completed"), member("failed")))))
+    }
+
     @Test fun pillShowsFinishedAgentsWhileLatestTurn() {
         assertEquals("2 done", pill(listOf(finished), agent("a", "completed"), agent("b", "failed")))
         assertEquals("1 agent done", subagentPill(subagentRoster(listOf(finished), listOf(agent("a", "completed"))))?.accessibilityLabel)

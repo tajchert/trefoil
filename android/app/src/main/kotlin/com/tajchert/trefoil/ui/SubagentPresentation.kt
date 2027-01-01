@@ -107,9 +107,33 @@ internal fun subagentPill(roster: SubagentRoster?): SubagentPill? {
     if (roster == null) return null
     // Finished agents stay reachable until a later turn replaces them; workflows always stay reachable.
     if (!roster.turnActive && !roster.latestTurn && roster.liveCount == 0 && roster.subagents.none { it.workflow != null }) return null
-    val total = roster.subagents.size
-    if (roster.liveCount > 0) return SubagentPill("${roster.liveCount}/$total", "${roster.liveCount} of $total agents working")
+    if (roster.liveCount > 0) {
+        val (live, total) = workingAgentCounts(roster.subagents)
+        return SubagentPill("$live/$total", "$live of $total agents working")
+    }
     return SubagentPill("${roster.settledCount} done", "${roster.settledCount} ${if (roster.settledCount == 1) "agent" else "agents"} done")
+}
+
+/**
+ * Working and total agents for the pill: a running workflow counts as its agents (T3 `countWorkflowAgents`), and as
+ * one between phases. A member that also has a row of its own is counted once.
+ */
+private fun workingAgentCounts(subagents: List<Subagent>): Pair<Int, Int> {
+    val members = subagents.filter { it.isActive }.flatMap { it.workflow?.agents.orEmpty() }.mapNotNullTo(HashSet()) { it.childThreadId }
+    var live = 0
+    var total = 0
+    for (subagent in subagents) {
+        if (subagent.childThreadId in members && subagent.workflow == null) continue
+        val agents = subagent.workflow?.takeIf { subagent.isActive }?.agents
+        if (agents == null) {
+            if (subagent.isActive) live++
+            total++
+        } else {
+            live += maxOf(1, agents.count { it.state == "queued" || (it.state == "running" && !it.stopped) })
+            total += maxOf(1, agents.size)
+        }
+    }
+    return live to total
 }
 
 private val SUBAGENT_PREFIX = Regex("^Subagent:\\s*", RegexOption.IGNORE_CASE)
