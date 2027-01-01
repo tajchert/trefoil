@@ -199,6 +199,7 @@ class T3Client(
     private val attachmentCalls = mutableSetOf<Call>()
     private val headerUpgrades = HeaderUpgradeMemory(elapsedMillis)
     private val liveOrigins = LiveOrigins(elapsedMillis)
+    private val evictionMutex = Mutex()
     private val silentRoutes = SilentRoutes()
     @Volatile private var socket: WebSocket? = null
     /** The live socket's Ack batching (`?ackWindow`); replaced with each socket. Guarded by [lifecycleLock]. */
@@ -513,7 +514,7 @@ class T3Client(
      * losing route never holds up the winner.
      */
     private suspend fun fetch(request: Request, timeoutMillis: Long? = null, enqueued: Boolean = false, maxBodyBytes: Long? = null, client: OkHttpClient = http, onSuccess: ((Response) -> Unit)? = null): JsonObject {
-        if (liveOrigins.stale(request.url)) evictIdleConnections()
+        if (liveOrigins.stale(request.url)) evictIdleConnections(request.url)
         val startedAt = elapsedMillis()
         return try { call(request, timeoutMillis, enqueued, maxBodyBytes, client, onSuccess) } catch (error: Exception) {
             // A caller that stopped waiting says nothing about the host, unless its time limit ran out or the request was stuck.
@@ -525,11 +526,13 @@ class T3Client(
     }
     /**
      * Idle connections only: the live socket and calls in flight keep theirs, and every client here shares one pool. Off the
-     * caller's thread, because closing a TLS connection writes to it.
+     * caller's thread, because closing a TLS connection writes to it. Requests that find [staleFor] stale together wait for one
+     * eviction; the origins stay stale until it is done, also when its caller gives up.
      */
-    private suspend fun evictIdleConnections() {
-        liveOrigins.forget()
+    private suspend fun evictIdleConnections(staleFor: HttpUrl? = null) = evictionMutex.withLock {
+        if (staleFor != null && !liveOrigins.stale(staleFor)) return@withLock
         withContext(Dispatchers.IO) { http.connectionPool.evictAll() }
+        liveOrigins.forget()
     }
     private suspend fun call(request: Request, timeoutMillis: Long?, enqueued: Boolean, maxBodyBytes: Long?, client: OkHttpClient, onSuccess: ((Response) -> Unit)?): JsonObject {
         val call = client.newCall(request)

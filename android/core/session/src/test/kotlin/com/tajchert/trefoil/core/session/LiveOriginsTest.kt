@@ -104,6 +104,31 @@ class LiveOriginsTest {
         assertEquals(listOf(0, 2, 0), host.descriptors().map { it.sequenceNumber })
     }
 
+    /** The pool closes its connections one by one; while it is held at the first, the second is dead but still in the pool. */
+    @Test fun requestsTogetherAfterAPauseAllWaitForTheEviction() = runBlocking {
+        for (firstGivesUp in listOf(false, true)) ConnectHost().use { first -> ConnectHost().use { second ->
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val closing = CompletableDeferred<Unit>(); val release = CountDownLatch(1)
+            val sockets = ClosedBy { closing.complete(Unit); release.await(30, TimeUnit.SECONDS) }
+            val client = T3Client(scope, http = first.http().newBuilder().socketFactory(sockets).build(), elapsedMillis = now::get)
+            suspend fun ask(host: ConnectHost) = client.preflight("env", host.routes(RouteKind.Lan).single(), allowInsecureHttp = true, timeoutMillis = 30_000)
+            try {
+                assertTrue(ask(first)); assertTrue(ask(second))
+                now.addAndGet(21_000)
+                val one = async(Dispatchers.Default) { ask(first) }
+                withTimeout(30_000) { closing.await() }
+                if (firstGivesUp) one.cancel()
+                val two = async(Dispatchers.Default) { ask(second) }
+                // Long enough for a request that does not wait to reach its host.
+                withTimeoutOrNull(500) { two.join() }
+                release.countDown()
+                assertTrue(two.await())
+                if (!firstGivesUp) assertTrue(one.await())
+                assertEquals("A new connection, given up: $firstGivesUp", listOf(0, 0), second.descriptors().map { it.sequenceNumber })
+            } finally { release.countDown(); client.close(); scope.cancel() }
+        } }
+    }
+
     @Test fun theLiveSocketSurvivesTheEviction() = withClient { host, client ->
         client.connect(host.environment(), host.routes(RouteKind.Lan))
         val shell = host.nextShell()
@@ -140,11 +165,11 @@ class LiveOriginsTest {
     }
 
     /** Sockets that remember which thread closed them first. */
-    private class ClosedBy : SocketFactory() {
+    private class ClosedBy(private val onClose: () -> Unit = {}) : SocketFactory() {
         val sockets = CopyOnWriteArrayList<Recorded>()
-        class Recorded : Socket() {
+        inner class Recorded : Socket() {
             val closer = CompletableDeferred<String>()
-            override fun close() { closer.complete(Thread.currentThread().name); super.close() }
+            override fun close() { closer.complete(Thread.currentThread().name); onClose(); super.close() }
         }
         override fun createSocket(): Socket = Recorded().also { sockets += it }
         override fun createSocket(host: String?, port: Int): Socket = error("unused")
