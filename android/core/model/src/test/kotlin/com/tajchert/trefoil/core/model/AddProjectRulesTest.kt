@@ -62,6 +62,17 @@ class AddProjectRulesTest {
             .forEach { assertEquals(it, R.normalizePastedCloneUrl(it)) }
     }
 
+    @Test fun quotedCloneAddressesNormalize() {
+        val url = "https://github.com/o/r.git"
+        assertEquals(url, R.normalizePastedCloneUrl("git clone \"$url\""))
+        assertEquals(url, R.normalizePastedCloneUrl("gh repo clone '$url'"))
+        assertEquals("git@github.com:o/r.git", R.normalizePastedCloneUrl("git clone 'git@github.com:o/r.git'"))
+        assertEquals("git://example.com/o/r.git", R.normalizePastedCloneUrl("git clone \"git://example.com/o/r.git\""))
+        assertEquals("https://github.com/octocat/Hello-World.git", R.normalizePastedCloneUrl("gh repo clone \"octocat/Hello-World\""))
+        listOf("git clone \"$url'", "git clone \"$url", "git clone \"$url\" \"my folder\"", "git clone \"demo.git\"", "gh repo clone 'o/r\"")
+            .forEach { assertEquals(it, it, R.normalizePastedCloneUrl(it)) }
+    }
+
     @Test fun gitFoldersNameTheirCheckout() {
         assertEquals("repo", R.cloneDirectoryName("/srv/repo/.git"))
         assertEquals("repo", R.cloneDirectoryName("C:\\code\\repo\\.git\\"))

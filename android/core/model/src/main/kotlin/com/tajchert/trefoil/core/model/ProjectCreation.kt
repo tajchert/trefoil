@@ -83,6 +83,8 @@ object AddProjectRules {
     private val CLONE_COMMAND = Regex("^(?:git|gh[$JS_SPACE]+repo)[$JS_SPACE]+clone[$JS_SPACE]+(?=(?:https?://|ssh://|git@)[^$JS_SPACE\"'&;|]+$)")
     /** The lone argument of a clone command; used when it is a `git://` or SCP-style address, whoever the user is. */
     private val CLONE_TARGET = Regex("^(?:git|gh[$JS_SPACE]+repo)[$JS_SPACE]+clone[$JS_SPACE]+([^-$JS_SPACE\"'&;|][^$JS_SPACE\"'&;|]*)$")
+    /** A clone command whose lone argument is wrapped in matching quotes: the command, the quote, the argument. */
+    private val QUOTED_CLONE = Regex("^((?:git|gh[$JS_SPACE]+repo)[$JS_SPACE]+clone[$JS_SPACE]+)([\"'])([^-$JS_SPACE\"'&;|][^$JS_SPACE\"'&;|]*)\\2$")
     private val GH_CLONE_ARGUMENT = Regex("^gh[$JS_SPACE]+repo[$JS_SPACE]+clone[$JS_SPACE]+([^$JS_SPACE]+)$")
     private val CHECKOUT_GIT_FOLDER = Regex("(?:^|[/\\\\:])([^/\\\\:]+)[/\\\\]+\\.git[/\\\\]*$")
     private val INCOMPLETE_GITHUB_OWNER_PATH = Regex("^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})/+$")
@@ -121,14 +123,16 @@ object AddProjectRules {
 
     /** T3 `normalizePastedCloneUrl`: `owner/repo` becomes its GitHub https URL, a GitHub or GitLab page its repository URL. */
     fun normalizePastedCloneUrl(input: String): String {
-        val typed = input.trim()
+        val pasted = input.trim()
+        val typed = QUOTED_CLONE.find(pasted)?.let { it.groupValues[1] + it.groupValues[3] } ?: pasted
         val target = CLONE_TARGET.find(typed)?.groupValues?.get(1)?.takeIf {
             it.startsWith("git://") || (!WINDOWS_DRIVE.containsMatchIn(it) && SCP_LIKE_URL.matches(it))
         }
         val trimmed = target ?: typed.replace(CLONE_COMMAND, "")
         val shorthand = GH_CLONE_ARGUMENT.find(trimmed)?.groupValues?.get(1) ?: trimmed
         if (REPOSITORY_SHORTHAND.matches(shorthand)) return "https://github.com/${if (shorthand.endsWith(".git")) shorthand else "$shorthand.git"}"
-        return repositoryUrlFromPage(trimmed) ?: trimmed
+        // A command that is not a clone address stays as pasted, quotes included.
+        return repositoryUrlFromPage(trimmed) ?: trimmed.takeUnless { it == typed } ?: pasted
     }
 
     /** A browser page below a repository (`/o/r/tree/x`, `/g/p/-/tree/x`) to the repository URL; null for anything else. */
