@@ -24,8 +24,9 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * How long the app is without a connection in the cases a phone meets every day, against fixture hosts on loopback. Virtual
- * time follows real time here, so each `RECONNECT` line is what a user would wait, plus the network's round trips. The times
- * are printed, not asserted: the rules behind them have their own tests. Each case must recover.
+ * time follows real time here, so each time is what a user would wait, plus the network's round trips. Without
+ * `-Ptrefoil.perf` each case is one smoke pass that only checks that it recovers; with it, the median of several runs is
+ * printed and goes to `build/perf/reconnect-timing.txt`. No time is asserted: the rules behind them have their own tests.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -120,8 +121,11 @@ class ReconnectTimingTest {
     private fun TrefoilViewModel.live() = state.value.connection == ConnectionStatus.Connected && state.value.shellLive && !working.value
 
     private fun measure(name: String, run: () -> Long) {
-        val times = List(if (System.getProperty("trefoil.perf") == "true") 3 else 1) { run() }
-        println("RECONNECT $name: ${times.sorted()[times.size / 2]} ms $times")
+        if (System.getProperty("trefoil.perf") != "true") { run(); return }
+        val times = List(3) { run() }
+        val line = "RECONNECT $name: ${times.sorted()[times.size / 2]} ms $times"
+        println(line)
+        java.io.File("build/perf").apply { mkdirs() }.resolve("reconnect-timing.txt").appendText(line + "\n")
     }
     private fun TrefoilViewModel.timeUntilLiveOn(host: Host, event: () -> Unit): Long {
         val before = host.upgrades
