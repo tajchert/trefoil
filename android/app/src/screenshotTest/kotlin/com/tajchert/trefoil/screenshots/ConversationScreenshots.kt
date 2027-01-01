@@ -237,6 +237,17 @@ private val twoQuestionRequest = RuntimeRequest(id = "req-two", title = "Before 
     questions = listOf(Question(id = "name", title = "What should the release be called?"),
         Question(id = "branch", title = "Which branch should I tag?", options = listOf("main", "release/0.30"))))
 
+/** More boxes checked than the question takes: the limit turns red and Submit is disabled. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 300)
+@Composable
+fun RequestCard_OverMaxSelections_Light() {
+    val request = RuntimeRequest(id = "req-max", title = "Before I tag the release",
+        questions = listOf(Question(id = "checks", title = "Which checks should I run?", options = listOf("lint", "tests", "screens"), multiple = true, maxSelections = 2)))
+    val draft = PendingAnswerDraft(selections = mapOf("checks" to listOf("lint", "tests", "screens")))
+    Frame { Column(Modifier.padding(16.dp)) { RequestCard(request, enabled = true, draft = draft) { _, _, _ -> } } }
+}
+
 @PreviewTest
 @Preview(showBackground = true, widthDp = 400, heightDp = 200)
 @Composable

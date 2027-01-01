@@ -230,8 +230,8 @@ data class ProviderInstance(
     /** Server `ServerProvider.compatibilityAdvisory.latestVersionStatus` ("compatible" | "broken" | "unsupported" | ...); null when absent. */
     val latestVersionCompatibility: String? = null,
 )
-/** [allowCustom] is T3 `allowCustomAnswer != false` (a typed answer is accepted); [minSelections] the fewest options a required multi-select needs. */
-data class Question(val id: String, val title: String, val options: List<String> = emptyList(), val multiple: Boolean = false, val required: Boolean = true, val allowCustom: Boolean = true, val minSelections: Int? = null)
+/** [allowCustom] is T3 `allowCustomAnswer != false` (a typed answer is accepted); [minSelections] the fewest options a required multi-select needs, [maxSelections] the most a multi-select takes. */
+data class Question(val id: String, val title: String, val options: List<String> = emptyList(), val multiple: Boolean = false, val required: Boolean = true, val allowCustom: Boolean = true, val minSelections: Int? = null, val maxSelections: Int? = null)
 data class RuntimeRequest(val id: String, val title: String, val detail: String = "", val questions: List<Question> = emptyList(), val canApprove: Boolean = true)
 /**
  * [supportedRuntimeModes] empty means the provider reports none: every mode is allowed.

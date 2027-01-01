@@ -82,6 +82,16 @@ class UserInputAnswersTest {
         assertFalse("q" in userInputAnswers(optional, mapOf("q" to listOf("A")), emptyMap()))
     }
 
+    @Test fun moreThanMaxSelectionsIsRefusedAlsoWhenOptional() {
+        for (required in listOf(true, false)) {
+            val q = questions("""{"id":"q","options":[{"label":"A"},{"label":"B"},{"label":"C"}],"multiSelect":true,"maxSelections":2,"required":$required}""")
+            assertEquals(listOf("A", "B"), list(userInputAnswers(q, mapOf("q" to listOf("A", "B", "A")), emptyMap()), "q"))
+            try { userInputAnswers(q, mapOf("q" to listOf("A", "B", "C")), emptyMap()); fail("Three of at most two") } catch (_: IllegalArgumentException) { }
+            // A typed answer replaces the picks, so the maximum does not apply to it.
+            assertEquals("typed", content(userInputAnswers(q, mapOf("q" to listOf("A", "B", "C")), mapOf("q" to "typed")), "q"))
+        }
+    }
+
     @Test fun emptyOptionValueIsSentNotReplacedByLabel() {
         val q = questions("""{"id":"q","options":[{"label":"None","value":""},{"label":"Some"}]}""")
         assertEquals("", content(userInputAnswers(q, mapOf("q" to listOf("None")), emptyMap()), "q"))

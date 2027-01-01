@@ -447,6 +447,9 @@ internal fun RequestCard(
                         StatusDot(if (!answering || active) c.amber else c.muted.copy(alpha = .5f), Modifier.padding(top = 8.dp))
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(question.title, style = TrefoilType.message, color = if (!answering || active) c.text else c.muted)
+                            question.maxSelections?.takeIf { question.multiple && it < question.options.size }?.let { max ->
+                                Text("Choose up to $max", style = MaterialTheme.typography.bodySmall, color = if (draft.overLimit(question)) c.red else c.muted)
+                            }
                             draft.usableCustom(question)?.let { typed ->
                                 Text("Your answer: $typed", style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 3, overflow = TextOverflow.Ellipsis)
                             }

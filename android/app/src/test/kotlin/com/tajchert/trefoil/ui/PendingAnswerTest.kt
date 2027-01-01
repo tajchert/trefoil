@@ -100,6 +100,20 @@ class PendingAnswerTest {
         assertTrue(PendingAnswerDraft().toggled(multi, "lint").resolves(multi))
     }
 
+    @Test fun moreThanMaxSelectionsBlocksEvenAnOptionalQuestion() {
+        for (question in listOf(multi.copy(maxSelections = 2), multi.copy(maxSelections = 2, required = false))) {
+            val request = RuntimeRequest("r", "Q", questions = listOf(question))
+            val two = PendingAnswerDraft().toggled(question, "lint").toggled(question, "tests")
+            assertTrue(two.canSubmit(request))
+            val three = two.toggled(question, "screens")
+            assertTrue(three.overLimit(question))
+            assertFalse(three.isAnswered(question))
+            assertEquals(AnswerStep.Blocked, three.step(request))
+            assertNull(three.payload(request))
+            assertTrue(three.withCustom(question, "typed").canSubmit(request))
+        }
+    }
+
     @Test fun lastQuestionJumpsBackToAMissingAnswer() {
         val draft = PendingAnswerDraft().toggled(pick, "main").withActive(two, 1)
         assertEquals(AnswerStep.Next(0), draft.step(two))

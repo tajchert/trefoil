@@ -63,18 +63,22 @@ internal fun PendingAnswerDraft.validSelections(question: Question): List<String
 /**
  * Whether the question has an answer to send (T3 `resolvePendingUserInputAnswer`, as the session's `userInputAnswers`): a usable
  * typed answer; an optional free-text question (sends ""); an optional multi-select with nothing checked (sends []); or enough
- * chosen options (`minSelections ?: 1` for a multi-select).
+ * chosen options (`minSelections ?: 1` for a multi-select), and no more than `maxSelections`.
  */
 internal fun PendingAnswerDraft.isAnswered(question: Question): Boolean {
     if (usableCustom(question) != null) return true
     if (!question.required && question.options.isEmpty()) return true
     val chosen = validSelections(question)
-    return if (question.multiple) (chosen.isEmpty() && !question.required) || (chosen.isNotEmpty() && chosen.size >= (question.minSelections ?: 1))
+    return if (question.multiple) (chosen.isEmpty() && !question.required) || (chosen.isNotEmpty() && chosen.size >= (question.minSelections ?: 1) && !overLimit(question))
         else chosen.isNotEmpty()
 }
 
+/** More options are checked than a multi-select takes (`maxSelections`); a typed answer replaces them. */
+internal fun PendingAnswerDraft.overLimit(question: Question): Boolean =
+    question.multiple && usableCustom(question) == null && validSelections(question).size > (question.maxSelections ?: Int.MAX_VALUE)
+
 /** Whether the question lets the user move on: answered, or optional (an unanswered optional question is left out of the answer). */
-internal fun PendingAnswerDraft.resolves(question: Question): Boolean = isAnswered(question) || !question.required
+internal fun PendingAnswerDraft.resolves(question: Question): Boolean = !overLimit(question) && (isAnswered(question) || !question.required)
 
 /** The index of the question the composer is answering: [PendingAnswerDraft.activeId], or the first unanswered question when it is gone. */
 internal fun PendingAnswerDraft.activeIndex(request: RuntimeRequest): Int {

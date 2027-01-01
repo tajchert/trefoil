@@ -5569,7 +5569,8 @@ internal fun promptSuggestion(item: JsonObject): PromptSuggestion? {
  * wire `required == true` and `minSelections` (selections required). Otherwise the chosen option labels are normalised
  * (offered options only, deduplicated by sent value, in order; an option's `value` is sent exactly, `""` included, and only an
  * absent `value` falls back to the label). A multi-select needs at least `minSelections ?: 1` of them; none answers `[]`
- * unless selections are required or `required == true`. An optional (`required == false`) free-text question with no options
+ * unless selections are required or `required == true`, and more than `maxSelections` is an [IllegalArgumentException] even for
+ * an optional question, so picks are never dropped silently. An optional (`required == false`) free-text question with no options
  * answers `""`. A question with no answer is omitted when `required == false`, else [IllegalArgumentException] before anything is sent.
  */
 internal fun userInputAnswers(questions: List<JsonObject>, answers: Map<String, List<String>>, customAnswers: Map<String, String>): JsonObject = buildJsonObject {
@@ -5580,6 +5581,7 @@ internal fun userInputAnswers(questions: List<JsonObject>, answers: Map<String, 
         val required = q["required"]?.jsonPrimitive?.booleanOrNull
         val minSelections = q["minSelections"]?.jsonPrimitive?.intOrNull
         val selectionsRequired = multiple && required == true && minSelections != null
+        val maxSelections = q["maxSelections"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
         val custom = customAnswers[id]?.trim().orEmpty()
             .takeIf { it.isNotEmpty() && q["allowCustomAnswer"]?.jsonPrimitive?.booleanOrNull != false }
         val selected = (answers[id].orEmpty()).mapNotNull { label ->
@@ -5588,6 +5590,7 @@ internal fun userInputAnswers(questions: List<JsonObject>, answers: Map<String, 
                 value ?: label.trim()
             }
         }.distinct()
+        require(!multiple || (custom != null && !selectionsRequired) || maxSelections == null || selected.size <= maxSelections) { "Choose up to $maxSelections" }
         val answer: JsonElement? = when {
             custom != null && !selectionsRequired -> JsonPrimitive(custom)
             required == false && options.isEmpty() -> JsonPrimitive("")
