@@ -375,3 +375,16 @@ Follows T3 Code `fbe592ace0a7` (nightly `0.1.19-nightly.20270101.7111`); the pre
 - **Machines** shows the app version and, in release builds, the commit it was built from (the parent of the `chore(release)` commit).
 
 Not ported: hiding tagged threads, keeping unsent attachments across a relaunch, swiping between a group's images, stopping a thread's dev server (`preview.stopLocalServer`), the phone-alert hold switch (`holdPhoneAlertsAtComputer` affects T3's relay pushes, not Trefoil's local alerts), and T3 Connect session renewal.
+
+## Catch-up with T3 Code nightly 7137 (0.46.0)
+
+Follows T3 Code `7a93e6fa8d66` (nightly `0.1.19-nightly.20270101.7137`); the previous pin was `fbe592ace0a7`. No RPC was added, removed or renamed in between, and every new field is optional, so older servers keep working. The sparse settings digest is unchanged.
+
+- **Reconnecting** (from #70499, and older upstream rules Trefoil lacked), timed in `ReconnectTimingTest` against local fixtures, median of 3: network change with a dead socket 1527 to 171 ms; active LAN route gone while another answers 4537 to 667 ms; drop after a stable connection 2026 to 215 ms; silent better address 558 to 120 ms. A network change asks every usable route at once, without credentials, instead of only waiting for a pong. A connection that was up for 30 s retries within 250 ms. In the foreground retries go on after the third failure, 30 s doubling to 300 s. A route that fails at once is asked once more after 250 ms. Contacting a new address no longer drops warm connections.
+- **Cold start:** 3 requests before the first live thread list instead of 5 (bearer, counted in `ColdStartConnectTest`): the machine is probed only when its connect fails or takes over 1 s. The widget refresh and cache cleanup wait until the list has been live for 2 s.
+- **Better route:** the first ready route is taken, with a 500 ms head start for higher-ranked ones, instead of waiting for the slowest check (`RouteMonitor`).
+- **Conversation:** tool results with an empty `structuredContent` or wrapped content blocks show their HTML render or message again. A side chat keeps spinning while its background work runs. Two records of one child agent count once in "Waiting on N subagents".
+- **Model options:** `conflictsWith` is read, and options that cannot run together move to the nearest value that can.
+- **Files and diffs:** links to folders open the folder. `auto-imports.d.ts`, `*.gr.dart` and Flutter language files count as generated. Spaces around a workspace folder name are kept. Pasted clone commands may quote the address.
+
+Not ported: the session read beside the socket upgrade (one round trip, but it changes sign-in handling), `knownConfigDigest` (bytes only), the native OkHttp socket of #70523 (Trefoil already uses OkHttp), T3 Connect relay and many-machine launch work, and folder links ending in `/`.
