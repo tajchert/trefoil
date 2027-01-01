@@ -286,11 +286,39 @@ internal class WorkspaceFilesController(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                FilePreviewState.Failed(path, (error as? WorkspaceFilesException)?.failure ?: WorkspaceFilesFailure.Unavailable)
+                val failure = (error as? WorkspaceFilesException)?.failure ?: WorkspaceFilesFailure.Unavailable
+                // A link does not say whether it names a folder; the server's refusal to read it does (T3 `path_not_file`).
+                if (failure == WorkspaceFilesFailure.NotAFile && showFolder(path)) return@launch
+                FilePreviewState.Failed(path, failure)
             }
             if (closed || _preview.value?.path != path) return@launch
             _preview.value = if (isLive()) next else FilePreviewState.Failed(path, WorkspaceFilesFailure.Offline)
         }
+    }
+
+    /** Leaves the preview for the tree, opened down to [directory]; false when it cannot be listed either. */
+    private suspend fun showFolder(directory: String): Boolean {
+        val listing = try {
+            listPermits.withPermit { client.listWorkspaceEntries(environmentId, cwd, directory) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return false
+        }
+        if (closed || !isLive() || _preview.value?.path != directory) return false
+        val above = generateSequence(directory.substringBeforeLast('/', "")) { it.substringBeforeLast('/', "") }.takeWhile { it.isNotEmpty() }.toList()
+        search("")
+        _tree.update {
+            it.copy(
+                directories = it.directories + (directory to listing.entries),
+                expanded = it.expanded + above + directory,
+                errors = it.errors - directory,
+                truncated = if (listing.truncated) it.truncated + directory else it.truncated - directory,
+            )
+        }
+        above.asReversed().forEach { loadDirectory(it) }
+        _preview.value = null
+        return true
     }
 
     /** Opens the file a chat link names; a bare name (`user.ts`) may sit anywhere in the tree (T3's basename lookup). */

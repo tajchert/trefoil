@@ -44,6 +44,8 @@ class WorkspaceFilesControllerTest {
             "src" to WorkspaceListing(listOf(WorkspaceEntry("src/a.kt", false)), truncated = true),
         )
         var failure: WorkspaceFilesFailure? = null
+        /** Paths the server refuses to read because they are folders. */
+        var folders = emptySet<String>()
         /** When set, reads wait for it; [inFlight] and [maxInFlight] count the reads waiting or running. */
         var gate: CompletableDeferred<Unit>? = null
         var inFlight = 0
@@ -69,6 +71,7 @@ class WorkspaceFilesControllerTest {
         override suspend fun readWorkspaceFile(environmentId: String, cwd: String, relativePath: String): WorkspaceFileContent {
             gate?.await()
             failure?.let { throw WorkspaceFilesException(it, "x") }
+            if (relativePath in folders) throw WorkspaceFilesException(WorkspaceFilesFailure.NotAFile, "x")
             return WorkspaceFileContent(relativePath, "line one\nline two", 17, truncated = false, readOnly = false)
         }
         var downloads = 0
@@ -129,6 +132,33 @@ class WorkspaceFilesControllerTest {
         c.search("  ")
         assertNull(c.tree.value.results)
         assertFalse(c.tree.value.searching)
+    }
+
+    @Test fun aLinkToAFolderShowsTheTreeOpenedThere() {
+        val fake = Fake()
+        fake.folders = setOf("src/main")
+        fake.trees["src"] = WorkspaceListing(listOf(WorkspaceEntry("src/main", true)), truncated = false)
+        fake.trees["src/main"] = WorkspaceListing(listOf(WorkspaceEntry("src/main/a.kt", false)), truncated = false)
+        val c = controller(fake)
+        c.start()
+        c.search("a.kt")
+        c.openLinked("src/main")
+        assertNull(c.preview.value)
+        assertEquals(setOf("src", "src/main"), c.tree.value.expanded)
+        assertEquals(listOf("src/main/a.kt"), c.tree.value.directories["src/main"]?.map { it.path })
+        assertTrue("src" in c.tree.value.directories)
+        assertEquals("", c.tree.value.query)
+        assertNull(c.tree.value.results)
+    }
+
+    @Test fun aPathThatIsNeitherFileNorFolderStillSaysSo() {
+        val fake = Fake()
+        fake.folders = setOf("gone/dir")
+        val c = controller(fake)
+        c.start()
+        c.openFile("gone/dir")
+        assertEquals(FilePreviewState.Failed("gone/dir", WorkspaceFilesFailure.NotAFile), c.preview.value)
+        assertTrue(c.tree.value.expanded.isEmpty())
     }
 
     @Test fun textFilesReadThroughTheServerAndKeepTheirKind() {
