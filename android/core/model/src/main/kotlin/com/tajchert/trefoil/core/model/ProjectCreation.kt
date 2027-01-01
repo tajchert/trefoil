@@ -211,7 +211,7 @@ object AddProjectRules {
         val path = input.trim()
         return when {
             path.isEmpty() -> "Enter a project path."
-            !windowsHost && endsInWhitespace(path) ->
+            endsInWhitespace(path, windowsHost) ->
                 "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again."
             isWindowsAbsolutePath(path) && !windowsHost -> "Windows-style paths are only supported on Windows environments."
             isExplicitRelativePath(path) -> "Relative paths require an active project in this environment."
@@ -220,12 +220,12 @@ object AddProjectRules {
     }
 
     /**
-     * Project roots are stored trimmed, so a POSIX folder named `demo ` cannot be added without naming its sibling. A separator
-     * or a dot segment can follow the name.
+     * Project roots are stored trimmed, so a folder named `demo ` cannot be added without naming its sibling, on Windows too.
+     * A separator or a dot segment can follow the name.
      */
-    private fun endsInWhitespace(path: String): Boolean {
+    private fun endsInWhitespace(path: String, windowsHost: Boolean): Boolean {
         val names = ArrayDeque<String>()
-        path.split('/').forEach { if (it == "..") names.removeLastOrNull() else if (it.isNotEmpty() && it != ".") names.addLast(it) }
+        (if (windowsHost) path.split('/', '\\') else path.split('/')).forEach { if (it == "..") names.removeLastOrNull() else if (it.isNotEmpty() && it != ".") names.addLast(it) }
         return names.lastOrNull()?.lastOrNull()?.isWhitespace() == true
     }
 

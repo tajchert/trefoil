@@ -118,6 +118,15 @@ class AddProjectRulesTest {
             .forEach { assertEquals(it, it, R.normalizePastedCloneUrl(it)) }
     }
 
+    @Test fun windowsFoldersEndingInWhitespaceAreRefused() {
+        val spaced = "This folder's name ends in whitespace, which project paths cannot keep. Rename the folder, then choose it again."
+        listOf("C:\\demo \\", "C:/demo /", "C:\\demo \\.", "C:\\demo \\child\\..", "\\\\server\\share\\demo \\")
+            .forEach { assertEquals(it, spaced, R.resolvePathError(it, windowsHost = true)) }
+        assertNull(R.resolvePathError("C:\\demo \\..\\x", windowsHost = true))
+        assertNull(R.resolvePathError("C:\\demo \\child", windowsHost = true))
+        assertNull("A typed trailing space is a slip", R.resolvePathError("C:\\demo ", windowsHost = true))
+    }
+
     @Test fun pathsAndTitles() {
         assertEquals("Enter a project path.", R.resolvePathError("  ", windowsHost = false))
         assertEquals("Windows-style paths are only supported on Windows environments.", R.resolvePathError("C:\\code", windowsHost = false))
