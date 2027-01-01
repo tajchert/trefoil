@@ -67,7 +67,7 @@ class FollowUpQueueTest {
 
   private fun connected(
     projection: String, threadStop: Boolean? = null, reject: Set<String> = emptySet(), child: String = childProjection,
-    childGate: CompletableDeferred<Unit>? = null, receipt: String? = """{"sequence":9}""", serverTime: (() -> String)? = null, replay: String = "", block: suspend Harness.() -> Unit,
+    childGate: CompletableDeferred<Unit>? = null, receipt: String? = """{"sequence":9}""", serverTime: (() -> String)? = null, replay: String = "", rejectError: String = """{"_tag":"OrchestrationCommandRejected"}""", block: suspend Harness.() -> Unit,
   ) = runBlocking {
     val server = MockWebServer(); server.start()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default); val client = T3Client(scope)
@@ -91,7 +91,7 @@ class FollowUpQueueTest {
           "orchestration.getThreadProjection" -> { val threadId = frame.obj("payload").string("threadId"); reads.trySend(threadId); if (threadId == "child") scope.launch { childGate?.await(); success(child) } }
           "orchestration.dispatchCommand" -> {
             val payload = frame.obj("payload"); wire.dispatchId = id; dispatched.trySend(payload)
-            if (payload.string("type") in reject) webSocket.send("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"OrchestrationCommandRejected"}}]}}""")
+            if (payload.string("type") in reject) webSocket.send("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":$rejectError}]}}""")
             else if (receipt != null) success(receipt)
           }
         }
@@ -327,6 +327,39 @@ class FollowUpQueueTest {
 
   @Test fun promoteIsRefusedWhenTheTurnCannotSteer() = connected(busy(steering = false)) {
     assertTrue(runCatching { client.steerQueuedMessage("q-1") }.isFailure)
+    assertTrue(sent().isEmpty())
+  }
+
+  private val skillRefusal = """{"_tag":"OrchestrationV2DispatchCommandError","message":"Skills can't join a running turn.","code":"skill_requires_new_turn"}"""
+
+  @Test fun skillRefusalOffersARestartSentAsANewCommandOnlyOnConfirm() = connected(busy(), reject = setOf("queued-message.promote-to-steer"), rejectError = skillRefusal) {
+    val offer = (runCatching { client.steerQueuedMessage("q-1") }.exceptionOrNull() as QueuedSkillNeedsNewTurn).restart
+    assertEquals(QueuedSkillRestart("env-1", "parent", "q-1", "run-1", "att-1"), offer)
+    val first = sent().single()
+    assertFalse("restartForSkillAttemptId" in first)
+    assertTrue(client.state.value.canWrite)
+    val refused = runCatching { client.restartForQueuedSkill(offer) }.exceptionOrNull()
+    assertEquals("Skills can't join a running turn.", (refused as QueuedSkillRestartRefused).message)
+    val confirm = sent().single()
+    assertEquals("queued-message.promote-to-steer", confirm.string("type"))
+    assertEquals("q-1", confirm.string("queuedRunId")); assertEquals("run-1", confirm.string("targetRunId"))
+    assertEquals("att-1", confirm.string("restartForSkillAttemptId"))
+    assertNotEquals(first.string("commandId"), confirm.string("commandId"))
+  }
+
+  @Test fun otherRefusalsOfferNoRestart() = connected(busy(), reject = setOf("queued-message.promote-to-steer")) {
+    val error = runCatching { client.steerQueuedMessage("q-1") }.exceptionOrNull()
+    assertTrue(error is IllegalStateException && error !is QueuedSkillNeedsNewTurn)
+  }
+
+  @Test fun aRunWithoutAnAttemptOffersNoRestart() = connected(busy().replace(""","activeAttemptId":"att-1"""", ""), reject = setOf("queued-message.promote-to-steer"), rejectError = skillRefusal) {
+    val error = runCatching { client.steerQueuedMessage("q-1") }.exceptionOrNull()
+    assertTrue(error is IllegalStateException && error !is QueuedSkillNeedsNewTurn)
+  }
+
+  @Test fun skillRestartIsNotSentAfterDisconnect() = connected(busy()) {
+    client.disconnect()
+    assertTrue(runCatching { client.restartForQueuedSkill(QueuedSkillRestart("env-1", "parent", "q-1", "run-1", "att-1")) }.isFailure)
     assertTrue(sent().isEmpty())
   }
 

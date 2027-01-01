@@ -64,6 +64,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Constraints
+import com.tajchert.trefoil.ui.adaptive.TfAdaptiveSheet
 import com.tajchert.trefoil.ui.adaptive.LocalCompactHeight
 import com.tajchert.trefoil.ui.adaptive.TfIconButton
 import com.tajchert.trefoil.ui.adaptive.TfTooltip
@@ -1159,6 +1160,13 @@ internal fun ConversationComposer(
         else if (sideQuestion != null) Text(stringResource(if (sideInFlight) R.string.side_chat_starting else R.string.side_chat_hint), Modifier.padding(start = 6.dp, bottom = 6.dp).testTag("side-chat-hint"), style = noticeStyle)
         if (draft == null && answerMode == null && (state.queuedMessages.isNotEmpty() || state.queueHeld)) QueuedMessagesStrip(state, canWriteNow && !queueBusy, onCancelQueued, onSteerQueued, resume, onReorder = onReorderQueued, canSendNow = canWriteNow && !queueBusy && sendHeldNotice == null,
             canResume = canWriteNow && !queueBusy && sendHeldNotice == null && keyOffer == null && !waiting)
+        val skillRestart = LocalQueuedSkillRestart.current
+        skillRestart.restart?.takeIf { draft == null && it.environmentId == state.environment?.id && it.threadId == state.selectedThreadId }?.let { offer ->
+            TfAdaptiveSheet(onDismiss = skillRestart.onDismiss, dialogMaxWidth = 420.dp) {
+                QueuedSkillRestartContent(canWriteNow && !queueBusy && sendHeldNotice == null && state.queuedMessages.any { it.runId == offer.runId },
+                    skillRestart.onConfirm, skillRestart.onDismiss)
+            }
+        }
         if (keyOffer != null) PastedKeyCard(keyOffer, pastedKeys, onSave = pastedKeys.onSave,
             onKeepText = { if (pastedKeys.onTake(keyOffer)) replaceWith(keyOffer.pastedAsText(value.text)) }, onRemove = { pastedKeys.onTake(keyOffer) }, Modifier.padding(bottom = 8.dp))
         ComposerMenuPopover(menu, ::selectMenuItem, Modifier.padding(bottom = 6.dp))

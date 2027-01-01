@@ -4622,9 +4622,15 @@ class T3Client(
      * row's [QueuedMessage.canSendNow] (T3 queue eligibility), not the composer's [ClientState.canSteer].
      */
     override suspend fun steerQueuedMessage(runId: String) {
-        dispatchSelected("queue change") {
+        var restart: QueuedSkillRestart? = null
+        try { dispatchSelected("queue change") {
             val queued = queuedRun(runId)
-            val active = activeThreadRun(projection)?.string("id")?.takeIf { it.isNotEmpty() }
+            val run = activeThreadRun(projection)
+            val active = run?.string("id")?.takeIf { it.isNotEmpty() }
+            restart = active?.let { target ->
+                val attempt = run?.string("activeAttemptId")?.takeIf { it.isNotEmpty() } ?: return@let null
+                QueuedSkillRestart(state.value.environment?.id ?: return@let null, state.value.selectedThreadId ?: return@let null, queued.runId, target, attempt)
+            }
             if (active == null) {
                 check(queued.canSendNow) { "This conversation is archived" }
                 command("queued-run.start", buildJsonObject { put("runId", queued.runId) })
@@ -4632,6 +4638,23 @@ class T3Client(
                 check(queued.canSendNow) { "This turn cannot take this message now; it stays queued" }
                 command("queued-message.promote-to-steer", buildJsonObject { put("queuedRunId", queued.runId); put("targetRunId", active) })
             }
+        } } catch (error: IllegalStateException) {
+            val code = (error.cause as? ServerRejected)?.error?.string("code")
+            throw restart?.takeIf { code == SKILL_REQUIRES_NEW_TURN }?.let(::QueuedSkillNeedsNewTurn) ?: error
+        }
+    }
+    override suspend fun restartForQueuedSkill(restart: QueuedSkillRestart) {
+        try {
+            dispatchSelected("queue change") {
+                check(state.value.environment?.id == restart.environmentId && state.value.selectedThreadId == restart.threadId) { "The thread changed; try again" }
+                val queued = queuedRun(restart.runId)
+                command("queued-message.promote-to-steer", buildJsonObject {
+                    put("queuedRunId", queued.runId); put("targetRunId", restart.targetRunId); put("restartForSkillAttemptId", restart.attemptId)
+                })
+            }
+        } catch (error: IllegalStateException) {
+            val rejected = error.cause as? ServerRejected ?: throw error
+            throw QueuedSkillRestartRefused(refusalReason(rejected.error) ?: "The turn or queue changed. Check the queue and try again.")
         }
     }
     /** T3 `reorderQueuedRun`: both runs must still be in the shown queue (wake deliveries never are), and not the same run. */
@@ -5508,6 +5531,7 @@ internal fun exitFailError(exit: JsonObject): JsonObject? {
     }
     return reasons.firstOrNull { it.string("_tag") == "Fail" }?.get("error") as? JsonObject
 }
+private const val SKILL_REQUIRES_NEW_TURN = "skill_requires_new_turn"
 private const val THREAD_FIND_UNSUPPORTED = "Update T3 Code on this machine to use Find"
 internal const val SERVER_UPDATE_CONNECT = "Connect to this machine to check for T3 Code updates."
 internal const val SERVER_UPDATE_NOT_SENT = "Wait for a fresh connection to this machine; the update was not sent."

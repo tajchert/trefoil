@@ -71,6 +71,8 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.coroutineContext
 
+private const val QUEUED_SEND_FAILED = "Could not send the queued message now. Check the queue before trying again."
+
 internal const val BACKGROUND_CONNECTION_GRACE_MS = 60_000L
 internal const val RETAINED_CONNECTION_FRESHNESS_MS = 20_000L
 /** A resume re-reads the thread list only after at least this long in the background (not rotation or a quick switch). */
@@ -122,6 +124,10 @@ class TrefoilViewModel internal constructor(
         try { widgetSync.report(it) } catch (e: CancellationException) { throw e } catch (_: Exception) { /* Widget storage must not fail app reads. */ }
     })
     val usage = usageController.state
+    private val _skillRestart = MutableStateFlow<QueuedSkillRestart?>(null)
+    /** "Stop turn and send" as offered after a refused Send now; dropped when another thread is selected. */
+    internal val skillRestart: StateFlow<QueuedSkillRestart?> = _skillRestart.asStateFlow()
+
     init {
         viewModelScope.launch {
             client.state.map { it.environment?.id }.distinctUntilChanged().collect { usageController.reset() }
@@ -322,6 +328,7 @@ class TrefoilViewModel internal constructor(
                 val key = stopKey(it.environment?.id, it.selectedThreadId)
                 if (!it.canStop) stopGuard.release(key)
                 queueGuard.onState(key) { it.queueSignature() }
+                _skillRestart.update { offer -> offer?.takeIf { o -> o.environmentId == it.environment?.id && o.threadId == it.selectedThreadId } }
             }
         }
         // A launch whose thread a connected snapshot lists is settled, also one restored from an earlier session. Only the
@@ -1202,7 +1209,7 @@ class TrefoilViewModel internal constructor(
      * A queue command (Resume, Send now, Remove) for the selected thread. The per-thread guard is taken here, synchronously at
      * the tap: a second tap before the projection catches up is a no-op, never a second command.
      */
-    private fun queueOperation(failure: String, resume: Boolean = false, block: suspend () -> Unit) {
+    private fun queueOperation(failure: String, resume: Boolean = false, handled: (Throwable) -> Boolean = { false }, block: suspend () -> Unit) {
         val current = client.state.value
         val key = stopKey(current.environment?.id, current.selectedThreadId)
         val token = queueGuard.tryBegin(key, current.queueSignature()) ?: return
@@ -1213,11 +1220,24 @@ class TrefoilViewModel internal constructor(
                 block()
                 val now = client.state.value
                 queueGuard.completed(key, token, now.queueSignature().takeIf { stopKey(now.environment?.id, now.selectedThreadId) == key })
-            } catch (e: Throwable) { queueGuard.failed(key, token); throw e }
+            } catch (e: Throwable) { queueGuard.failed(key, token); if (!handled(e)) throw e }
         }
     }
     fun cancelQueued(runId: String) = queueOperation("Could not remove the queued message. Check the queue before trying again.") { client.cancelQueuedMessage(runId) }
-    fun steerQueued(runId: String) = queueOperation("Could not send the queued message now. Check the queue before trying again.") { client.steerQueuedMessage(runId) }
+    fun steerQueued(runId: String) = queueOperation(QUEUED_SEND_FAILED, handled = { error ->
+        (error as? QueuedSkillNeedsNewTurn)?.also { _skillRestart.value = it.restart } != null
+    }) { client.steerQueuedMessage(runId) }
+    fun dismissSkillRestart() { _skillRestart.value = null }
+    /** The user's consent to stop the turn: one new command, gone from the screen as soon as it is taken. */
+    fun confirmSkillRestart() {
+        val restart = _skillRestart.value ?: return
+        queueOperation(QUEUED_SEND_FAILED, handled = { error ->
+            (error as? QueuedSkillRestartRefused)?.also { _notice.value = it.message } != null
+        }) {
+            _skillRestart.value = null
+            client.restartForQueuedSkill(restart)
+        }
+    }
     fun reorderQueued(runId: String, beforeRunId: String?) = queueOperation("Could not move the queued message. Check the queue before trying again.") { client.reorderQueuedMessage(runId, beforeRunId) }
     /** Resume, from the composer or the paused queue of [target] as shown: continues its stopped run [runId] (which also releases a held queue), else only releases the queue. */
     fun resumeQueue(target: ThreadTarget, runId: String?) {

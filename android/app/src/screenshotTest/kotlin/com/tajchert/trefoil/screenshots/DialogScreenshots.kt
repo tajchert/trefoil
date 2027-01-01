@@ -26,6 +26,7 @@ import com.tajchert.trefoil.core.model.ProviderInstance
 import com.tajchert.trefoil.ui.AgentRowUi
 import com.tajchert.trefoil.ui.ModelPickerContent
 import com.tajchert.trefoil.ui.NewThreadSheetContent
+import com.tajchert.trefoil.ui.QueuedSkillRestartContent
 import com.tajchert.trefoil.ui.SshConnectionDialog
 import com.tajchert.trefoil.ui.SshHostKeyDialog
 import com.tajchert.trefoil.ui.SubagentTone
@@ -124,6 +125,14 @@ private fun AgentsBody() = ThreadAgentsSheetContent(agentRowsFixture, onOpen = {
 
 @PreviewTest @Preview(showBackground = true, widthDp = 880, heightDp = 400)
 @Composable fun Dialog_Agents_CompactHeight880x400() = DialogFrame(480.dp, height = 352.dp) { ThreadAgentsSheetContent(agentRowsFixture, onOpen = {}, onStop = {}, modifier = Modifier.padding(top = 4.dp), onClose = {}) }
+
+// ---- Queued skill ----
+
+@PreviewTest @Preview(showBackground = true, widthDp = 411, heightDp = 420)
+@Composable fun Dialog_QueuedSkillRestart_Phone411() = DialogFrame(420.dp) { QueuedSkillRestartContent(enabled = true, onConfirm = {}, onDismiss = {}) }
+
+@PreviewTest @Preview(showBackground = true, widthDp = 320, heightDp = 420)
+@Composable fun Dialog_QueuedSkillRestartDisabled_Phone320_Dark() = DialogFrame(420.dp, dark = true) { QueuedSkillRestartContent(enabled = false, onConfirm = {}, onDismiss = {}) }
 
 // ---- SSH ----
 

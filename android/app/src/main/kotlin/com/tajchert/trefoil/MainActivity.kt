@@ -48,7 +48,9 @@ import com.tajchert.trefoil.ui.LocalCommandOutputStream
 import com.tajchert.trefoil.ui.LocalMcpSettings
 import com.tajchert.trefoil.ui.LocalMcpSignIn
 import com.tajchert.trefoil.ui.LocalPastedKeys
+import com.tajchert.trefoil.ui.LocalQueuedSkillRestart
 import com.tajchert.trefoil.ui.LocalRequestCards
+import com.tajchert.trefoil.ui.QueuedSkillRestartUi
 import com.tajchert.trefoil.ui.McpSettingsActions
 import com.tajchert.trefoil.ui.McpSettingsSheet
 import com.tajchert.trefoil.ui.LocalProviderUpdate
@@ -332,6 +334,8 @@ class MainActivity : ComponentActivity() {
             val workspaceMissing by model.workspaceRecovery.state.collectAsStateWithLifecycle()
             val workspaceMoves by model.workspaceMoves.state.collectAsStateWithLifecycle()
             val canMoveWorkspace = workspaceMoves.allows(state)
+            val skillRestart by model.skillRestart.collectAsStateWithLifecycle()
+            val skillRestartUi = remember(skillRestart) { QueuedSkillRestartUi(skillRestart, model::confirmSkillRestart, model::dismissSkillRestart) }
             val addProject by model.addProject.state.collectAsStateWithLifecycle()
             val projectAddUi = remember(addProject) { ProjectAddUi(addProject, model.addProject) }
             val workspaceUi = remember(workspaceMissing, workspaceMoves, canMoveWorkspace) {
@@ -383,7 +387,7 @@ class MainActivity : ComponentActivity() {
                     { openDownloaded(it) }, { openDownloaded(it, share = true) }, { openDownloaded(it, install = true) },
                     imageLoader = model.fileDownloads.images, htmlLoader = model.fileDownloads.htmlRenders)
             }
-            ProvideWindowFold { CompositionLocalProvider(LocalMcpSignIn provides mcpSignInUi, LocalRequestCards provides requestCards, LocalPastedKeys provides pastedKeys, LocalMcpSettings provides openMcpSettings, LocalServerUpdate provides serverUpdateUi, LocalProviderUpdate provides providerUpdateUi, LocalVoiceDictation provides voiceUi, LocalComposerAttachments provides attachmentsUi, LocalCommandOutputStream provides model.commandOutput) { TrefoilApp(
+            ProvideWindowFold { CompositionLocalProvider(LocalMcpSignIn provides mcpSignInUi, LocalRequestCards provides requestCards, LocalQueuedSkillRestart provides skillRestartUi, LocalPastedKeys provides pastedKeys, LocalMcpSettings provides openMcpSettings, LocalServerUpdate provides serverUpdateUi, LocalProviderUpdate provides providerUpdateUi, LocalVoiceDictation provides voiceUi, LocalComposerAttachments provides attachmentsUi, LocalCommandOutputStream provides model.commandOutput) { TrefoilApp(
                 onThreadShown = model::setThreadShown,
                 searchMessages = model.searchMessages, findInThread = model.findInThread,
                 onHtmlPreviewTheme = model::setHtmlPreviewTheme,

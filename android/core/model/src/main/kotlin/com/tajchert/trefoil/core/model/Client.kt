@@ -230,6 +230,15 @@ data class ProviderInstance(
     /** Server `ServerProvider.compatibilityAdvisory.latestVersionStatus` ("compatible" | "broken" | "unsupported" | ...); null when absent. */
     val latestVersionCompatibility: String? = null,
 )
+/** The queued message [runId] can only be sent by stopping attempt [attemptId] of the active run [targetRunId]. */
+data class QueuedSkillRestart(val environmentId: String, val threadId: String, val runId: String, val targetRunId: String, val attemptId: String)
+
+/** [TrefoilClient.steerQueuedMessage] was refused because the queued skill needs a new turn; nothing changed. */
+class QueuedSkillNeedsNewTurn(val restart: QueuedSkillRestart) : IllegalStateException("This provider doesn't allow sending skills in a steer.")
+
+/** The server refused [TrefoilClient.restartForQueuedSkill]; the message is its reason. */
+class QueuedSkillRestartRefused(message: String) : IllegalStateException(message)
+
 /** [allowCustom] is T3 `allowCustomAnswer != false` (a typed answer is accepted); [minSelections] the fewest options a required multi-select needs, [maxSelections] the most a multi-select takes. */
 data class Question(val id: String, val title: String, val options: List<String> = emptyList(), val multiple: Boolean = false, val required: Boolean = true, val allowCustom: Boolean = true, val minSelections: Int? = null, val maxSelections: Int? = null)
 data class RuntimeRequest(val id: String, val title: String, val detail: String = "", val questions: List<Question> = emptyList(), val canApprove: Boolean = true)
@@ -711,6 +720,11 @@ interface TrefoilClient {
     suspend fun cancelQueuedMessage(runId: String) { error("Queue changes are unavailable") }
     /** Sends a queued message now: `queued-message.promote-to-steer` into the active run, or `queued-run.start` when idle. */
     suspend fun steerQueuedMessage(runId: String) { error("Queue changes are unavailable") }
+    /**
+     * The user's answer to [QueuedSkillNeedsNewTurn]: a new `queued-message.promote-to-steer` that may stop the offered run
+     * attempt so the queued skill starts its own turn. Never sent on its own; [QueuedSkillRestartRefused] carries the server's no.
+     */
+    suspend fun restartForQueuedSkill(restart: QueuedSkillRestart) { error("Queue changes are unavailable") }
     /**
      * `queued-run.reorder {runId, beforeRunId}`: moves one of [ClientState.queuedMessages] before [beforeRunId] (another
      * queued run), or last when null. Refused while disconnected or not writable; never replayed.
