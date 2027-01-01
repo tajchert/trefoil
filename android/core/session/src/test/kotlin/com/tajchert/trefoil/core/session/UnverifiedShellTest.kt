@@ -60,14 +60,15 @@ class UnverifiedShellTest {
     }
 
     /** Runs [test] on a client that holds rows `a` and `b` with a cursor at 10, disconnected, against a host holding its config. */
-    private fun withCursor(test: suspend CoroutineScope.(Session) -> Unit) = runBlocking {
+    private fun withCursor(seededBy: String? = null, test: suspend CoroutineScope.(Session) -> Unit) = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         ConnectHost().use { host ->
             val client = T3Client(scope)
             try {
+                host.configEnvironment = seededBy
                 client.connect(host.environment())
                 host.chunk(host.nextShell(), "${ConnectHost.snapshot(10, ConnectHost.thread("a"), ConnectHost.thread("b"))}, ${ConnectHost.SYNCHRONIZED}")
-                client.disconnect()
+                client.disconnect(); host.configEnvironment = null
                 host.events.clear(); host.holdConfig = true
                 test(Session(host, client, scope))
             } finally { client.close(); scope.cancel() }
@@ -179,6 +180,68 @@ class UnverifiedShellTest {
         s.host.chunk(full, "${ConnectHost.snapshot(20, ConnectHost.thread("c"))}, ${ConnectHost.SYNCHRONIZED}")
         assertEquals(mapOf("c" to "c"), s.titles()); assertTrue(s.state.canWrite)
         assertEquals(2, s.host.count("SUB shell"))
+    }
+
+    /** T3 `Stream.make({ kind: "snapshot-required" })`: the stream ends right after it. */
+    @Test fun aStreamThatEndsAfterSnapshotRequiredWaitsForTheConfig() = withCursor { s ->
+        val connecting = s.connecting()
+        val (shell, config) = s.held()
+        s.host.chunk(shell, """{"kind":"snapshot-required"}""")
+        s.host.end(shell)
+        // Sent after the end on the same socket, so the end is handled before the connection is published.
+        s.host.answerConfig(config)
+        connecting.await()
+        val full = s.host.nextShell()
+        assertNull(full.afterSequence)
+        assertEquals("Its own way first", 1, s.host.count("GET /api/orchestration/shell"))
+        s.host.chunk(full, "${ConnectHost.snapshot(20, ConnectHost.thread("c"))}, ${ConnectHost.SYNCHRONIZED}")
+        assertEquals(mapOf("c" to "c"), s.titles()); assertTrue(s.state.canWrite)
+        assertEquals(1, s.host.count("WS upgrade")); assertEquals(2, s.host.count("SUB shell"))
+    }
+
+    @Test fun aHeldStreamThatEndsOtherwiseIsReplacedByASnapshot() {
+        val failure = """{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"OrchestrationV2GetShellSnapshotError","message":"fixture"}}]}"""
+        for (exit in listOf("""{"_tag":"Success","value":null}""", failure)) withCursor { s ->
+            val connecting = s.connecting()
+            val (shell, config) = s.held()
+            s.host.chunk(shell, "${ConnectHost.updated(11, "a", "A1")}, ${ConnectHost.SYNCHRONIZED}")
+            s.host.end(shell, exit)
+            s.host.answerConfig(config)
+            connecting.await()
+            val full = s.host.nextShell()
+            assertNull(full.afterSequence)
+            s.assertUntouched()
+            s.host.chunk(full, "${ConnectHost.snapshot(20, ConnectHost.thread("c"))}, ${ConnectHost.SYNCHRONIZED}")
+            assertEquals(mapOf("c" to "c"), s.titles()); assertTrue(s.state.canWrite)
+        }
+    }
+
+    @Test fun aMigrationOnlyOneSideNamesLeavesTheCursorToTheConfig() {
+        val silent = """{"environmentId":"env","orchestrationProtocolVersion":2,"serverVersion":"1.2.3","capabilities":{"shellThreadFamilies":true}}"""
+        // The config names a migration the descriptor leaves out, and the other way round; the cursor is the config's.
+        for ((descriptor, config) in listOf(silent to ConnectHost.describe(), ConnectHost.describe() to silent)) withCursor(config) { s ->
+            s.host.descriptor = descriptor; s.host.configEnvironment = config
+            val connecting = s.connecting()
+            s.host.answerConfig(s.host.nextConfig())
+            val shell = s.host.nextShell()
+            assertEquals(10L, shell.afterSequence)
+            val order = s.host.events.map { it.name }
+            assertTrue(order.indexOf("CONFIG answered") < order.indexOf("SUB shell"))
+            connecting.await()
+            s.host.chunk(shell, "${ConnectHost.updated(11, "a", "A1")}, ${ConnectHost.SYNCHRONIZED}")
+            assertEquals("A1", s.titles()["a"]); assertTrue(s.state.canWrite)
+        }
+        // Neither names one: they agree.
+        withCursor(silent) { s ->
+            s.host.descriptor = silent
+            val connecting = s.connecting()
+            val (shell, config) = s.held()
+            assertEquals(10L, shell.afterSequence)
+            s.host.answerConfig(config); connecting.await()
+        }
+        // Another build is ruled out without a migration too.
+        assertTrue(ShellOrigin("env", "1.2.4", null).rulesOut(origin))
+        assertFalse(ShellOrigin("env", "1.2.3", null).rulesOut(origin))
     }
 
     @Test fun aServerThatIgnoresTheCursorReplacesTheRowsOnceConfirmed() = withCursor { s ->

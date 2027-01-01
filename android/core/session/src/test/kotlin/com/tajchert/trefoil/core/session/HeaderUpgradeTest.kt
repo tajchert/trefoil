@@ -60,7 +60,7 @@ class HeaderUpgradeTest {
     }
 
     @Test fun aRefusedOriginUsesTicketsForAnHour() = withClient { host, client ->
-        host.intercept = { if (it.byHeaders) MockResponse().setResponseCode(401) else null }
+        host.intercept = { if (it.byHeaders) MockResponse().setResponseCode(403) else null }
         client.connectTo(host)
         assertEquals(listOf(true, false), host.upgrades().map { it.byHeaders })
         client.disconnect(); now.addAndGet(3_599_999)
@@ -78,6 +78,11 @@ class HeaderUpgradeTest {
         for (answer in answers) withClient { host, client ->
             host.intercept = { if (it.byHeaders) answer else null }
             client.connectTo(host)
+            assertEquals(1, host.count("POST ticket"))
+            client.disconnect(); host.intercept = { null }
+            client.connectTo(host)
+            // OkHttp itself may repeat an upgrade dropped on a reused connection, so only the last one is compared.
+            assertTrue("It says nothing about the headers, so they are tried again", host.upgrades().last().byHeaders)
             assertEquals(1, host.count("POST ticket"))
         }
     }

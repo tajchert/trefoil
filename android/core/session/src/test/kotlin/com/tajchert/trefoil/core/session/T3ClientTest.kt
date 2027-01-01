@@ -49,7 +49,8 @@ class T3ClientTest {
      http.newCall(Request.Builder().url(server.url("/a")).build()).execute().use { it.body!!.string() }
      assertEquals(1, http.connectionPool.idleConnectionCount())
      client.close()
-     assertEquals(0, http.connectionPool.idleConnectionCount())
+     // Evicted off the caller's thread, so shortly after.
+     kotlinx.coroutines.withTimeout(30_000) { while (http.connectionPool.idleConnectionCount() > 0) kotlinx.coroutines.delay(5) }
    } finally { scope.cancel(); server.shutdown() }
  }
 

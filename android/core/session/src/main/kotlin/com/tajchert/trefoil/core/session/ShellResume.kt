@@ -20,7 +20,14 @@ internal data class ShellOrigin(val environmentId: String, val serverVersion: St
      * The subscription left rows out (`omitIdleSubagents`/`omitOlderSettled`, T3 `sameShellIdentity`): slim and complete
      * rows never resume each other. A slim one is cached with its cut ([CachedShell.olderSettled]).
      */
-    val slim: Boolean = false)
+    val slim: Boolean = false) {
+    /**
+     * Read from a descriptor, whether this already excludes [cursor]'s origin. A migration only one of them names excludes
+     * nothing: descriptor and config may differ in whether they report it.
+     */
+    fun rulesOut(cursor: ShellOrigin): Boolean = environmentId != cursor.environmentId || serverVersion != cursor.serverVersion || slim != cursor.slim ||
+        databaseMigration != null && cursor.databaseMigration != null && databaseMigration != cursor.databaseMigration
+}
 
 /** `server.getConfig` `environment` descriptor; null when it does not name its build or names another environment. */
 internal fun shellOrigin(environmentId: String, config: JsonObject): ShellOrigin? {
@@ -61,6 +68,13 @@ internal class UnverifiedShell(val streamId: String, val origin: ShellOrigin, pr
     val items: List<JsonObject> get() = held
     var usable = true
         private set
+    /** The server ended the stream; nothing follows [items]. */
+    var ended = false
+        private set
+    val snapshotRequired: Boolean get() = held.any { (it["kind"] as? JsonPrimitive)?.content == "snapshot-required" }
+
+    /** Records the end of stream [id]; false when that is another stream. */
+    fun end(id: String): Boolean = (id == streamId).also { if (it) ended = true }
 
     fun add(values: List<JsonObject>) {
         for (item in values) {

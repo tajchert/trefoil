@@ -101,6 +101,8 @@ internal class ConnectHost(val tls: Boolean = false) : AutoCloseable {
         shell.socket.send("""{"_tag":"Chunk","requestId":"${shell.id}","values":[$values]}""")
         withTimeout(30_000) { while (acks.receive() != shell.id) {} }
     }
+    /** The server ends [shell] on its side. */
+    fun end(shell: Shell, exit: String = """{"_tag":"Success","value":null}""") { shell.socket.send("""{"_tag":"Exit","requestId":"${shell.id}","exit":$exit}""") }
     suspend fun nextShell() = withTimeout(30_000) { shells.receive() }
     suspend fun nextConfig() = withTimeout(30_000) { configs.receive() }
     fun count(name: String) = events.count { it.name == name }

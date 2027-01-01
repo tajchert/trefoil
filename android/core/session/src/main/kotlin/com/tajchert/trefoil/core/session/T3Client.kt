@@ -499,8 +499,7 @@ class T3Client(
      * losing route never holds up the winner.
      */
     private suspend fun fetch(request: Request, timeoutMillis: Long? = null, enqueued: Boolean = false, maxBodyBytes: Long? = null, client: OkHttpClient = http, onSuccess: ((Response) -> Unit)? = null): JsonObject {
-        // Idle connections only: the live socket and calls in flight keep theirs. Every client here shares one pool.
-        if (liveOrigins.stale(request.url)) http.connectionPool.evictAll()
+        if (liveOrigins.stale(request.url)) evictIdleConnections()
         return try { call(request, timeoutMillis, enqueued, maxBodyBytes, client, onSuccess) } catch (error: Exception) {
             // A caller that stopped waiting says nothing about the host, unless it was its time limit that ran out.
             val cause = try { currentCoroutineContext().ensureActive(); error } catch (cancelled: CancellationException) { cancelled }
@@ -508,6 +507,11 @@ class T3Client(
             throw error
         }
     }
+    /**
+     * Idle connections only: the live socket and calls in flight keep theirs, and every client here shares one pool. Off the
+     * caller's thread, because closing a TLS connection writes to it.
+     */
+    private suspend fun evictIdleConnections() = withContext(Dispatchers.IO) { http.connectionPool.evictAll() }
     private suspend fun call(request: Request, timeoutMillis: Long?, enqueued: Boolean, maxBodyBytes: Long?, client: OkHttpClient, onSuccess: ((Response) -> Unit)?): JsonObject {
         val call = client.newCall(request)
         timeoutMillis?.let { call.timeout().timeout(it, java.util.concurrent.TimeUnit.MILLISECONDS) }
@@ -930,6 +934,8 @@ class T3Client(
                 // Off the caller's thread: the proof is a keystore signature.
                 else -> withContext(Dispatchers.IO) { authorizer.authorize(Request.Builder().url(endpoint(null, null)), token, "GET", socketBase).build() }
             }
+            // Set by a 401/403 or by silence; any other failure (no answer at all, a proxy's 502) may be over by the next connect.
+            var headersAtFault = false
             val authenticated = headerRequest != null && try {
                 // No request has shown yet that the host takes a DPoP credential on an upgrade, and a proxy in front of it may
                 // answer with anything or drop the connection, so any failure to open leaves it to the ticket.
@@ -937,11 +943,11 @@ class T3Client(
                 when {
                     bearerUpgrade -> { withTimeout(connectionTimeoutMillis) { opened.await() }; true }
                     withTimeoutOrNull(headerSocketPatienceMillis) { opened.await() } != null -> true
-                    abandonUnopened(epoch, opened) -> false
+                    abandonUnopened(epoch, opened) -> { headersAtFault = true; false }
                     // It was decided just as the time ran out.
                     else -> { opened.await(); true }
                 }
-            } catch (_: UpgradeRefused) { false }
+            } catch (refusal: UpgradeRefused) { headersAtFault = refusal.credential; false }
             if (authenticated) { if (!bearerUpgrade) headerUpgrades.worked(originKey) }
             else {
                 synchronized(lifecycleLock) { check(epoch == generation) { "Connection was cancelled" } }
@@ -951,7 +957,7 @@ class T3Client(
                 withTimeout(connectionTimeoutMillis) { openSocket(epoch, request).await() }
                 // Remembered only now: the ticket opened what the headers did not, so neither the network, a newer connect
                 // nor a token renewed meanwhile was the reason.
-                if (headerRequest != null && !bearerUpgrade && tokens.current(environment).accessToken == token.accessToken) headerUpgrades.refused(originKey)
+                if (headersAtFault && !bearerUpgrade && tokens.current(environment).accessToken == token.accessToken) headerUpgrades.refused(originKey)
             }
             pongAt = System.currentTimeMillis()
             heartbeat = scope.launch {
@@ -993,9 +999,11 @@ class T3Client(
                 when {
                     !shellResume.mayResume(environment.id, rows) -> ShellPlan.Snapshot
                     verified.shellOrigin == null -> ShellPlan.AfterConfig
-                    // The descriptor already rules the cursor out, whatever the config says: a snapshot needs no confirmation.
-                    shellResume.cursor(environment.id)?.origin != verified.shellOrigin -> ShellPlan.Snapshot
-                    else -> ShellPlan.Resume
+                    shellResume.cursor(environment.id)?.origin == verified.shellOrigin -> ShellPlan.Resume
+                    // Ruled out whatever the config says: a snapshot needs no confirmation.
+                    shellResume.cursor(environment.id)?.origin?.let(verified.shellOrigin::rulesOut) != false -> ShellPlan.Snapshot
+                    // Only one of them names its migration: the config decides.
+                    else -> ShellPlan.AfterConfig
                 }
             }
             val config = coroutineScope {
@@ -1116,8 +1124,11 @@ class T3Client(
     }
     /** How a connect asks for the shell: a full snapshot or a resume alongside the config, or only once the config answered. */
     private enum class ShellPlan { Snapshot, Resume, AfterConfig }
-    /** The upgrade was refused with 401/403 before any session existed; the caller retries once with a ticket. */
-    private class UpgradeRefused : IllegalStateException("WebSocket upgrade refused")
+    /**
+     * The upgrade failed before any session existed; the caller retries once with a ticket. [credential]: it was answered
+     * with 401/403, so what the upgrade carried was the reason.
+     */
+    private class UpgradeRefused(val credential: Boolean) : IllegalStateException("WebSocket upgrade refused")
     /**
      * Gives up on the socket that should have completed [opened], so a ticketed one can take its place. False when it opened
      * after all. It stops being [socket] before it is cancelled, so its failure can no longer end the connection.
@@ -1168,7 +1179,7 @@ class T3Client(
                 }
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (!opened.isCompleted && refused(response)) { opened.completeExceptionally(UpgradeRefused()); return }
+                if (!opened.isCompleted && refused(response)) { opened.completeExceptionally(UpgradeRefused(response?.code == 401 || response?.code == 403)); return }
                 synchronized(lifecycleLock) {
                     val live = current(webSocket)
                     opened.completeExceptionally(IllegalStateException("Connection failed"))
@@ -1552,8 +1563,7 @@ class T3Client(
                 flow {
                     delay(RESUME_REPLACEMENT_AFTER_MS)
                     if (answered()) return@flow
-                    // Idle connections only: the live socket and calls in flight keep theirs.
-                    http.connectionPool.evictAll()
+                    evictIdleConnections()
                     if (probe.base == null || probe.environmentId == null) return@flow
                     repeat(RESUME_HOST_CHECKS) { attempt ->
                         if (attempt > 0) delay(RESUME_HOST_CHECK_EVERY_MS)
@@ -1709,7 +1719,9 @@ class T3Client(
                 val result = pending.remove(id)
                 if (exit.string("_tag") == "Success") result?.complete(exit["value"] ?: JsonNull)
                 else result?.completeExceptionally(if (exitInterruptedOnly(exit)) RequestInterrupted() else ServerRejected(exitFailError(exit), firstFailReason(exit), exitUnknownMethod(exit)))
-                if (streams.remove(id) != null) {
+                // The shell resumed ahead of the config may end before that is there: what its end means is settled with it.
+                if (unverifiedShell?.end(id) == true) Unit
+                else if (streams.remove(id) != null) {
                     // The config stream is optional: rejected before its snapshot, the connect asks `server.getConfig`; its
                     // later end leaves the session alone.
                     // Before publication, the connect sees the null subscription and reports the loss itself.
@@ -2835,14 +2847,16 @@ class T3Client(
     /**
      * The config named [origin]: what the unverified resume sent is applied in order when it is the one it resumed on.
      * Otherwise (the server was updated in between, or the descriptor came from elsewhere) it is dropped with the cursor and
-     * a full snapshot loads. Caller holds [lifecycleLock], with the connection already published.
+     * a full snapshot loads. That also replaces a stream that ended meanwhile, unless its last word was `snapshot-required`
+     * (T3 ends the stream after it), which loads the shell its own way. Caller holds [lifecycleLock], with the connection already published.
      */
     private fun settleUnverifiedShell(epoch: Long, environmentId: String, origin: ShellOrigin?) {
         val held = unverifiedShell ?: return
         unverifiedShell = null
         if (held.streamId != shellSubscription) return
-        if (held.origin == origin && held.usable) { applyShellChunk(held.streamId, held.items); return }
-        streams.remove(held.streamId); runCatching { send(EffectRpc.signal("Interrupt", held.streamId)) }
+        if (held.origin == origin && held.usable && (!held.ended || held.snapshotRequired)) { applyShellChunk(held.streamId, held.items); return }
+        streams.remove(held.streamId)
+        if (!held.ended) runCatching { send(EffectRpc.signal("Interrupt", held.streamId)) }
         shellFullWanted = true
         subscribeShell(epoch, environmentId, origin)
     }
@@ -5482,7 +5496,7 @@ class T3Client(
     override fun close() {
         disconnectNow(); forgetPullRequests { true }; environmentStates.clear(); retainedRawThreads.clear(); rawShellThreads = emptyList(); shellCheckpoints.clear(); shellResume.forget(null); threadProjections.clear(); boundedEtags.clear()
         // Only this client's own calls and socket end above; a pool shared with the probe, the renewer and sibling clients keeps its warm connections.
-        if (ownsPool) http.connectionPool.evictAll()
+        if (ownsPool) CoroutineScope(Dispatchers.IO).launch { http.connectionPool.evictAll() }
     }
 }
 

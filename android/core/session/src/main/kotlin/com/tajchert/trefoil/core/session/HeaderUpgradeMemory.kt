@@ -4,7 +4,7 @@ package com.tajchert.trefoil.core.session
 internal const val HEADER_SOCKET_PATIENCE_MS = 1_000L
 
 /**
- * Origins where a WebSocket upgrade with a DPoP token and proof in its headers was refused or stayed silent. For [ttlMillis]
+ * Origins where a WebSocket upgrade with a DPoP token and proof in its headers was refused (401/403) or stayed silent. For [ttlMillis]
  * they are asked with a ticket straight away; then the headers are tried again. Memory only, for the client's lifetime.
  * [nowMillis] must never go back.
  */

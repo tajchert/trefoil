@@ -9,8 +9,15 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.Timeout
 import java.io.IOException
+import java.net.InetAddress
+import java.net.Socket
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import javax.net.SocketFactory
 
 /** Requests after a pause start on a new connection, and a route's silent descriptor is asked for once more. */
 class LiveOriginsTest {
@@ -72,6 +79,59 @@ class LiveOriginsTest {
         assertTrue("No credential in either", host.descriptors().all { it.getHeader("Authorization") == null && it.getHeader("DPoP") == null })
         // Cancelling the silent one did not count against the host: the winner's connection carried the rest.
         assertEquals(listOf(1, 2), host.requests.filter { it.path == "/api/auth/session" || it.path.orEmpty().startsWith("/ws") }.map { it.sequenceNumber })
+    }
+
+    @Test fun aLosingRoutesHedgeLeavesTheWinnersSessionReadAlone() = ConnectHost().use { loser ->
+        withClient(hedgeMillis = 50) { winner, client ->
+            val hedged = CountDownLatch(2)
+            loser.intercept = { hedged.countDown(); silent }
+            // The winner's session read is under way, on its only connection, until the other route was asked twice.
+            winner.intercept = { request -> if (request.path == "/api/auth/session") assertTrue(hedged.await(30, TimeUnit.SECONDS)); null }
+            client.connect(winner.environment(), winner.routes(RouteKind.Lan) + loser.routes(RouteKind.Tunnel)); winner.nextShell()
+            assertEquals(ConnectionStatus.Connected, client.state.value.connection)
+            assertEquals(1, winner.count("GET session"))
+            assertEquals("The eviction spared the connection in use", listOf(0, 1, 2), winner.requests.take(3).map { it.sequenceNumber })
+            assertEquals(listOf(ConnectHost.DESCRIPTOR_PATH, ConnectHost.DESCRIPTOR_PATH), loser.requests.map { it.path })
+            assertTrue("No credential for the loser", loser.requests.none { it.getHeader("Authorization") != null })
+        }
+    }
+
+    /** Sockets that remember which thread closed them first. */
+    private class ClosedBy : SocketFactory() {
+        val sockets = CopyOnWriteArrayList<Recorded>()
+        class Recorded : Socket() {
+            val closer = CompletableDeferred<String>()
+            override fun close() { closer.complete(Thread.currentThread().name); super.close() }
+        }
+        override fun createSocket(): Socket = Recorded().also { sockets += it }
+        override fun createSocket(host: String?, port: Int): Socket = error("unused")
+        override fun createSocket(host: String?, port: Int, localHost: InetAddress?, localPort: Int): Socket = error("unused")
+        override fun createSocket(host: InetAddress?, port: Int): Socket = error("unused")
+        override fun createSocket(address: InetAddress?, port: Int, localAddress: InetAddress?, localPort: Int): Socket = error("unused")
+    }
+
+    /** In the app the caller is the main thread, where closing a TLS connection is not allowed. */
+    @Test fun idleConnectionsAreNeverClosedOnTheCallersThread() = runBlocking {
+        val caller = Executors.newSingleThreadExecutor { Thread(it, "caller") }.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            for (resumed in listOf(false, true)) ConnectHost().use { host ->
+                val factory = ClosedBy()
+                val client = T3Client(scope, http = host.http().newBuilder().socketFactory(factory).build(), elapsedMillis = now::get)
+                try {
+                    withContext(caller) {
+                        suspend fun ask() = assertTrue(client.preflight("env", host.routes(RouteKind.Lan).single(), allowInsecureHttp = true, timeoutMillis = 30_000))
+                        if (resumed) { client.connect(host.environment(), host.routes(RouteKind.Lan)); host.nextShell() }
+                        ask()
+                        val idle = factory.sockets.last()
+                        // This host answers no ping, so the resume check evicts; otherwise the pause does.
+                        if (resumed) assertFalse(client.verifyResumedLink(30_000)) else { now.addAndGet(21_000); ask() }
+                        val closer = withTimeout(30_000) { idle.closer.await() }
+                        assertFalse(closer, closer.startsWith("caller"))
+                    }
+                } finally { client.close() }
+            }
+        } finally { scope.cancel(); caller.close() }
     }
 
     @Test fun onlyTheDescriptorIsHedged() = withClient(hedgeMillis = 1) { host, client ->
