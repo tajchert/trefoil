@@ -40,16 +40,59 @@ class LiveOriginsTest {
         try { connect(host.environment(), host.routes(RouteKind.Lan)); fail("The session is refused") } catch (_: PairingException) { }
     }
 
-    @Test fun anOriginIsStaleUntilItAnswersAndAfterAPause() {
+    private fun url(value: String) = value.toHttpUrl()
+
+    @Test fun aKnownOriginIsStaleAfterAPauseOrAFailure() {
         val origins = LiveOrigins(now::get)
-        val url = "https://host.example/a".toHttpUrl()
-        assertTrue(origins.stale(url))
+        val url = url("https://host.example/a")
         origins.answered(url)
-        assertFalse("Any path of the origin", origins.stale("https://host.example/b?c=d".toHttpUrl()))
-        assertTrue(origins.stale("https://host.example:8443/a".toHttpUrl()))
+        assertFalse("Any path of the origin", origins.stale(url("https://host.example/b?c=d")))
         now.addAndGet(20_000); assertFalse(origins.stale(url))
         now.addAndGet(1); assertTrue(origins.stale(url))
-        origins.answered(url); origins.failed(url); assertTrue(origins.stale(url))
+        origins.answered(url); assertFalse(origins.stale(url))
+        origins.failed(url); assertTrue(origins.stale(url))
+        origins.forget(); assertFalse("Nothing pooled is left to distrust", origins.stale(url))
+    }
+
+    @Test fun anUnknownOriginIsJudgedByTheOtherSecureOnes() {
+        val origins = LiveOrigins(now::get)
+        val unknown = url("https://new.example/a"); val plain = url("http://192.168.1.9:3773/a")
+        assertFalse("No connection was pooled yet", origins.stale(unknown)); assertFalse(origins.stale(plain))
+        origins.answered(url("http://192.168.1.2:3773/a")); now.addAndGet(20_001)
+        assertFalse("A plain origin says nothing about a secure one", origins.stale(unknown))
+        origins.answered(url("https://a.example/")); assertFalse(origins.stale(unknown))
+        now.addAndGet(20_001); origins.answered(url("https://b.example/"))
+        assertTrue("One of them is old", origins.stale(unknown))
+        assertFalse("A plain address shares no connection", origins.stale(plain))
+    }
+
+    @Test fun aFailureOfAnUnknownPlainAddressIsNotRemembered() {
+        val origins = LiveOrigins(now::get)
+        val plain = url("http://192.168.1.9:3773/a"); val secure = url("https://host.example/a")
+        origins.failed(plain); assertFalse(origins.stale(plain))
+        origins.answered(plain); origins.failed(plain); assertTrue(origins.stale(plain))
+        origins.failed(secure); assertTrue(origins.stale(secure))
+    }
+
+    @Test fun aCancelledRequestCountsOnceItWasStuckAndNothingElseAnswered() {
+        val origins = LiveOrigins(now::get)
+        val url = url("https://host.example/a")
+        origins.answered(url); now.addAndGet(5_000)
+        var started = now.get()
+        now.addAndGet(999); origins.cancelled(url, started); assertFalse("The caller only changed its mind", origins.stale(url))
+        now.addAndGet(1); origins.cancelled(url, started); assertTrue(origins.stale(url))
+        started = now.get(); now.addAndGet(2_000); origins.answered(url)
+        origins.cancelled(url, started); assertFalse("A second request proved the host meanwhile", origins.stale(url))
+    }
+
+    @Test fun anAddressNeverAskedLeavesTheOtherConnectionsWarm() = ConnectHost().use { other ->
+        withClient { host, client ->
+            host.intercept = { if (it.isDescriptor) null else ConnectHost.json("{}", 403) }
+            client.refusedBy(host)
+            assertTrue(client.preflight("env", other.routes(RouteKind.Lan).single(), allowInsecureHttp = true, timeoutMillis = 30_000))
+            client.refusedBy(host)
+            assertEquals(listOf(0, 2), host.descriptors().map { it.sequenceNumber })
+        }
     }
 
     @Test fun aPauseOfMoreThanTwentySecondsStartsANewConnection() = withClient { host, client ->

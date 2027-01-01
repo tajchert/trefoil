@@ -157,7 +157,7 @@ class T3Client(
     /** How long [updateServer] follows the server's download and install before its outcome counts as unknown. */
     private val serverUpdateTimeoutMillis: Long = 900_000,
     /** Time since boot, sleep included, for ages that a wall clock change must not touch; the app passes `elapsedRealtime`. */
-    elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000 },
     /** How long a DPoP upgrade by headers may take to open before a ticket replaces it; tests change it. */
     private val headerSocketPatienceMillis: Long = HEADER_SOCKET_PATIENCE_MS,
     /** How long a route's descriptor may stay silent before it is asked a second time ([hedged]); tests change it. */
@@ -500,10 +500,12 @@ class T3Client(
      */
     private suspend fun fetch(request: Request, timeoutMillis: Long? = null, enqueued: Boolean = false, maxBodyBytes: Long? = null, client: OkHttpClient = http, onSuccess: ((Response) -> Unit)? = null): JsonObject {
         if (liveOrigins.stale(request.url)) evictIdleConnections()
+        val startedAt = elapsedMillis()
         return try { call(request, timeoutMillis, enqueued, maxBodyBytes, client, onSuccess) } catch (error: Exception) {
-            // A caller that stopped waiting says nothing about the host, unless it was its time limit that ran out.
+            // A caller that stopped waiting says nothing about the host, unless its time limit ran out or the request was stuck.
             val cause = try { currentCoroutineContext().ensureActive(); error } catch (cancelled: CancellationException) { cancelled }
             if (cause is java.io.IOException || cause is TimeoutCancellationException) liveOrigins.failed(request.url)
+            else if (cause is CancellationException) liveOrigins.cancelled(request.url, startedAt)
             throw error
         }
     }
@@ -511,7 +513,10 @@ class T3Client(
      * Idle connections only: the live socket and calls in flight keep theirs, and every client here shares one pool. Off the
      * caller's thread, because closing a TLS connection writes to it.
      */
-    private suspend fun evictIdleConnections() = withContext(Dispatchers.IO) { http.connectionPool.evictAll() }
+    private suspend fun evictIdleConnections() {
+        liveOrigins.forget()
+        withContext(Dispatchers.IO) { http.connectionPool.evictAll() }
+    }
     private suspend fun call(request: Request, timeoutMillis: Long?, enqueued: Boolean, maxBodyBytes: Long?, client: OkHttpClient, onSuccess: ((Response) -> Unit)?): JsonObject {
         val call = client.newCall(request)
         timeoutMillis?.let { call.timeout().timeout(it, java.util.concurrent.TimeUnit.MILLISECONDS) }
