@@ -79,7 +79,7 @@ object AttachmentLimits {
     /** T3 `getProviderAttachmentLimitError`: at most 100 attachments and 80 MB of images per message. */
     fun messageRefusal(attachments: List<UploadedAttachment>): String? = when {
         attachments.size > MAX_ATTACHMENTS -> "You can attach up to $MAX_ATTACHMENTS files per message"
-        attachments.filter { it.kind == AttachmentKind.Image || isSupportedImageMime(it.mimeType) }.sumOf { it.sizeBytes } > MAX_TOTAL_IMAGE_BYTES ->
+        attachments.filter { it.kind == AttachmentKind.Image }.sumOf { it.sizeBytes } > MAX_TOTAL_IMAGE_BYTES ->
             "Images can total up to 80 MB per message. Use smaller images or send fewer at once."
         else -> null
     }

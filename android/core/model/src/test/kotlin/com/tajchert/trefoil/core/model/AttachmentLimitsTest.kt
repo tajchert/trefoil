@@ -43,6 +43,7 @@ class AttachmentLimitsTest {
         assertNull(AttachmentLimits.messageRefusal(List(8) { image(10L * 1024 * 1024) }))
         assertNotNull(AttachmentLimits.messageRefusal(List(9) { image(10L * 1024 * 1024) }))
         assertNull("Files do not count toward the image total", AttachmentLimits.messageRefusal(List(3) { UploadedAttachment(AttachmentKind.File, "id", "a.zip", "application/zip", 40L * 1024 * 1024) }))
+        assertNull("A file with an image type is still a file", AttachmentLimits.messageRefusal(List(3) { UploadedAttachment(AttachmentKind.File, "id", "a.png", "image/png", 40L * 1024 * 1024) }))
         assertNotNull(AttachmentLimits.messageRefusal(List(101) { image(1) }))
     }
 }
