@@ -121,6 +121,8 @@ class WorkLogPresentationTest {
         assertTrue(command(exitCode = null, output = "zsh: command not found: foo").displayFailure)
         assertTrue(command(exitCode = null, output = "Process exited with exit code 3").displayFailure)
         assertFalse(command(exitCode = null, output = "exit code 0").displayFailure)
+        // The server's own verdict outranks the scan: this output only quotes an error.
+        assertFalse(command(exitCode = null, output = "log: command not found").copy(outputIndicatesFailure = false).displayFailure)
         assertTrue(ToolActivity("x", "Command", kind = "command_execution", status = "completed", outputIndicatesFailure = true).displayFailure)
         assertTrue(ToolActivity("x", "Tool", kind = "dynamic_tool", status = "completed", failure = "Boom").displayFailure)
         assertTrue(ToolActivity("x", "Error", kind = "error").displayFailure)

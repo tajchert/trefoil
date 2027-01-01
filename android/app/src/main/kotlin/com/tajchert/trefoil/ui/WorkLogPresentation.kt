@@ -47,7 +47,7 @@ internal val ToolActivity.displayFailure: Boolean get() {
     if (t3Tool != null && t3ResultIndicatesFailure(output)) return true
     if (kind == "command_execution") {
         exitCode?.let { return it != 0 }
-        if (outputIndicatesFailure == true) return true
+        outputIndicatesFailure?.let { return it }
         return output?.let { toolOutputIndicatesFailure(it.take(maxScannedOutput)) } == true
     }
     return outputIndicatesFailure == true || output?.let { toolOutputIndicatesFailure(it.take(maxScannedOutput)) } == true
