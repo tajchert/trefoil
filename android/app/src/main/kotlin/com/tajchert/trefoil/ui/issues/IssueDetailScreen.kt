@@ -99,8 +99,8 @@ private fun formatTime(value: String?, zone: ZoneId): String =
 /**
  * Stateless issue detail: toolbar, header, labels, assignees, body, Activity (comments and events by time, oldest first),
  * linked pull requests and linked threads. Tracker links open only through [IssueDetailActions.onOpenUrl], and only http(s).
- * [toolbarExtras] sits in the toolbar before Refresh and Open in browser. [preview] is the list's row of this issue: its title and state
- * show while the detail is not there yet.
+ * [toolbarExtras] sits in the toolbar before Refresh and Open in browser. [preview] is the list's row of this issue: its title, state and
+ * browser link are there while the detail is not there yet.
  */
 @Composable
 fun IssueDetailContent(
@@ -122,7 +122,7 @@ fun IssueDetailContent(
                     summary?.projectTitle?.takeIf { it.isNotBlank() }?.let { Text(it, style = TrefoilType.meta, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
                 toolbarExtras()
-                TfIconButton(TfIcons.Link, "Open in browser", { detail?.summary?.url?.let(openUrl) }, enabled = detail != null && isSafeLink(detail.summary.url), iconSize = 22.dp, tint = c.text)
+                TfIconButton(TfIcons.Link, "Open in browser", { summary?.url?.let(openUrl) }, enabled = summary != null && isSafeLink(summary.url), iconSize = 22.dp, tint = c.text)
                 TfIconButton(TfIcons.Refresh, "Refresh", actions.onRefresh, enabled = state.live && detail != null && !state.refreshing, iconSize = 22.dp, tint = c.text)
             }
             if (state.refreshing || state.loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))

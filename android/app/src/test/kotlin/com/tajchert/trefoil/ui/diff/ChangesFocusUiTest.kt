@@ -5,15 +5,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import com.tajchert.trefoil.core.model.CheckpointStatus
+import com.tajchert.trefoil.core.model.ClientState
+import com.tajchert.trefoil.core.model.ConnectionStatus
 import com.tajchert.trefoil.core.model.DiffChange
 import com.tajchert.trefoil.core.model.DiffDocument
 import com.tajchert.trefoil.core.model.DiffFile
 import com.tajchert.trefoil.core.model.DiffRow
 import com.tajchert.trefoil.core.model.ThreadCheckpoint
 import com.tajchert.trefoil.ui.TrefoilTheme
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -73,5 +78,42 @@ class ChangesFocusUiTest {
         }
         compose.onNodeWithText("body 1").assertIsDisplayed()
         compose.onNodeWithText("body 0").assertDoesNotExist()
+    }
+
+    @Test fun flippingTheWhitespaceChoiceReadsTheTurnAgain() {
+        var ignore by mutableStateOf(false)
+        val reads = mutableListOf<Pair<Int, Boolean>>()
+        val state = ClientState(connection = ConnectionStatus.Connected, selectedThreadId = "t", checkpoints = turns)
+        compose.setContent {
+            TrefoilTheme {
+                ChangesScreen(state, ChangesUi({ turn, whitespace -> reads += turn to whitespace; document }, ignoreWhitespace = ignore), 2, {}, null)
+            }
+        }
+        compose.waitForIdle()
+        assertEquals(listOf(2 to false), reads)
+        ignore = true
+        compose.waitForIdle()
+        assertEquals(listOf(2 to false, 2 to true), reads)
+    }
+
+    @Test fun anEmptyTurnWithWhitespaceIgnoredOffersToShowIt() {
+        var ignore by mutableStateOf(true)
+        var offline by mutableStateOf(true)
+        compose.setContent {
+            TrefoilTheme {
+                ChangesContent(
+                    turns, 1, {}, TurnDiffState.Loaded(DiffDocument.Empty), offline = offline, onReload = {},
+                    hideTests = false, onHideTestsChange = {}, wrap = false, onWrapChange = {}, onClose = null,
+                    ignoreWhitespace = ignore, onIgnoreWhitespaceChange = { ignore = it },
+                )
+            }
+        }
+        compose.onNodeWithText("No file changes").assertIsDisplayed()
+        compose.onNodeWithText("Show whitespace").assertIsNotEnabled()
+        offline = false
+        compose.onNodeWithText("Show whitespace").performClick()
+        compose.waitForIdle()
+        assertFalse(ignore)
+        compose.onNodeWithText("This turn did not change any files.").assertIsDisplayed()
     }
 }

@@ -209,9 +209,10 @@ fun DiffViewer(
                 FlowRow(
                     Modifier.fillMaxWidth().background(c.s1).padding(horizontal = 12.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     controls()
-                    if (folds != null) TfChip("Collapse files", onClick = { folds.onStartCollapsedChange(!folds.startCollapsed) }, selected = folds.startCollapsed, dense = true)
+                    if (folds != null) TfChip("Start collapsed", onClick = { folds.onStartCollapsedChange(!folds.startCollapsed) }, selected = folds.startCollapsed, dense = true)
                     TfChip("Wrap lines", onClick = { onWrapChange(!wrap) }, selected = wrap, dense = true)
                 }
             }
