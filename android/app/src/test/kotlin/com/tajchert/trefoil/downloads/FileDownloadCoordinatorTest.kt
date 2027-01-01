@@ -108,6 +108,18 @@ class FileDownloadCoordinatorTest {
         } finally { scope.cancel() }
     }
 
+    @Test fun anErrorDoesNotLeaveTheDownloadRunning() = runBlocking {
+        var uncaught: Throwable? = null
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined + CoroutineExceptionHandler { _, error -> uncaught = error })
+        val client = FakeClient(); val coordinator = FileDownloadCoordinator(scope, client, FakeStore())
+        try {
+            coordinator.download(reference)
+            client.next.completeExceptionally(OutOfMemoryError("fixture")); yield()
+            assertEquals(DownloadStatus.Failed, coordinator.state.value[coordinator.key(reference)]!!.status)
+            assertTrue(uncaught is OutOfMemoryError)
+        } finally { scope.cancel() }
+    }
+
     private class FakeStore : DownloadStore {
         var published = 0
         var cleaned = 0

@@ -75,6 +75,9 @@ class FileDownloadCoordinator(private val scope: CoroutineScope, private val cli
             } catch (_: Exception) {
                 updateAttempt(key, attempt) { it.copy(status = DownloadStatus.Failed, error = "Could not download this file. Reconnect if needed, then tap Retry.") }
             } finally {
+                // An Error skips both catches; a row left Downloading would hold the connection forever.
+                updateAttempt(key, attempt) { if (it.status != DownloadStatus.Downloading) it else
+                    it.copy(status = DownloadStatus.Failed, error = "Could not download this file. Reconnect if needed, then tap Retry.") }
                 if (mutable.value[key]?.attempt == attempt) jobs.remove(key)
             }
         }

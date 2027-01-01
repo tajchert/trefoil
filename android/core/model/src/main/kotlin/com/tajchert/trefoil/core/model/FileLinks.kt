@@ -4,7 +4,7 @@
  */
 package com.tajchert.trefoil.core.model
 
-private val POSITION_SUFFIX = Regex(":\\d+(?::\\d+|[-\u2013]\\d+)?$")
+internal val POSITION_SUFFIX = Regex(":\\d+(?::\\d+|[-\u2013]\\d+)?$")
 private val SCHEME = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
 private val DRIVE = Regex("^[A-Za-z]:/")
 private val PERCENT_ESCAPES = Regex("(?:%[0-9A-Fa-f]{2})+")

@@ -13,6 +13,10 @@ class RemoteFilesTest {
         assertEquals(listOf("/Users/me/build/my app.apk", "/tmp/report.pdf", "/Users/me/build/result.zip"), message.remoteFiles().map { it.path })
         assertEquals("my app.apk", message.remoteFiles().first().fileName)
     }
+    @Test fun stripsLineRangesFromFilePaths() {
+        val message = ConversationMessage("m", "assistant", "See `/tmp/a.kt:12-20`, /tmp/b.kt:3\u20139 and /tmp/c.kt:7.")
+        assertEquals(listOf("/tmp/a.kt", "/tmp/b.kt", "/tmp/c.kt"), message.remoteFiles().map { it.path })
+    }
     @Test fun excludesCommandsDirectoriesUrlsAndAmbiguousPaths() {
         val text = """
             ```sh

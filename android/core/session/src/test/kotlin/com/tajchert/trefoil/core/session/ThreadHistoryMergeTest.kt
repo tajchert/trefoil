@@ -61,6 +61,13 @@ class ThreadHistoryMergeTest {
         assertEquals(listOf(0, 1, 2, 3, 4), positions(merged))
     }
 
+    @Test fun ordersACrossingPageThatSharesRowsWithoutRepeatingThem() {
+        val current = projection(listOf(ordered(2), ordered(4), ordered(5)))
+        val merged = ThreadHistoryMerge.mergeOlderPage(current, page(listOf(ordered(1), ordered(2), ordered(3), ordered(5), ordered(6))))
+        assertEquals(listOf("item-1", "item-2", "item-3", "item-4", "item-5", "item-6"), ids(merged))
+        assertEquals(listOf(0, 1, 2, 3, 4, 5), positions(merged))
+    }
+
     @Test fun keepsThePageFirstWhenOrdinalsDoNotCrossOrRowsAreInherited() {
         val inOrder = ThreadHistoryMerge.mergeOlderPage(projection(listOf(ordered(4), ordered(5))), page(listOf(ordered(1), ordered(2))))
         assertEquals(listOf("item-1", "item-2", "item-4", "item-5"), ids(inOrder))

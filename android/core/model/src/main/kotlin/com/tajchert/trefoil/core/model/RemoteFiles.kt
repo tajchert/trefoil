@@ -32,7 +32,7 @@ data class DownloadedFile(val fileName: String, val mimeType: String, val sizeBy
 
 /** Conservative file-shaped absolute paths: directories and shortened or executable expressions fail. */
 internal fun absoluteFile(value: String): String? {
-    val path = value.trim().replace(Regex(":\\d+(?::\\d+)?$"), "")
+    val path = value.trim().replace(POSITION_SUFFIX, "")
     if (path.length !in 2..1024 || !path.startsWith('/') || path.startsWith("//") || path.endsWith('/')) return null
     if (path.any { it.isISOControl() || it in "`$*?<>|;{}\\\"" }) return null
     if (path.split('/').any { it in setOf("..", ".", "...", "…") }) return null
