@@ -65,7 +65,9 @@ class CheckpointDiffsTest {
     }
 
     @Test fun turnOneAsksForTheFullThreadDiffAndLaterTurnsForTheirStep() {
-        assertEquals(TurnDiffRequest("orchestration.getFullThreadDiff", json("""{"threadId":"t","toTurnCount":1}""")), turnDiffRequest("t", 1))
+        assertEquals(TurnDiffRequest("orchestration.getFullThreadDiff", json("""{"threadId":"t","toTurnCount":1,"ignoreWhitespace":false}""")), turnDiffRequest("t", 1))
+        assertEquals(json("""{"threadId":"t","toTurnCount":1,"ignoreWhitespace":true}"""), turnDiffRequest("t", 1, ignoreWhitespace = true).payload)
+        assertEquals(json("""{"threadId":"t","fromTurnCount":1,"toTurnCount":2,"ignoreWhitespace":true}"""), turnDiffRequest("t", 2, ignoreWhitespace = true).payload)
         assertEquals(TurnDiffRequest("orchestration.getTurnDiff", json("""{"threadId":"t","fromTurnCount":3,"toTurnCount":4,"ignoreWhitespace":false}""")), turnDiffRequest("t", 4))
         assertThrows(IllegalArgumentException::class.java) { turnDiffRequest("t", 0) }
     }
@@ -97,6 +99,15 @@ class CheckpointDiffsTest {
         // A document over the whole budget is never cached.
         cache.put("e", "t", 6, doc(101))
         assertFalse(cache.contains("e", "t", 6))
+    }
+
+    @Test fun theCacheKeepsEachWhitespaceChoiceApart() {
+        val cache = TurnDiffCache()
+        cache.put("e", "t", 1, doc(1))
+        assertNull(cache.get("e", "t", 1, ignoreWhitespace = true))
+        cache.put("e", "t", 1, doc(2), ignoreWhitespace = true)
+        assertEquals(1, cache.get("e", "t", 1)!!.rows.size)
+        assertEquals(2, cache.get("e", "t", 1, ignoreWhitespace = true)!!.rows.size)
     }
 
     @Test fun cacheIsPerEnvironmentAndForgettable() {

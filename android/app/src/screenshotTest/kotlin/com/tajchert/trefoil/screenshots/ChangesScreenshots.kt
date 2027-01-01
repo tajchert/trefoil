@@ -2,12 +2,15 @@ package com.tajchert.trefoil.screenshots
 
 import android.content.res.Configuration
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.tooling.preview.Preview
 import com.android.tools.screenshot.PreviewTest
 import com.tajchert.trefoil.core.model.CheckpointFile
 import com.tajchert.trefoil.core.model.CheckpointStatus
 import com.tajchert.trefoil.core.model.ThreadCheckpoint
 import com.tajchert.trefoil.ui.diff.ChangesContent
+import com.tajchert.trefoil.ui.diff.DiffFoldPreference
+import com.tajchert.trefoil.ui.diff.LocalDiffFoldPreference
 import com.tajchert.trefoil.ui.diff.TurnDiffState
 import com.tajchert.trefoil.ui.diff.newestFirst
 
@@ -78,3 +81,18 @@ fun Changes_Error_Light() { ChangesShot(diff = TurnDiffState.Failed("The server 
 @Preview(showBackground = true, widthDp = 400, heightDp = 480, uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 fun Changes_Error_Dark() { ChangesShot(dark = true, diff = TurnDiffState.Failed("The server could not read this checkpoint.")) }
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 720)
+@Composable
+fun Changes_Phone_DiffPreferences() {
+    PinnedTheme(darkTheme = false) {
+        CompositionLocalProvider(LocalDiffFoldPreference provides DiffFoldPreference(startCollapsed = true)) {
+            ChangesContent(
+                turns = ChangesFixtures.turns, selectedTurn = 3, onSelectTurn = {}, diff = TurnDiffState.Loaded(DiffFixtures.small), offline = false, onReload = {},
+                hideTests = false, onHideTestsChange = {}, wrap = false, onWrapChange = {}, onClose = {},
+                ignoreWhitespace = true, onIgnoreWhitespaceChange = {},
+            )
+        }
+    }
+}

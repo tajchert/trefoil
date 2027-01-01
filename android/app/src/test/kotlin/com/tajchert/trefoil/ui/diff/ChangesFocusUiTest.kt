@@ -1,9 +1,12 @@
 package com.tajchert.trefoil.ui.diff
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import com.tajchert.trefoil.core.model.CheckpointStatus
 import com.tajchert.trefoil.core.model.DiffChange
 import com.tajchert.trefoil.core.model.DiffDocument
@@ -48,5 +51,27 @@ class ChangesFocusUiTest {
         selected = 1
         compose.waitForIdle()
         assertTrue(focus.scrolled)
+    }
+
+    @Test fun whereFilesStartCollapsedALinkedOneStillOpens() {
+        val folded = DiffDocument(
+            files = listOf("src/a.ts", "src/b.ts").mapIndexed { i, path ->
+                DiffFile(i, path, change = DiffChange.Modified, additions = 1, deletions = 0, firstRowIndex = i * 2, endRowIndex = i * 2 + 2)
+            },
+            rows = listOf(0, 1).flatMap { i -> listOf(DiffRow.FileHeader(i * 2L, i), DiffRow.Notice(i * 2L + 1, i, "body $i")) },
+        )
+        compose.setContent {
+            TrefoilTheme {
+                CompositionLocalProvider(LocalDiffFoldPreference provides DiffFoldPreference(startCollapsed = true)) {
+                    ChangesContent(
+                        turns, 1, {}, TurnDiffState.Loaded(folded), offline = false, onReload = {},
+                        hideTests = false, onHideTestsChange = {}, wrap = false, onWrapChange = {}, onClose = null,
+                        focus = ChangesFocus(1, "src/b.ts", 1),
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("body 1").assertIsDisplayed()
+        compose.onNodeWithText("body 0").assertDoesNotExist()
     }
 }

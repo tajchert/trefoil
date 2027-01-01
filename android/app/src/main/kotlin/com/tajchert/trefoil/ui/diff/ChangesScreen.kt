@@ -85,11 +85,13 @@ internal const val TWO_PANE_MIN_WIDTH_DP = 560
 @Immutable
 class ChangesUi(
     /** Reads and parses one turn's diff of the selected thread (`TrefoilClient.loadTurnDiff`); throws with a user-readable message. */
-    val loadTurnDiff: suspend (turnCount: Int) -> DiffDocument = { error("Turn diffs are unavailable") },
+    val loadTurnDiff: suspend (turnCount: Int, ignoreWhitespace: Boolean) -> DiffDocument = { _, _ -> error("Turn diffs are unavailable") },
     val hideTests: Boolean = false,
     val onHideTestsChange: (Boolean) -> Unit = {},
     /** Where each turn's diff was left; the app passes the ViewModel's so it outlives the screen. */
     val scrollMemory: ChangesScrollMemory = ChangesScrollMemory(),
+    val ignoreWhitespace: Boolean = false,
+    val onIgnoreWhitespaceChange: (Boolean) -> Unit = {},
 )
 
 /** Lets a conversation row open the Changes screen: provided only while the selected thread has checkpoints. */
@@ -113,7 +115,8 @@ internal fun ChangesScreen(
 ) {
     val scope = rememberCoroutineScope()
     val load = rememberUpdatedState(ui.loadTurnDiff)
-    val loader = remember(state.environment?.id, state.selectedThreadId) { TurnDiffLoader(scope, load = { turn -> load.value(turn) }) }
+    val ignoreWhitespace = ui.ignoreWhitespace
+    val loader = remember(state.environment?.id, state.selectedThreadId, ignoreWhitespace) { TurnDiffLoader(scope, load = { turn -> load.value(turn, ignoreWhitespace) }) }
     DisposableEffect(loader) { onDispose { loader.cancelAll() } }
     val turns = remember(state.checkpoints) { state.checkpoints.newestFirst() }
     val current = resolveChangesTurn(turns, selectedTurn)
@@ -126,6 +129,7 @@ internal fun ChangesScreen(
         hideTests = ui.hideTests, onHideTestsChange = ui.onHideTestsChange, wrap = wrap, onWrapChange = { wrap = it },
         onClose = onClose, modifier = modifier, focus = focus,
         scroll = current?.let { ui.scrollMemory.slot(state.environment?.id, state.selectedThreadId, it) },
+        ignoreWhitespace = ignoreWhitespace, onIgnoreWhitespaceChange = ui.onIgnoreWhitespaceChange,
     )
 }
 
@@ -138,6 +142,7 @@ internal fun ChangesContent(
     wrap: Boolean, onWrapChange: (Boolean) -> Unit,
     onClose: (() -> Unit)?, modifier: Modifier = Modifier, twoPane: Boolean? = null, focus: ChangesFocus? = null,
     scroll: DiffScrollSlot? = null,
+    ignoreWhitespace: Boolean = false, onIgnoreWhitespaceChange: ((Boolean) -> Unit)? = null,
 ) {
     val c = Tf.colors
     val selected = turns.firstOrNull { it.turnCount == selectedTurn }
@@ -146,8 +151,14 @@ internal fun ChangesContent(
     val arranged = remember(document, hideTests, request?.path) { document?.arrangedForReview(hideTests, request?.path) }
     val listState = remember(arranged, selectedTurn) { LazyListState() }
     val collapse = rememberDiffCollapseState(arranged ?: DiffDocument.Empty)
+    val latestCollapse = rememberUpdatedState(collapse)
+    val startCollapsed = LocalDiffFoldPreference.current?.startCollapsed == true
     val scope = rememberCoroutineScope()
-    val jump: (Int) -> Unit = { fileIndex -> arranged?.let { doc -> scope.launch { listState.scrollToFile(doc, fileIndex, collapse) } } }
+    val jump: (Int) -> Unit = { fileIndex ->
+        // Picking a file asks to read it, also where files start folded.
+        if (startCollapsed) collapse.setCollapsed(fileIndex, false)
+        arranged?.let { doc -> scope.launch { listState.scrollToFile(doc, fileIndex, collapse) } }
+    }
     // Reopening a turn's diff returns to where it was left, unless a file link asks for a file.
     LaunchedEffect(listState, scroll) {
         val anchor = scroll?.anchor ?: return@LaunchedEffect
@@ -161,12 +172,13 @@ internal fun ChangesContent(
     DisposableEffect(listState, scroll) {
         onDispose {
             val doc = arranged ?: return@onDispose
-            scroll?.anchor = doc.anchorAt(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, collapse::isCollapsed)
+            scroll?.anchor = doc.anchorAt(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, latestCollapse.value::isCollapsed)
         }
     }
     LaunchedEffect(arranged, request?.requestId) {
         if (request == null || request.scrolled) return@LaunchedEffect
         val file = arranged?.files?.firstOrNull { it.path == request.path } ?: return@LaunchedEffect
+        collapse.setCollapsed(file.index, false)
         listState.scrollToFile(arranged, file.index, collapse)
         request.scrolled = true
     }
@@ -187,7 +199,7 @@ internal fun ChangesContent(
                 TfTwoPane(
                     state = paneState, defaultStartWidth = 240.dp,
                     start = { StartPane(turns, selectedTurn, onSelectTurn, document, arranged, hideTests, onHideTestsChange, jump) },
-                    end = { DiffArea(diff, offline, arranged, document, hideTests, onHideTestsChange, wrap, onWrapChange, listState, collapse, onReload) },
+                    end = { DiffArea(diff, offline, arranged, document, hideTests, onHideTestsChange, wrap, onWrapChange, listState, collapse, onReload, ignoreWhitespace, onIgnoreWhitespaceChange) },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     minStartWidth = 200.dp, maxStartWidth = 360.dp, collapseBelow = null, minEndWidth = 280.dp, dividerLabel = "Resize file list",
                 )
@@ -199,7 +211,7 @@ internal fun ChangesContent(
                     HorizontalDivider(color = c.line)
                 }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    DiffArea(diff, offline, arranged, document, hideTests, onHideTestsChange, wrap, onWrapChange, listState, collapse, onReload)
+                    DiffArea(diff, offline, arranged, document, hideTests, onHideTestsChange, wrap, onWrapChange, listState, collapse, onReload, ignoreWhitespace, onIgnoreWhitespaceChange)
                 }
             }
         }
@@ -401,6 +413,7 @@ private fun ChangeLetter(change: DiffChange) {
 private fun DiffArea(
     diff: TurnDiffState?, offline: Boolean, arranged: DiffDocument?, document: DiffDocument?, hideTests: Boolean, onHideTests: (Boolean) -> Unit,
     wrap: Boolean, onWrapChange: (Boolean) -> Unit, listState: LazyListState, collapse: DiffCollapseState, onReload: () -> Unit,
+    ignoreWhitespace: Boolean, onIgnoreWhitespaceChange: ((Boolean) -> Unit)?,
 ) {
     val c = Tf.colors
     when {
@@ -416,12 +429,21 @@ private fun DiffArea(
             action = { OutlinedButton(onClick = onReload, enabled = !offline) { Text("Retry") } },
         )
         document == null || arranged == null -> Unit
+        document.files.isEmpty() && ignoreWhitespace && onIgnoreWhitespaceChange != null -> MessageState(
+            "No file changes", "Whitespace changes are ignored.",
+            action = { TextButton(onClick = { onIgnoreWhitespaceChange(false) }, enabled = !offline) { Text("Show whitespace") } },
+        )
         document.files.isEmpty() -> MessageState("No file changes", "This turn did not change any files.")
         arranged.files.isEmpty() -> MessageState(
             "Only test files changed", "Turn off “Hide tests” to see the ${filesLabel(document.files.size)}.",
             action = { TextButton(onClick = { onHideTests(false) }) { Text("Show tests") } },
         )
-        else -> DiffViewer(arranged, Modifier.fillMaxSize(), wrap = wrap, onWrapChange = onWrapChange, state = listState, collapseState = collapse)
+        else -> DiffViewer(arranged, Modifier.fillMaxSize(), wrap = wrap, onWrapChange = onWrapChange, state = listState, collapseState = collapse) {
+            // A change of this needs another read, so it waits for a connection.
+            if (onIgnoreWhitespaceChange != null) {
+                TfChip("Ignore whitespace", onClick = { onIgnoreWhitespaceChange(!ignoreWhitespace) }, selected = ignoreWhitespace, dense = true, enabled = !offline)
+            }
+        }
     }
 }
 

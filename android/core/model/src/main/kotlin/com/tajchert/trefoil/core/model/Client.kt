@@ -976,7 +976,7 @@ interface TrefoilClient {
      * Reads and parses (off the main thread) the selected thread's diff for one turn of [ClientState.checkpoints]:
      * `getFullThreadDiff` for turn 1, `getTurnDiff {n-1, n}` otherwise. Read-only; cached in memory per environment.
      */
-    suspend fun loadTurnDiff(turnCount: Int): DiffDocument { error("Turn diffs are unavailable") }
+    suspend fun loadTurnDiff(turnCount: Int, ignoreWhitespace: Boolean = false): DiffDocument { error("Turn diffs are unavailable") }
     /**
      * The panel of one pull request. While collected, the session keeps `pullRequests.subscribeRefreshes` open and
      * revalidates `detail`/`checks`; the default is an empty, never-answered panel.

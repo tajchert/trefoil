@@ -128,18 +128,24 @@ class TurnDiffSessionTest {
             val second = f.client.loadTurnDiff(2)
             assertEquals(2, second.rows.size)
             assertEquals(listOf(
-                "orchestration.getFullThreadDiff" to buildJsonObject { put("threadId", "t1"); put("toTurnCount", 1) },
+                "orchestration.getFullThreadDiff" to buildJsonObject { put("threadId", "t1"); put("toTurnCount", 1); put("ignoreWhitespace", false) },
                 "orchestration.getTurnDiff" to buildJsonObject { put("threadId", "t1"); put("fromTurnCount", 1); put("toTurnCount", 2); put("ignoreWhitespace", false) },
             ), f.diffRequests.toList())
             assertEquals(listOf(listOf(null to "DIFF"), listOf("one" to "A", "two" to "B")), f.parsed.toList())
             // Cached: no second request.
             assertSame(second, f.client.loadTurnDiff(2))
             assertEquals(2, f.diffRequests.size)
+            // Ignoring whitespace is another diff: it is read again, and both stay cached.
+            val ignoring = f.client.loadTurnDiff(2, ignoreWhitespace = true)
+            assertEquals("true", f.diffRequests.last().second["ignoreWhitespace"].toString())
+            assertSame(ignoring, f.client.loadTurnDiff(2, ignoreWhitespace = true))
+            assertSame(second, f.client.loadTurnDiff(2))
+            assertEquals(3, f.diffRequests.size)
             // Forgetting the environment drops the cache.
             f.client.forgetEnvironment()
             f.connect(); f.open("t1")
             f.client.loadTurnDiff(2)
-            assertEquals(3, f.diffRequests.size)
+            assertEquals(4, f.diffRequests.size)
         }
     }
 

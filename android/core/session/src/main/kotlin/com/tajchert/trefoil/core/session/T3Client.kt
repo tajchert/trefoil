@@ -3373,7 +3373,7 @@ class T3Client(
      * or environment that is no longer current is dropped ([TurnDiffException.THREAD_CHANGED]). Failures are scoped to
      * this request ([TurnDiffException]); the session and its writes are untouched. Ready turns are cached in memory.
      */
-    override suspend fun loadTurnDiff(turnCount: Int): DiffDocument {
+    override suspend fun loadTurnDiff(turnCount: Int, ignoreWhitespace: Boolean): DiffDocument {
         val captured = synchronized(lifecycleLock) {
             check(state.value.connection == ConnectionStatus.Connected && socket != null) { "Connect to load this diff" }
             val threadId = state.value.selectedThreadId ?: error("Select a thread")
@@ -3381,8 +3381,8 @@ class T3Client(
             val checkpoint = state.value.checkpoints.firstOrNull { it.turnCount == turnCount } ?: error("This turn has no diff")
             DiffRead(generation, threadGeneration, environmentId, threadId, turnCount, checkpoint.status == CheckpointStatus.Ready)
         }
-        turnDiffs.get(captured.environmentId, captured.threadId, turnCount)?.let { return it }
-        val request = turnDiffRequest(captured.threadId, turnCount)
+        turnDiffs.get(captured.environmentId, captured.threadId, turnCount, ignoreWhitespace)?.let { return it }
+        val request = turnDiffRequest(captured.threadId, turnCount, ignoreWhitespace)
         val reply = try {
             rpc(request.tag, request.payload, captured.generation, guard = { captured.current() }) as? JsonObject
         } catch (error: CancellationException) { throw error }
@@ -3395,7 +3395,7 @@ class T3Client(
         catch (_: Exception) { throw TurnDiffException(TurnDiffException.UNAVAILABLE) }
         synchronized(lifecycleLock) {
             if (!captured.current()) throw TurnDiffException(TurnDiffException.THREAD_CHANGED)
-            if (captured.cacheable) turnDiffs.put(captured.environmentId, captured.threadId, turnCount, document)
+            if (captured.cacheable) turnDiffs.put(captured.environmentId, captured.threadId, turnCount, document, ignoreWhitespace)
         }
         return document
     }

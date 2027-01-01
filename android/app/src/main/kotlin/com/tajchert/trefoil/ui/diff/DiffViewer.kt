@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +29,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -99,10 +101,18 @@ class DiffCollapseState internal constructor(private val defaults: Map<Int, Bool
     fun toggle(fileIndex: Int) = setCollapsed(fileIndex, !isCollapsed(fileIndex))
 }
 
-/** The collapse state of [document]; starts over when a different document arrives. */
+/** The device's "start files collapsed" choice; the viewer shows its control only where this is provided. */
+@Immutable
+class DiffFoldPreference(val startCollapsed: Boolean = false, val onStartCollapsedChange: (Boolean) -> Unit = {})
+
+val LocalDiffFoldPreference = compositionLocalOf<DiffFoldPreference?> { null }
+
+/** The collapse state of [document]; starts over when a different document arrives or the start preference changes. */
 @Composable
-fun rememberDiffCollapseState(document: DiffDocument): DiffCollapseState =
-    remember(document) { DiffCollapseState(document.files.associate { it.index to it.collapsedByDefault }) }
+fun rememberDiffCollapseState(document: DiffDocument): DiffCollapseState {
+    val startCollapsed = LocalDiffFoldPreference.current?.startCollapsed == true
+    return remember(document, startCollapsed) { DiffCollapseState(document.files.associate { it.index to (startCollapsed || it.collapsedByDefault) }) }
+}
 
 /**
  * Scrolls the viewer's [LazyListState] so file [fileIndex] ([DiffFile.index]) starts at the top. Pass the viewer's
@@ -176,8 +186,11 @@ fun DiffViewer(
     onWrapChange: ((Boolean) -> Unit)? = null,
     state: LazyListState = rememberLazyListState(),
     collapseState: DiffCollapseState = rememberDiffCollapseState(document),
+    /** More chips for the control row, before "Wrap lines". */
+    controls: @Composable () -> Unit = {},
 ) {
     val c = Tf.colors
+    val folds = LocalDiffFoldPreference.current
     val palette = remember(c) { DiffPalette(c) }
     val metrics = remember(document) { DiffMetrics.of(document) }
     val density = LocalDensity.current
@@ -193,7 +206,12 @@ fun DiffViewer(
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Column(modifier.background(c.bg)) {
             if (onWrapChange != null) {
-                Row(Modifier.fillMaxWidth().background(c.s1).padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.End) {
+                FlowRow(
+                    Modifier.fillMaxWidth().background(c.s1).padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                ) {
+                    controls()
+                    if (folds != null) TfChip("Collapse files", onClick = { folds.onStartCollapsedChange(!folds.startCollapsed) }, selected = folds.startCollapsed, dense = true)
                     TfChip("Wrap lines", onClick = { onWrapChange(!wrap) }, selected = wrap, dense = true)
                 }
             }

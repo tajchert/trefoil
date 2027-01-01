@@ -25,12 +25,12 @@ class TurnDiffException(message: String) : IllegalStateException(message) {
 /** The RPC a turn diff needs: turn 1 is the full thread diff up to it, turn n the diff between n-1 and n. */
 internal data class TurnDiffRequest(val tag: String, val payload: JsonObject)
 
-internal fun turnDiffRequest(threadId: String, turnCount: Int): TurnDiffRequest {
+internal fun turnDiffRequest(threadId: String, turnCount: Int, ignoreWhitespace: Boolean = false): TurnDiffRequest {
     require(turnCount >= 1) { "Turns start at 1" }
     return if (turnCount == 1) TurnDiffRequest("orchestration.getFullThreadDiff", buildJsonObject {
-        put("threadId", threadId); put("toTurnCount", 1)
+        put("threadId", threadId); put("toTurnCount", 1); put("ignoreWhitespace", ignoreWhitespace)
     }) else TurnDiffRequest("orchestration.getTurnDiff", buildJsonObject {
-        put("threadId", threadId); put("fromTurnCount", turnCount - 1); put("toTurnCount", turnCount); put("ignoreWhitespace", false)
+        put("threadId", threadId); put("fromTurnCount", turnCount - 1); put("toTurnCount", turnCount); put("ignoreWhitespace", ignoreWhitespace)
     })
 }
 
@@ -51,21 +51,21 @@ internal fun turnDiffParts(reply: JsonObject): List<Pair<String?, String>> {
  * rows in total. Memory only. A completed turn's diff is immutable, so entries never go stale while kept.
  */
 internal class TurnDiffCache(private val maxDocuments: Int = 6, private val maxRows: Int = 120_000) {
-    private data class Key(val threadId: String, val turnCount: Int)
+    private data class Key(val threadId: String, val turnCount: Int, val ignoreWhitespace: Boolean)
     private val environments = linkedMapOf<String, LinkedHashMap<Key, DiffDocument>>()
 
-    @Synchronized fun get(environmentId: String, threadId: String, turnCount: Int): DiffDocument? {
+    @Synchronized fun get(environmentId: String, threadId: String, turnCount: Int, ignoreWhitespace: Boolean = false): DiffDocument? {
         val docs = environments[environmentId] ?: return null
-        val key = Key(threadId, turnCount)
+        val key = Key(threadId, turnCount, ignoreWhitespace)
         val doc = docs.remove(key) ?: return null
         docs[key] = doc
         return doc
     }
 
-    @Synchronized fun put(environmentId: String, threadId: String, turnCount: Int, document: DiffDocument) {
+    @Synchronized fun put(environmentId: String, threadId: String, turnCount: Int, document: DiffDocument, ignoreWhitespace: Boolean = false) {
         if (document.rows.size > maxRows) return
         val docs = environments.getOrPut(environmentId) { linkedMapOf() }
-        val key = Key(threadId, turnCount)
+        val key = Key(threadId, turnCount, ignoreWhitespace)
         docs.remove(key)
         docs[key] = document
         while (docs.size > maxDocuments) docs.remove(docs.keys.first())
@@ -79,8 +79,8 @@ internal class TurnDiffCache(private val maxDocuments: Int = 6, private val maxR
 
     @Synchronized fun size(environmentId: String): Int = environments[environmentId]?.size ?: 0
 
-    @Synchronized fun contains(environmentId: String, threadId: String, turnCount: Int): Boolean =
-        environments[environmentId]?.containsKey(Key(threadId, turnCount)) == true
+    @Synchronized fun contains(environmentId: String, threadId: String, turnCount: Int, ignoreWhitespace: Boolean = false): Boolean =
+        environments[environmentId]?.containsKey(Key(threadId, turnCount, ignoreWhitespace)) == true
 
     private fun totalRows() = environments.values.sumOf { docs -> docs.values.sumOf { it.rows.size } }
 

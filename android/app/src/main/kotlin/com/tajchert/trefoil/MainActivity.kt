@@ -34,6 +34,8 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.remember
 import com.tajchert.trefoil.ui.diff.ChangesUi
+import com.tajchert.trefoil.ui.diff.DiffFoldPreference
+import com.tajchert.trefoil.ui.diff.LocalDiffFoldPreference
 import com.tajchert.trefoil.ui.pr.PullRequestUi
 import com.tajchert.trefoil.ui.ComposerDraftUi
 import com.tajchert.trefoil.ui.ForkUi
@@ -292,7 +294,12 @@ class MainActivity : ComponentActivity() {
             }
             val keepConnected by model.keepConnected.collectAsStateWithLifecycle()
             val hideTestFiles by model.hideTestFiles.collectAsStateWithLifecycle()
-            val changesUi = remember(hideTestFiles) { ChangesUi(model::loadTurnDiff, hideTestFiles, model::setHideTestFiles, model.changesScrollMemory) }
+            val diffIgnoreWhitespace by model.diffIgnoreWhitespace.collectAsStateWithLifecycle()
+            val diffStartCollapsed by model.diffStartCollapsed.collectAsStateWithLifecycle()
+            val diffFolds = remember(diffStartCollapsed) { DiffFoldPreference(diffStartCollapsed, model::setDiffStartCollapsed) }
+            val changesUi = remember(hideTestFiles, diffIgnoreWhitespace) {
+                ChangesUi(model::loadTurnDiff, hideTestFiles, model::setHideTestFiles, model.changesScrollMemory, diffIgnoreWhitespace, model::setDiffIgnoreWhitespace)
+            }
             val pullRequestUi = remember {
                 PullRequestUi(
                     model::prPanel, model::refreshPullRequest, model::loadPullRequestDiff, model::runPullRequestAction, model::commentOnPullRequest,
@@ -387,7 +394,7 @@ class MainActivity : ComponentActivity() {
                     { openDownloaded(it) }, { openDownloaded(it, share = true) }, { openDownloaded(it, install = true) },
                     imageLoader = model.fileDownloads.images, htmlLoader = model.fileDownloads.htmlRenders)
             }
-            ProvideWindowFold { CompositionLocalProvider(LocalMcpSignIn provides mcpSignInUi, LocalRequestCards provides requestCards, LocalQueuedSkillRestart provides skillRestartUi, LocalPastedKeys provides pastedKeys, LocalMcpSettings provides openMcpSettings, LocalServerUpdate provides serverUpdateUi, LocalProviderUpdate provides providerUpdateUi, LocalVoiceDictation provides voiceUi, LocalComposerAttachments provides attachmentsUi, LocalCommandOutputStream provides model.commandOutput) { TrefoilApp(
+            ProvideWindowFold { CompositionLocalProvider(LocalDiffFoldPreference provides diffFolds, LocalMcpSignIn provides mcpSignInUi, LocalRequestCards provides requestCards, LocalQueuedSkillRestart provides skillRestartUi, LocalPastedKeys provides pastedKeys, LocalMcpSettings provides openMcpSettings, LocalServerUpdate provides serverUpdateUi, LocalProviderUpdate provides providerUpdateUi, LocalVoiceDictation provides voiceUi, LocalComposerAttachments provides attachmentsUi, LocalCommandOutputStream provides model.commandOutput) { TrefoilApp(
                 onThreadShown = model::setThreadShown,
                 searchMessages = model.searchMessages, findInThread = model.findInThread,
                 onHtmlPreviewTheme = model::setHtmlPreviewTheme,
