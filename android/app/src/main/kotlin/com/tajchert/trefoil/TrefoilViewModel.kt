@@ -63,6 +63,7 @@ import com.tajchert.trefoil.security.EnvironmentVault
 import com.tajchert.trefoil.security.EncryptedShellCacheStore
 import com.tajchert.trefoil.security.RecentSearchStore
 import com.tajchert.trefoil.security.EncryptedThreadDiskStore
+import com.tajchert.trefoil.widget.awaitSettled
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
@@ -90,6 +91,8 @@ internal fun clientActivityId(application: Application): String {
 private const val CLIENT_ACTIVITY_ID_KEY = "client_activity_id"
 /** How long the cold-start connect runs without a result before its machine is probed too. */
 private const val COLD_PROBE_DELAY_MS = 1_000L
+/** The latest the startup cleanup of the disk caches runs when no shell gets live. */
+private const val CACHE_CLEANUP_LATEST_MS = 15_000L
 /** Waits before each automatic reconnect attempt after an unexpected drop; one episode per drop. */
 internal val AUTO_RECONNECT_BACKOFF_MS = listOf(2_000L, 5_000L, 15_000L)
 /** A connection up for this long was healthy (T3 `BACKOFF_RESET_AFTER_MS`): losing it is likely a restart or a network hiccup. */
@@ -559,6 +562,8 @@ class TrefoilViewModel internal constructor(
     init {
         viewModelScope.launch {
             initialized.await()
+            // A safety net behind the wipe on forget, so it can wait for the first rows; without any, it runs later.
+            withTimeoutOrNull(CACHE_CLEANUP_LATEST_MS) { client.state.awaitSettled { it.shellLive } }
             if (vaultRead) _environments.value.mapTo(HashSet()) { it.id }.let { saved -> shellCacheWriter.retainOnly(saved); threadDiskCache.retainOnly(saved) }
         }
         // Only synchronized shell state is cached: a checkpoint schedules a write, and a dropped connection writes the

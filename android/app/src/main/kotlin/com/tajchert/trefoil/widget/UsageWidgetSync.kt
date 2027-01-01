@@ -24,6 +24,18 @@ internal const val WIDGET_CHECK_BUMP_MS = 5 * 60_000L
 /** A fetch the worker runs through the app's own connection must not outlive WorkManager's patience. */
 internal const val WIDGET_LIVE_FETCH_TIMEOUT_MS = 60_000L
 
+/** How long the shell has to be live before launch work that can wait starts, so it does not compete with the first rows. */
+internal const val LAUNCH_SETTLE_MS = 2_000L
+
+/** Suspends until [ready] has held for [LAUNCH_SETTLE_MS] without a break. */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal suspend fun Flow<ClientState>.awaitSettled(ready: (ClientState) -> Boolean) {
+    map(ready).distinctUntilChanged().mapLatest { if (it) delay(LAUNCH_SETTLE_MS); it }.first { it }
+}
+
+/** The widget's reads compete with nothing the user waits for: they start once the shell has settled. */
+private fun usageReadable(state: ClientState) = state.shellLive && state.connection == ConnectionStatus.Connected && state.canReadUsage
+
 /**
  * The widget's view of the providers. `checkedAt` moves on every server status check without any limit changing and no widget
  * shows it, so it is blanked: a check-time-only change leaves the projection equal and writes nothing. Freshness advances
@@ -116,7 +128,12 @@ private data class WidgetProjection(val environment: SavedEnvironment, val provi
 
 /** Owns only widget reads; errors never enter the app's error state or disconnect its client. */
 class UsageWidgetSync(private val context: Context, private val scope: CoroutineScope,
-    private val client: TrefoilClient, environments: StateFlow<List<SavedEnvironment>>) {
+    private val client: TrefoilClient, environments: StateFlow<List<SavedEnvironment>>,
+    foreground: Flow<Boolean> = UsageWidgetForeground.foreground,
+    /** Whether any widget is on the home screen. */
+    private val placed: suspend () -> Boolean = { usageWidgetsPlaced(context) },
+    /** The same, asked once per foreground round, which also keeps the periodic job scheduled. */
+    private val placement: suspend () -> Boolean = { refreshWidgetPlacement(context) }) {
     private val store = UsageWidgetStore.get(context)
     private val throttle = WidgetFetchThrottle()
     private val fetching = Mutex()
@@ -126,6 +143,7 @@ class UsageWidgetSync(private val context: Context, private val scope: Coroutine
         UsageWidgetLiveConnection.state = liveState
         UsageWidgetLiveConnection.refresh = liveRefresh
         scope.launch {
+            var settling: Job? = null
             combine(client.state.map { state ->
                 val environment = state.environment?.takeIf { _ -> state.connection == ConnectionStatus.Connected }
                 environment?.let { WidgetProjection(it, widgetProviders(state.providers), state.canReadUsage,
@@ -137,10 +155,14 @@ class UsageWidgetSync(private val context: Context, private val scope: Coroutine
                     try {
                         store.update { mergeWidgetSnapshot(it, projection.environment, projection.providers,
                             System.currentTimeMillis(), widgetRefreshEligible(projection.environment, emptyList()), checkMoved = true) }
-                        if (projection.canReadUsage) scope.launch {
-                            try { if (usageWidgetsPlaced(context)) fetch() }
-                            catch (e: CancellationException) { throw e }
-                            catch (_: Exception) { /* Widget failures are isolated from the app connection. */ }
+                        // One wait at a time; the read itself runs apart, so a later change is not held up by a slow one.
+                        if (projection.canReadUsage && settling?.isActive != true) settling = scope.launch {
+                            client.state.awaitSettled(::usageReadable)
+                            scope.launch {
+                                try { if (placed()) fetch() }
+                                catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { /* Widget failures are isolated from the app connection. */ }
+                            }
                         }
                     } catch (e: CancellationException) { throw e }
                     catch (_: Exception) { /* A later projection can retry storage. */ }
@@ -151,14 +173,14 @@ class UsageWidgetSync(private val context: Context, private val scope: Coroutine
             // Only while the app is on screen. In the background the periodic WorkManager job keeps the widget current: it reads
             // through this client while the connection is open (UsageWidgetLiveConnection.refresh), or opens its own otherwise,
             // so no timer wakes the process here. Each visit checks placement once.
-            UsageWidgetForeground.foreground.collectLatest { foreground ->
-                if (!foreground) return@collectLatest
+            foreground.collectLatest { visible ->
+                if (!visible) return@collectLatest
                 while (true) {
                     // Suspend until a readable connection exists instead of polling for one.
-                    client.state.map { it.connection == ConnectionStatus.Connected && it.canReadUsage }.first { it }
+                    client.state.awaitSettled(::usageReadable)
                     var wait = WIDGET_UNPLACED_CHECK_MS
                     try {
-                        if (refreshWidgetPlacement(context)) {
+                        if (placement()) {
                             fetch()
                             val id = client.state.value.environment?.id
                             wait = if (id == null) WIDGET_FETCH_INTERVAL_MS

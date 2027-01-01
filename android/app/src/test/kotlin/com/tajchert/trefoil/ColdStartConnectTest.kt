@@ -356,6 +356,18 @@ class ColdStartConnectTest {
         assertEquals(listOf("/.well-known/t3/environment", "/api/auth/session", "/ws"), server.requests.filter { it != "/api/connect/link-state" })
     }
 
+    @Test fun cacheCleanupWaitsForTheShellToHaveBeenLiveForAMoment() {
+        val server = LiveServer("alpha")
+        val alpha = SavedEnvironment("alpha", "Alpha", server.url, "alpha-token", allowInsecureHttp = true, tokenType = AccessTokenType.Bearer)
+        val cache = MemoryShellCache(cached("gone"))
+        start(MemoryStore(listOf(alpha)), lastUsed = "alpha", shellCache = cache)
+        awaitTrue { model.state.value.shellLive }
+        idleFor(200)
+        assertTrue("Not while the first rows arrive", cache.entries.containsKey("gone"))
+        advance(2_000)
+        awaitTrue { !cache.entries.containsKey("gone") }
+    }
+
     @Test fun aFailureTheProbeCannotExplainStaysLoudAndNothingAutoConnects() {
         val alphaServer = HangingServer(); val betaServer = HangingServer()
         // The machine answers but rejects the saved sign-in: the user has to pair again, so the failure is shown.
@@ -605,6 +617,8 @@ class ColdStartConnectTest {
         val alphaServer = HangingServer()
         val cache = MemoryShellCache(cached("alpha"), cached("gone"))
         start(MemoryStore(listOf(machine("alpha", alphaServer))), lastUsed = "gone", probes = emptyMap(), shellCache = cache)
+        // No machine gets a live shell here: the cleanup runs anyway, later.
+        advance(20_000)
         awaitTrue { !cache.entries.containsKey("gone") }
         assertEquals(setOf("alpha"), cache.entries.keys)
         assertTrue("A machine no longer saved shows nothing", model.state.value.threads.isEmpty())
