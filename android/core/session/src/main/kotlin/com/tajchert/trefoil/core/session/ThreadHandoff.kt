@@ -35,6 +35,12 @@ internal fun threadHandoff(value: JsonElement?): ThreadHandoff? {
     )
 }
 
+/** The shell `captain`. Absent, null or without `promotedAt` reads as no captain. */
+internal fun threadCaptain(value: JsonElement?): ThreadCaptain? {
+    val role = value as? JsonObject ?: return null
+    return ThreadCaptain(role.text("promotedAt") ?: return null, role.text("status"))
+}
+
 /** The shell `movedFrom`: the thread this one continues. Absent or malformed reads as none. */
 internal fun threadMovedFrom(value: JsonElement?): ThreadTarget? {
     val source = value as? JsonObject ?: return null

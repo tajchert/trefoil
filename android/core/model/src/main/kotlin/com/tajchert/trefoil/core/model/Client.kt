@@ -36,6 +36,9 @@ data class ThreadTarget(val environmentId: String, val threadId: String)
 enum class ThreadAction { Settle, Unsettle, Pin, Unpin, Rename, Snooze, Wake, MarkUnread }
 /** The pending undo of the last settle; [count] rows when it was a bulk settle, [target] being the first of them. */
 data class SettlementUndo(val token: String, val target: ThreadTarget, val count: Int = 1)
+/** T3 `ThreadCaptain`: when the thread became a captain, and the status line it last wrote. */
+@Serializable
+data class ThreadCaptain(val promotedAt: String, val status: String? = null)
 /** [Serializable] for the encrypted on-device shell cache only (see [Project]); new fields need defaults. */
 @Serializable
 data class ThreadSummary(
@@ -108,6 +111,8 @@ data class ThreadSummary(
     val latestRunPermissionDenied: Boolean = false,
     /** T3 shell `movedFrom`: the thread on another environment this one continues; see [movedThreadCopyIds]. */
     val movedFrom: ThreadTarget? = null,
+    /** T3 shell `captain`: set while this thread runs the user's other threads. Parsed whether or not the Labs setting is on. */
+    val captain: ThreadCaptain? = null,
     /** Derived from child shells for presentation; never supplied by a shell row, so never cached. */
     @Transient val pendingChildRequestKind: String? = null,
     /** `modelSelection.options` by option id (reasoning effort and so on). Defaults keep old shell caches decodable. */

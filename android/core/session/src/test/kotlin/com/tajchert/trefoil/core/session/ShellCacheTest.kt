@@ -34,7 +34,7 @@ class ShellCacheTest {
             "CachedShellCursor" to CachedShellCursor.serializer().descriptor.elementNames.toList(),
             "CachedOlderSettled" to CachedOlderSettled.serializer().descriptor.elementNames.toList(),
         )
-        assertEquals("Bump ShellCacheCodec.VERSION when the persisted fields change", 16, ShellCacheCodec.VERSION)
+        assertEquals("Bump ShellCacheCodec.VERSION when the persisted fields change", 17, ShellCacheCodec.VERSION)
         assertEquals("Persisted fields changed: bump ShellCacheCodec.VERSION, then update this list", mapOf(
             "Project" to listOf("id", "title", "path", "isScratch", "repositoryKey"),
             "ThreadSummary" to listOf("id", "projectId", "title", "status", "createdAt", "updatedAt", "latestUserMessageAt",
@@ -49,7 +49,7 @@ class ShellCacheTest {
                 "latestRunStopRequested", "latestRunBackgroundWake", "pendingRequestUserOnly", "workflowStep", "monitorHoldsWakeCompletion", "issues", "handoff",
                 "worktreePath", "lastError", "linkOrigin", "delegatedFrom",
                 "backgroundWorkNeedsUserAction", "backgroundWorkUserActionAt", "backgroundWorkUserWaitId", "hasPendingMonitor", "group",
-                "lastVisitedAt", "lastVisitedAtPresent", "latestRunQuiet", "lastResultAt", "latestRunPermissionDenied", "movedFrom", "modelOptions"),
+                "lastVisitedAt", "lastVisitedAtPresent", "latestRunQuiet", "lastResultAt", "latestRunPermissionDenied", "movedFrom", "captain", "modelOptions"),
             "CachedShellCursor" to listOf("serverVersion", "databaseMigration", "sequence", "snapshotAtMillis", "eventLogId", "slim"),
             "CachedOlderSettled" to listOf("before", "counts"),
         ), persisted)
