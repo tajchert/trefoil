@@ -46,11 +46,59 @@ internal fun providerDisplayName(provider: ProviderInstance): String {
 }
 private fun humanizeProviderSlug(value: String): String = value.replace(Regex("([a-z])([A-Z])"), "$1 $2").replace(Regex("[_-]+"), " ").trim()
     .split(Regex("\\s+")).joinToString(" ") { it.replaceFirstChar(Char::titlecase) }
+/* Account initials adapted from T3 Code's providerInstanceDisplay.ts (MIT).
+ * Copyright (c) 2026 T3 Tools Inc. See licenses/T3-Code-MIT.txt.
+ */
+private val initialsPunctuation = Regex("(?:(?!['’])\\p{P})+")
+private val initialsSpaces = Regex("[\\s\\p{Z}]+")
+private val camelHump = Regex("(\\p{Ll})(\\p{Lu})")
+private val grapheme = Regex("\\X")
+private val visibleGlyph = Regex("[^\\p{M}\\u200d]")
+
+/** Punctuation separates words, and a single camel-case word splits at its humps ("ClaudeProx"). */
+private fun providerWords(label: String): List<String> {
+    fun words(text: String) = text.split(initialsSpaces).map { it.trim('\'', '’') }.filter(visibleGlyph::containsMatchIn)
+    val split = words(initialsPunctuation.replace(java.text.Normalizer.normalize(label, java.text.Normalizer.Form.NFC), " "))
+    return if (split.size == 1) words(camelHump.replace(split[0], "$1 $2")) else split
+}
+private fun glyphs(word: String): List<String> = grapheme.findAll(word).map { it.value }.filter(visibleGlyph::containsMatchIn).toList()
+private fun firstGlyph(word: String): String = glyphs(word).firstOrNull().orEmpty().uppercase(java.util.Locale.ROOT)
+
 internal fun providerInitials(label: String): String {
-    val words = label.replace(Regex("[^\\p{L}\\p{N}'’]+"), " ").split(Regex("\\s+"))
-        .map { it.trim('\'', '’') }.filter { it.isNotEmpty() }
-    return if (words.size <= 1) words.firstOrNull().orEmpty().take(2).uppercase(java.util.Locale.ROOT)
-    else words.take(2).joinToString("") { it.take(1) }.uppercase(java.util.Locale.ROOT)
+    val words = providerWords(label)
+    return if (words.size <= 1) glyphs(words.firstOrNull().orEmpty()).take(2).joinToString("").uppercase(java.util.Locale.ROOT)
+    else words.take(2).joinToString("", transform = ::firstGlyph)
+}
+
+/** Pairs that tell one of several same-initials accounts apart, best first: they drop the words all [group] names start with. */
+private fun distinguishingInitials(name: String, group: List<String>): List<String> {
+    val lowered = group.map { label -> providerWords(label).map { it.lowercase(java.util.Locale.ROOT) } }
+    val first = lowered.firstOrNull().orEmpty()
+    var shared = 0
+    while (shared < first.size && lowered.all { it.getOrNull(shared) == first[shared] }) shared++
+    val words = providerWords(name)
+    val own = words.drop(shared)
+    if (shared == 0 || own.isEmpty()) return emptyList()
+    return listOf(providerInitials(own.joinToString(" ")), firstGlyph(words[0]) + firstGlyph(own[0]), firstGlyph(words[shared - 1]) + firstGlyph(own[0]))
+}
+
+/**
+ * [provider]'s badge letters, different from those of the other accounts on its driver. All of them are assigned at once and
+ * the default account picks first, so an account reads the same letters everywhere.
+ */
+internal fun accountInitials(provider: ProviderInstance, catalog: List<ProviderInstance>): String {
+    val siblings = catalog.filter { it.driver == provider.driver && (!provider.enabled || it.enabled) }
+        .sortedByDescending { it.instanceId == it.driver }
+    val names = siblings.map(::providerDisplayName)
+    val initials = names.map(::providerInitials)
+    val taken = initials.toMutableSet()
+    siblings.forEachIndexed { index, sibling ->
+        val group = names.filterIndexed { other, _ -> initials[other] == initials[index] }
+        val resolved = (if (group.size > 1) distinguishingInitials(names[index], group).firstOrNull { it.isNotEmpty() && it !in taken } else null) ?: initials[index]
+        taken += resolved
+        if (sibling.instanceId == provider.instanceId) return resolved
+    }
+    return providerInitials(providerDisplayName(provider))
 }
 
 /** One foreground clock per list; snoozes wake at their deadline, not at the next minute. */

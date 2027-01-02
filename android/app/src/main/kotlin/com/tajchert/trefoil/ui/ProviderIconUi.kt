@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -75,10 +76,11 @@ internal fun showsAccountBadge(provider: ProviderInstance, catalog: List<Provide
 
 /** The account's initials in the bottom corner of its provider mark. */
 @Composable
-internal fun BoxScope.AccountBadge(provider: ProviderInstance) {
+internal fun BoxScope.AccountBadge(provider: ProviderInstance, catalog: List<ProviderInstance>) {
     val background = accentColorOf(provider) ?: MaterialTheme.colorScheme.surfaceContainerHigh
     val foreground = if (background.luminance() > .179f) Color.Black else Color.White
-    Text(providerInitials(providerDisplayName(provider)), Modifier.align(Alignment.BottomEnd).background(background, CircleShape).padding(horizontal = 2.dp),
+    val initials = remember(provider, catalog) { accountInitials(provider, catalog) }
+    Text(initials, Modifier.align(Alignment.BottomEnd).background(background, CircleShape).padding(horizontal = 2.dp),
         fontSize = 7.sp, lineHeight = 9.sp, color = foreground)
 }
 
@@ -92,7 +94,7 @@ internal fun ThreadProviderStack(stack: List<ProviderInstance>, catalog: List<Pr
         // Fixed slot so the current agent mark lands in the same spot on every row, badge or not.
         Box(Modifier.size(24.dp)) {
             ProviderMark(current.driver, null, Modifier.size(20.dp).alpha(.85f).align(Alignment.Center))
-            if (showsAccountBadge(current, catalog)) AccountBadge(current)
+            if (showsAccountBadge(current, catalog)) AccountBadge(current, catalog)
         }
     }
 }

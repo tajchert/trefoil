@@ -128,27 +128,30 @@ internal fun modelPillDescription(model: ModelOption?, explicit: ModelOptionValu
 internal fun modelDriver(model: ModelOption?, providers: List<ProviderInstance>): String? =
     model?.let { m -> providers.firstOrNull { it.instanceId == m.instanceId }?.driver ?: m.instanceId.takeIf { providerMonoIcon(it) != null } }
 
+/** A badged account and the accounts its initials have to differ from. */
+internal data class BadgedAccount(val provider: ProviderInstance, val catalog: List<ProviderInstance>)
+
 /** The account [model] runs on, when the model pill has to say which one; null otherwise. */
-internal fun modelAccount(model: ModelOption?, providers: List<ProviderInstance>): ProviderInstance? =
-    providers.firstOrNull { it.instanceId == model?.instanceId }?.takeIf { showsAccountBadge(it, providers) }
+internal fun modelAccount(model: ModelOption?, providers: List<ProviderInstance>): BadgedAccount? =
+    providers.firstOrNull { it.instanceId == model?.instanceId }?.takeIf { showsAccountBadge(it, providers) }?.let { BadgedAccount(it, providers) }
 
 /** [description] with the name of the badged [account], as the badge itself is only initials. */
-internal fun withAccountName(description: String, account: ProviderInstance?): String =
-    if (account == null) description else "$description, ${providerDisplayName(account)}"
+internal fun withAccountName(description: String, account: BadgedAccount?): String =
+    if (account == null) description else "$description, ${providerDisplayName(account.provider)}"
 
 /**
  * Pill leading icon: the provider mark of [driver], or the generic sparkle while no model or provider is known, with the
  * [account]'s badge in its corner.
  */
 @Composable
-internal fun ModelPillIcon(driver: String?, size: Dp, account: ProviderInstance? = null) {
+internal fun ModelPillIcon(driver: String?, size: Dp, account: BadgedAccount? = null) {
     val mark = @Composable {
         if (driver != null) ProviderMark(driver, null, Modifier.size(size)) else Icon(TfIcons.Sparkle, null, Modifier.size(size))
     }
     if (account == null) return mark()
     Box(Modifier.size(size + 4.dp)) {
         Box(Modifier.align(Alignment.TopStart)) { mark() }
-        AccountBadge(account)
+        AccountBadge(account.provider, account.catalog)
     }
 }
 
