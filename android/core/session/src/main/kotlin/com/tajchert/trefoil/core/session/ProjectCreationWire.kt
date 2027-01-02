@@ -199,3 +199,13 @@ internal fun cloneApplied(reply: JsonElement): Boolean = (reply as? JsonObject)?
 /** A typed failure's reason: its `message`, else `detail` (T3 `SourceControlRepositoryError` sends only `detail`), else null. */
 internal fun refusalReason(error: JsonObject?): String? =
     (error?.wireText("message") ?: error?.wireText("detail"))?.take(300)
+
+/**
+ * Why a command on a run was refused, or null when the server gave no reason meant for people: T3's dispatch error always
+ * has a general `message` and adds `detail` only for a real reason. A missing permission is named in `message`.
+ */
+internal fun runRefusalReason(error: JsonObject?): String? = when (error?.wireText("_tag")) {
+    "OrchestrationV2DispatchCommandError" -> error.wireText("detail")
+    "EnvironmentAuthorizationError" -> error.wireText("message")
+    else -> null
+}?.take(300)

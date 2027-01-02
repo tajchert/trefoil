@@ -25,6 +25,7 @@ class ThreadResumeForkSessionTest {
         @Volatile var message = Reply.Accept
         @Volatile var queue = Reply.Accept
         @Volatile var retry = Reply.Accept
+        @Volatile var rejection = """{"_tag":"OrchestrationV2DispatchCommandError","message":"Failed to dispatch orchestration V2 command","detail":"Another turn is running"}"""
         /** Runs before the continuation is answered. */
         @Volatile var onMessage: () -> Unit = {}
         /** Whether an accepted fork reaches the shell. */
@@ -66,7 +67,7 @@ class ThreadResumeForkSessionTest {
                                             }
                                             complete(webSocket, id, """{"sequence":11}""")
                                         }
-                                        Reply.Reject -> webSocket.send("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"OrchestrationDispatchCommandError","message":"Command rejected"}}]}}""")
+                                        Reply.Reject -> webSocket.send("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":$rejection}]}}""")
                                         Reply.Silent -> Unit
                                     }
                                 }
@@ -293,7 +294,7 @@ class ThreadResumeForkSessionTest {
             f.connect(); f.selectFailedSetup()
             f.retry = Reply.Reject
             val refused = failure { f.client.retryWorkspacePreparation("env", retry) }
-            assertTrue(refused is RunCommandRefused); assertEquals("Command rejected", refused.message)
+            assertTrue(refused is RunCommandRefused); assertEquals("Another turn is running", refused.message)
             assertEquals(1, f.commands.size)
             assertEquals(ConnectionStatus.Connected, f.client.state.value.connection)
         }
@@ -301,7 +302,23 @@ class ThreadResumeForkSessionTest {
             f.connect(); f.select { it.runResume != null }
             f.message = Reply.Reject
             val refused = failure { f.client.resumeThread(parent, "r1") }
-            assertTrue(refused is RunCommandRefused); assertEquals("Command rejected", refused.message)
+            assertTrue(refused is RunCommandRefused); assertEquals("Another turn is running", refused.message)
+        }
+    }
+
+    @Test fun aRefusalWithoutAUserFacingReasonKeepsTheGeneralError() = runBlocking<Unit> {
+        listOf(
+            """{"_tag":"OrchestrationV2DispatchCommandError","message":"Failed to dispatch orchestration V2 command"}""",
+            """{"_tag":"SomethingElse","message":"internal","detail":"internal"}""",
+        ).forEach { rejection ->
+            Fixture(failedSetup).use { f ->
+                f.connect(); f.selectFailedSetup()
+                f.rejection = rejection; f.retry = Reply.Reject
+                val refused = failure { f.client.retryWorkspacePreparation("env", retry) }
+                assertFalse(refused is RunCommandRefused)
+                assertFalse(refused.message.orEmpty().contains("internal"))
+                assertFalse(refused.message.orEmpty().contains("orchestration V2"))
+            }
         }
     }
 

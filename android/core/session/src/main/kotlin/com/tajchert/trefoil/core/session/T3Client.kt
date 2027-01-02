@@ -4894,7 +4894,7 @@ class T3Client(
     }
     /** A refusal of [send] that says why is thrown as [RunCommandRefused]; every other failure passes through. */
     private suspend fun refusedWithReason(send: suspend () -> Unit) = try { send() } catch (error: IllegalStateException) {
-        throw (error.cause as? ServerRejected)?.let { refusalReason(it.error) }?.let(::RunCommandRefused) ?: error
+        throw (error.cause as? ServerRejected)?.let { runRefusalReason(it.error) }?.let(::RunCommandRefused) ?: error
     }
     private suspend fun releaseQueueAfterResume(epoch: Long, threadId: String) {
         val payload = synchronized(lifecycleLock) {
