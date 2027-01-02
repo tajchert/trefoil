@@ -115,6 +115,20 @@ fun ThreadList_Captain_Dark() {
     PinnedTheme(darkTheme = true) { ThreadList(ScreenshotFixtures.connectedState(captainThreads()), select = {}, create = {}) }
 }
 
+/** A finished thread stays in Working while its side chat (which has no row) runs; its row still says what the thread itself does. */
+private fun sideChatThreads() = listOf(
+    ScreenshotFixtures.thread("t-recent", "Tidy the release notes", updatedMinutesAgo = 2, latestMessage = "Notes are updated."),
+    ScreenshotFixtures.thread("t-parent", "Migrate the sync endpoint", status = "completed", updatedMinutesAgo = 5, latestMessage = "The handler is in place.", branch = "feat/sync"),
+    ScreenshotFixtures.thread("t-side", "Side chat", status = "running", updatedMinutesAgo = 1).copy(parentThreadId = "t-parent", relationshipToParent = "fork", sideChat = true),
+)
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 420)
+@Composable
+fun ThreadList_WorkingSideChat_Light() {
+    PinnedTheme(darkTheme = false) { ThreadList(ScreenshotFixtures.connectedState(sideChatThreads()), select = {}, create = {}) }
+}
+
 /** Unsent prompts: a "Drafts" block above the threads, and a thread with an unsent reply shows a pencil "Draft:" preview. */
 private fun draftsUi(): ComposerDraftUi {
     val env = ScreenshotFixtures.workstation.id

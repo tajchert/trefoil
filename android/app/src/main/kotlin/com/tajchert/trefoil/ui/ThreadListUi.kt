@@ -182,13 +182,23 @@ private fun threadIsSnoozed(thread: ThreadSummary, now: Long): Boolean {
     return true
 }
 
-internal fun threadIsWorking(thread: ThreadSummary): Boolean {
+/**
+ * T3 `hasWorkingSideChat`: the threads whose side chat is at work (or waits on its subagents). Side chats have no row, so
+ * read this from the full list, before [threadListRows] drops them.
+ */
+internal fun workingSideChatParents(threads: List<ThreadSummary>): Set<String> = threads.mapNotNullTo(HashSet()) {
+    it.parentThreadId?.takeIf { _ -> it.sideChat && !it.archived && it.archivedAt == null && it.deletedAt == null && threadIsWorking(it) }
+}
+
+/** [heldBySideChat]: a side chat of it works ([workingSideChatParents]), which counts while the thread has no state of its own. */
+internal fun threadIsWorking(thread: ThreadSummary, heldBySideChat: Boolean = false): Boolean {
     if (thread.pendingGuestMessageCount > 0) return false
     if (thread.pendingRequestKind != null && thread.pendingRequestKind != "auth_refresh" || thread.backgroundWorkNeedsUserAction || thread.pendingChildRequestKind != null) return false
     val status = if (thread.parkedOnBackgroundWork) "idle" else thread.activityRunStatus ?: thread.status
     val active = status in setOf("preparing", "queued", "starting", "running", "waiting", "working", "streaming")
     val idle = status == "idle" && !thread.hasUnseenPermissionDenial() && (thread.latestRunId != null || thread.activeProviderThreadId != null || thread.completionHeldBackgroundWork)
-    if (!active && !idle) return false
+    val held = heldBySideChat && !threadHasFailure(thread) && !thread.hasUnseenPermissionDenial()
+    if (!active && !idle && !held) return false
     val terminalRun = thread.latestRunId != null && thread.status !in setOf("preparing", "queued", "starting", "running", "waiting") && thread.activeRunId != thread.latestRunId
     return !(thread.interactionMode == "plan" && thread.hasActionableProposedPlan && terminalRun)
 }
@@ -241,14 +251,17 @@ private fun placeInboxGroups(groups: MutableMap<String, MutableList<ThreadSummar
     if (working.isNotEmpty()) groups["Working"] = working else groups.remove("Working")
 }
 
-internal fun threadShelves(threads: List<ThreadSummary>, now: Long = System.currentTimeMillis()): List<ThreadShelf> {
+/** [sideChatParents] must come from the full list when [threads] already went through [threadListRows]. */
+internal fun threadShelves(
+    threads: List<ThreadSummary>, now: Long = System.currentTimeMillis(), sideChatParents: Set<String> = workingSideChatParents(threads),
+): List<ThreadShelf> {
     val groups = threadListRows(threads).groupBy {
         when {
             it.archived || it.archivedAt != null -> "Archived"
             threadIsSnoozed(it, now) -> "Snoozed"
             it.settledOverride == "settled" -> "Settled"
             it.pinnedAt != null -> "Pinned"
-            it.captain == null && threadIsWorking(it) -> "Working"
+            it.captain == null && threadIsWorking(it, it.id in sideChatParents) -> "Working"
             else -> "Threads"
         }
     }.mapValuesTo(LinkedHashMap()) { it.value.toMutableList() }
@@ -293,7 +306,7 @@ internal fun threadNeedsYou(thread: ThreadSummary): Boolean = threadIndicator(th
  * reply are pulled up into "Needs you"; the inbox shelf ("Threads") is presented as "Recent"; Settled and
  * Archived fold into expandable rows. Settled and snoozed threads are never pulled up.
  */
-internal fun threadSections(shelves: List<ThreadShelf>, filter: ThreadFilter = ThreadFilter.All): List<ThreadSection> {
+internal fun threadSections(shelves: List<ThreadShelf>, filter: ThreadFilter = ThreadFilter.All, sideChatParents: Set<String> = emptySet()): List<ThreadSection> {
     val shelf = shelves.associate { it.title to it.threads }
     val pinned = shelf["Pinned"].orEmpty()
     val working = shelf["Working"].orEmpty()
@@ -306,7 +319,7 @@ internal fun threadSections(shelves: List<ThreadShelf>, filter: ThreadFilter = T
     fun open(rows: List<ThreadSummary>, excludedIds: Set<String>) = adjacentGroupMembers(rows.filter { it.id !in excludedIds })
     val sections = when (filter) {
         ThreadFilter.NeedsYou -> listOf(ThreadSection("Needs you", needs))
-        ThreadFilter.Working -> listOf(ThreadSection("Working", adjacentGroupMembers((open(pinned, needIds) + open(working, needIds)).filter { it.captain == null && threadIsWorking(it) })))
+        ThreadFilter.Working -> listOf(ThreadSection("Working", adjacentGroupMembers((open(pinned, needIds) + open(working, needIds)).filter { it.captain == null && threadIsWorking(it, it.id in sideChatParents) })))
         ThreadFilter.All -> listOf(
             ThreadSection("Needs you", allNeeds), ThreadSection("Pinned", open(pinned, allNeedIds)), ThreadSection("Working", open(working, allNeedIds)),
             ThreadSection("Recent", open(inbox, allNeedIds)), ThreadSection("Snoozed", shelf["Snoozed"].orEmpty()),
@@ -334,10 +347,10 @@ internal fun olderSettledSections(sections: List<ThreadSection>, older: OlderSet
     return withSettled.filter { it.threads.isNotEmpty() || (it.title == "Settled" && more) }
 }
 
-internal fun threadFilterCounts(shelves: List<ThreadShelf>): Map<ThreadFilter, Int> = mapOf(
+internal fun threadFilterCounts(shelves: List<ThreadShelf>, sideChatParents: Set<String> = emptySet()): Map<ThreadFilter, Int> = mapOf(
     ThreadFilter.All to shelves.filter { it.title != "Archived" }.sumOf { it.threads.size },
     ThreadFilter.NeedsYou to threadSections(shelves, ThreadFilter.NeedsYou).sumOf { it.threads.size },
-    ThreadFilter.Working to threadSections(shelves, ThreadFilter.Working).sumOf { it.threads.size },
+    ThreadFilter.Working to threadSections(shelves, ThreadFilter.Working, sideChatParents).sumOf { it.threads.size },
 )
 
 /** Everything the thread list's rows, shelves and chip counts derive from (besides drafts). */
@@ -352,7 +365,11 @@ internal data class ThreadListInputs(
 internal val ThreadListInputs.rowKey: ThreadListInputs get() = copy(now = 0L, filter = ThreadFilter.All)
 
 /** The clock-free half of the model: rows for the machine and project, searched, plus the slim shell's older counts. */
-internal data class SearchedThreadRows(val filtered: List<ThreadSummary>, val olderUnloaded: Int, val olderHidden: Int, val liveTiming: Boolean)
+internal data class SearchedThreadRows(
+    val filtered: List<ThreadSummary>, val olderUnloaded: Int, val olderHidden: Int, val liveTiming: Boolean,
+    /** [workingSideChatParents] of the unfiltered threads: [filtered] no longer holds the side chats. */
+    val sideChatParents: Set<String> = emptySet(),
+)
 
 /** The derived thread list: what [ThreadList] shows, and the [inputs] it was derived for (older than the current ones while a large shell recomputes). */
 internal data class ThreadListModel(
@@ -395,7 +412,7 @@ internal fun searchedThreadRows(inputs: ThreadListInputs): SearchedThreadRows = 
         (threadIndicator(thread).kind == "working" && threadWorkStartedAt(thread) != null) ||
             (threadIndicator(thread).kind == "waiting" && validThreadInstant(thread.latestRunCompletedAt) != null)
     }
-    SearchedThreadRows(filtered, olderUnloaded, olderHidden, liveTiming)
+    SearchedThreadRows(filtered, olderUnloaded, olderHidden, liveTiming, workingSideChatParents(threads))
 }
 
 /**
@@ -403,10 +420,10 @@ internal fun searchedThreadRows(inputs: ThreadListInputs): SearchedThreadRows = 
  * shelves at [ThreadListInputs.now], sections for the filter with the slim shell's Settled fitting, and the chip counts.
  */
 internal fun threadListModel(inputs: ThreadListInputs, rows: SearchedThreadRows = searchedThreadRows(inputs)): ThreadListModel = with(inputs) {
-    val shelves = threadShelves(rows.filtered, now)
-    val sections = olderSettledSections(threadSections(shelves, filter), older, projectId, threads, filter, query)
+    val shelves = threadShelves(rows.filtered, now, rows.sideChatParents)
+    val sections = olderSettledSections(threadSections(shelves, filter, rows.sideChatParents), older, projectId, threads, filter, query)
     // "All" also counts older settled threads still on the server (slim shells); the shelves hold only loaded rows.
-    val counts = threadFilterCounts(shelves).let { if (rows.olderUnloaded > 0 && query.isBlank()) it + (ThreadFilter.All to it.getValue(ThreadFilter.All) + rows.olderUnloaded) else it }
+    val counts = threadFilterCounts(shelves, rows.sideChatParents).let { if (rows.olderUnloaded > 0 && query.isBlank()) it + (ThreadFilter.All to it.getValue(ThreadFilter.All) + rows.olderUnloaded) else it }
     ThreadListModel(inputs, sections, rows.olderUnloaded, rows.olderHidden, counts, rows.liveTiming)
 }
 

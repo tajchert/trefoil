@@ -357,6 +357,46 @@ class ThreadPresentationTest {
         assertEquals("Threads", threadShelves(listOf(snoozed.copy(backgroundWorkUserActionAt = null)), now).single().title)
     }
 
+    @Test fun aWorkingSideChatKeepsItsFinishedParentInWorking() {
+        val parent = ThreadSummary("parent", "p", "Parent", "completed", latestRunId = "r1")
+        val other = parent.copy(id = "other")
+        val chat = ThreadSummary("chat", "p", "Chat", "running", activityRunStatus = "running", latestRunId = "r2", activeRunId = "r2",
+            parentThreadId = "parent", relationshipToParent = "fork", sideChat = true)
+        val finished = chat.copy(status = "completed", activityRunStatus = null, activeRunId = null)
+        fun works(parent: ThreadSummary, vararg chats: ThreadSummary): Boolean {
+            val threads = listOf(parent, other) + chats
+            val shelved = threadShelves(threads).firstOrNull { it.title == "Working" }?.threads.orEmpty().map { it.id }
+            val model = threadListModel(ThreadListInputs(threads, "env", emptyMap(), "p", "", ThreadFilter.Working, System.currentTimeMillis(), null))
+            assertEquals("The list, its filter and its count agree", shelved, model.sections.flatMap { it.threads }.map { it.id })
+            assertEquals(shelved.size, model.counts[ThreadFilter.Working])
+            assertFalse("other" in shelved)
+            return shelved == listOf("parent")
+        }
+        assertFalse(works(parent, finished))
+        assertTrue(works(parent, chat))
+        assertTrue("A thread that never ran", works(ThreadSummary("parent", "p", "Parent"), chat))
+        assertTrue("It waits on its subagents", works(parent, finished.copy(completionHeldBackgroundWork = true)))
+        assertEquals("The row still says what the thread itself does", threadIndicator(parent),
+            threadIndicator(threadShelves(listOf(parent, chat)).single().threads.single()))
+
+        // What needs the user still brings the parent back.
+        assertFalse(works(parent.copy(status = "failed"), chat))
+        assertFalse(works(parent.copy(latestRunPermissionDenied = true, latestRunCompletedAt = "2026-12-01T11:30:00Z"), chat))
+        assertFalse(works(parent.copy(pendingGuestMessageCount = 1), chat))
+        assertFalse(works(parent.copy(interactionMode = "plan", hasActionableProposedPlan = true), chat))
+        assertFalse(works(parent, chat, chat.copy(id = "asking", pendingRequestKind = "approval")))
+        assertFalse("An archived side chat holds nothing", works(parent, chat.copy(archivedAt = "2026-12-01T11:30:00Z")))
+        assertFalse("A captain never waits in Working", works(parent.copy(captain = com.tajchert.trefoil.core.model.ThreadCaptain("2026-12-01T11:30:00Z")), chat))
+    }
+
+    @Test fun theWorkingFilterKeepsAPinnedParentOfAWorkingSideChat() {
+        val parent = ThreadSummary("parent", "p", "Parent", "completed", latestRunId = "r1", pinnedAt = "2026-12-01T11:30:00Z")
+        val chat = ThreadSummary("chat", "p", "Chat", "running", parentThreadId = "parent", sideChat = true)
+        val model = threadListModel(ThreadListInputs(listOf(parent, chat), "env", emptyMap(), null, "", ThreadFilter.Working, System.currentTimeMillis(), null))
+        assertEquals(listOf("parent"), model.sections.single().threads.map { it.id })
+        assertEquals(1, model.counts[ThreadFilter.Working])
+    }
+
     @Test fun hiddenFinishedSubagentAndSideChatBackgroundWaitsPutParentInInput() {
         val parent = ThreadSummary("parent", "p", "Parent", "completed", completionHeldBackgroundWork = true)
         val child = ThreadSummary(
