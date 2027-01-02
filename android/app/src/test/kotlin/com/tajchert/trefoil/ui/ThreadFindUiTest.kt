@@ -104,6 +104,19 @@ class ThreadFindUiTest {
         assertEquals(1, pagesAsked)
     }
 
+    @Test fun aHitInARowTheCaptainHidesLoadsNothing() {
+        val at = "2026-01-02T10:00:00Z"
+        val rows = messages(5).map { it.copy(createdAt = at, createdBy = if (it.id == "u20") "agent" else "user".takeIf { _ -> it.role == "user" }) }
+        order = listOf("u20")
+        state.value = state.value.copy(messages = rows, threads = listOf(ThreadSummary("t", "p", "Captain", captain = ThreadCaptain("2026-01-01T10:00:00Z"))))
+        history.value = ThreadHistoryState("t", hasMore = true, cursorKey = 1)
+        show(ThreadSearchUi(findInThread = search, pendingThreadId = "t", pendingFind = PendingThreadFind("Prompt", ThreadFindStart("u20"))))
+        settle()
+        assertEquals(1, asked.size)
+        assertEquals(0, pagesAsked)
+        compose.onNodeWithText("Match not shown").assertIsDisplayed()
+    }
+
     @Test fun aPendingFindOpensInAThreadAlreadyOpenAndIsHandedOverOnce() {
         val opened = mutableStateOf(0)
         val ui = mutableStateOf(ThreadSearchUi(findInThread = search))

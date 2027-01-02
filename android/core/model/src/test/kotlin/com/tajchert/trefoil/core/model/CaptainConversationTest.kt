@@ -33,6 +33,30 @@ class CaptainConversationTest {
         assertEquals(listOf("old-reply", "old-report", "typed"), selectCaptainConversation(messages, emptyList(), captain).messages.map { it.id })
     }
 
+    @Test fun onlyATimeWrittenAnotherWayIsParsed() {
+        val parsed = mutableListOf<String>()
+        val promotion = PromotionTime.of("2026-01-01T10:00:00.000Z") { parsed += it; java.time.Instant.parse(it).toEpochMilli() }!!
+        parsed.clear()
+        assertEquals(listOf(true, false, false, false), listOf("2026-01-01T09:59:59.999Z", "2026-01-01T10:00:00.000Z", "2026-01-01T10:00:00.001Z", null).map(promotion::isAfter))
+        assertEquals(emptyList<String>(), parsed)
+        val others = listOf("2026-01-01T09:59:59Z", "2026-01-01T10:00:00.5Z", "2026-01-01T10:30:00+01:00")
+        assertEquals(listOf(true, false, true), others.map(promotion::isAfter))
+        assertEquals(others, parsed)
+    }
+
+    @Test fun timesCompareByTheMillisecond() {
+        val promotion = PromotionTime.of("2026-01-01T10:00:00.123900Z")!!
+        assertEquals(listOf(false, true), listOf("2026-01-01T10:00:00.123400Z", "2026-01-01T10:00:00.122999Z").map(promotion::isAfter))
+    }
+
+    @Test fun aRowIsHiddenOnlyWhenItIsLoadedAndTheCaptainLeavesItOut() {
+        val messages = listOf(ConversationMessage("report", "user", "x", createdAt = after, createdBy = "agent"), ConversationMessage("typed", "user", "x", createdAt = after, createdBy = "user"))
+        val activities = listOf(row("run", "command_execution"), row("old", "command_execution", at = before))
+        fun hidden(role: ThreadCaptain?) = listOf("report", "typed", "run", "old", "unloaded").filter { hiddenByCaptain(it, messages, activities, role) }
+        assertEquals(listOf("report", "run"), hidden(captain))
+        assertEquals(emptyList<String>(), hidden(null))
+    }
+
     @Test fun workIsHiddenOnlyAfterThePromotion() {
         assertEquals(listOf("old"), shown(row("old", "command_execution", at = before), row("new", "command_execution"),
             row("page", "dynamic_tool"), row("plan", "proposed_plan"), row("agent", "subagent"), row("wake", "notification"), row("result", "run_interrupt_result")))

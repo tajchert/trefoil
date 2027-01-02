@@ -15,7 +15,7 @@ import com.tajchert.trefoil.core.model.ToolActivity
  * Where the rows of an active turn go. [headerIndex] is the entry index the "Working for" header is inserted before
  * (null while idle), [orphanSubagents] are this turn's agents with no inline item in the timeline (rendered after the
  * entries), and [thinkingLabel] is the trailing live indicator (null when something else already shows liveness). Only a
- * captain's status line can stand there while nothing works: [working] is false then.
+ * captain's status line can stand there while a request waits for the user: [working] is false then.
  */
 internal data class LiveTurnLayout(val headerIndex: Int?, val orphanSubagents: List<Subagent>, val thinkingLabel: String?, val working: Boolean = true) {
     val activeLabel: String? get() = thinkingLabel?.takeIf { working }
@@ -27,14 +27,17 @@ internal fun openCaptain(state: ClientState, isDraft: Boolean): ThreadCaptain? =
 
 /**
  * A captain's work is hidden, so one status line stands for all of it: no "Working for" header and no agent rows. Null for
- * any other thread, which [liveTurnLayout] describes.
+ * any other thread, which [liveTurnLayout] describes. The captain's own status is often left from its last turn, so it stands
+ * only while the captain works or asks something.
  */
 internal fun captainLiveTurn(state: ClientState, captain: ThreadCaptain?, turnEnded: Boolean): LiveTurnLayout? {
     if (captain == null) return null
     val busy = if (state.activeRunId != null) !turnEnded
         else state.threads.find { it.id == state.selectedThreadId }?.activityRunStatus in liveRunStatuses
-    val working = busy && state.requests.isEmpty()
-    return LiveTurnLayout(null, emptyList(), captain.status?.takeIf { it.isNotBlank() } ?: if (working) "Working" else null, working)
+    val asking = state.requests.isNotEmpty()
+    val working = busy && !asking
+    val status = captain.status?.takeIf { it.isNotBlank() && (working || asking) }
+    return LiveTurnLayout(null, emptyList(), status ?: if (working) "Working" else null, working)
 }
 
 /** Nothing was ever said here. A captain whose loaded rows are all hidden has said something. */

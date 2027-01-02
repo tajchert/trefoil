@@ -662,8 +662,11 @@ internal fun Conversation(
     val historyRowShown = historyRow != null
     val firstVisibleIndex by remember { derivedStateOf { list.firstVisibleItemIndex.coerceAtMost(HISTORY_TRIGGER_ITEMS + 1) } }
     var autoLoadedKey by remember(history.threadId) { mutableStateOf<Int?>(null) }
+    val emptyPages = remember(history.threadId) { EmptyHistoryPages() }
     val latestLoadHistory by rememberUpdatedState(onLoadEarlierHistory)
     LaunchedEffect(historyRow, firstVisibleIndex, history.cursorKey) {
+        emptyPages.seen(history.cursorKey, entries.firstOrNull()?.key)
+        if (captain != null && emptyPages.limitReached) return@LaunchedEffect
         if (shouldAutoLoadHistory(historyRow, firstVisibleIndex, history.cursorKey, autoLoadedKey)) {
             autoLoadedKey = history.cursorKey
             latestLoadHistory()
@@ -683,8 +686,8 @@ internal fun Conversation(
         val anchor = list.layoutInfo.visibleItemsInfo.firstOrNull { item -> shown.any { it.key == item.key } } ?: return@SideEffect
         historyAnchorRestore(anchor.index, anchor.key, shown.map { it.key }, historyRowShown, liveHeaderAt)?.let { list.requestScrollToItem(it, -anchor.offset) }
     }
-    val onRetryHistory = remember { { latestLoadHistory() } }
-    RevealThreadFindHit(find.state, findReveal, state.selectedThreadId, entries, window, history, onRequestTurns = { turnWindow = turnWindow.reaching(turnCount, window, it) }, onLoadHistory = { latestLoadHistory() }) { entryId, position ->
+    val onRetryHistory = remember(emptyPages) { { emptyPages.reset(); latestLoadHistory() } }
+    RevealThreadFindHit(find.state, findReveal, state, captain, entries, window, history, onRequestTurns = { turnWindow = turnWindow.reaching(turnCount, window, it) }, onLoadHistory = { latestLoadHistory() }) { entryId, position ->
         following = false
         list.showForFind(shown, entryId, position, window.hasEarlier || historyRowShown, liveHeaderAt)
     }

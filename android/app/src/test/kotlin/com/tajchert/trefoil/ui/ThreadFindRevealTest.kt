@@ -43,6 +43,15 @@ class ThreadFindRevealTest {
         assertEquals(ThreadFindMove.Wait, move("old", history.copy(threadId = "other")))
     }
 
+    @Test fun aRowTheCaptainHidesIsGivenUpWithoutLoadingHistory() {
+        fun hidden(entries: List<ConversationEntry>, history: ThreadHistoryState = this.history) =
+            threadFindMove("report", entries, window, history, "t", null, false, hidden = true, reading = false)
+        assertEquals(ThreadFindMove.GiveUp(false), hidden(entries))
+        assertEquals("every loaded row is hidden", ThreadFindMove.GiveUp(false), hidden(emptyList()))
+        assertEquals(ThreadFindMove.GiveUp(false), hidden(entries, history.copy(load = HistoryLoadState.Loading)))
+        assertEquals("the hit is further up than the hidden rows", ThreadFindMove.LoadHistory, threadFindMove("old", emptyList(), window, history, "t", null, false, reading = false))
+    }
+
     @Test fun foldedWorkHoldsItsMessagesAndActivities() {
         val work = ConversationEntry.Work("r", listOf(message("inner", "assistant"), ConversationEntry.Activities(listOf(ToolActivity("plan", "Plan", kind = "proposed_plan")))), "Worked")
         assertTrue(work.holdsFindEntry("inner"))

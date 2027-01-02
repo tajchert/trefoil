@@ -81,18 +81,21 @@ internal fun threadFindListIndex(position: Int, earlierRow: Boolean, liveHeaderA
 /** Brings the current hit's row on screen, one [threadFindMove] per change of the timeline; [show] scrolls to a position of the window. */
 @Composable
 internal fun RevealThreadFindHit(
-    find: ThreadFindState, reveal: ThreadFindReveal, threadId: String?, entries: List<ConversationEntry>, window: TimelineWindow, history: ThreadHistoryState,
+    find: ThreadFindState, reveal: ThreadFindReveal, state: ClientState, captain: ThreadCaptain?, entries: List<ConversationEntry>, window: TimelineWindow, history: ThreadHistoryState,
     onRequestTurns: (Int) -> Unit, onLoadHistory: () -> Unit, show: suspend (entryId: String, position: Int) -> Unit,
 ) {
     if (!find.open) return
     DisposableEffect(reveal) { onDispose { reveal.stop() } }
     val entryId = find.match?.entryId?.takeIf { find.landed && find.status == ThreadFindStatus.Ready }
-    LaunchedEffect(reveal, find.navigation, entryId, entries, window, history, reveal.retries) {
+    val hidden = remember(entryId, state.messages, state.activities, captain?.promotedAt) { entryId != null && hiddenByCaptain(entryId, state.messages, state.activities, captain) }
+    // A captain's loaded rows can all be hidden; any other thread without a row is still being read.
+    val reading = entries.isEmpty() && (captain == null || (state.messages.isEmpty() && state.activities.isEmpty()))
+    LaunchedEffect(reveal, find.navigation, entryId, entries, window, history, reveal.retries, hidden, reading) {
         if (entryId == null) { reveal.stop(); return@LaunchedEffect }
         if (reveal.arrivedAt == find.navigation) return@LaunchedEffect
         reveal.begin(find.navigation)
         if (reveal.failed) return@LaunchedEffect
-        when (val move = threadFindMove(entryId, entries, window, history, threadId, reveal.requestedCursor, reveal.sawLoading)) {
+        when (val move = threadFindMove(entryId, entries, window, history, state.selectedThreadId, reveal.requestedCursor, reveal.sawLoading, hidden, reading)) {
             is ThreadFindMove.Scroll -> { reveal.scroll { show(entryId, move.position) }; reveal.arrived(find.navigation) }
             is ThreadFindMove.Widen -> onRequestTurns(move.turns)
             ThreadFindMove.LoadHistory -> { reveal.requested(history.cursorKey); onLoadHistory() }

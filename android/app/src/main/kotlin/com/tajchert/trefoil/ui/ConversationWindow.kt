@@ -130,6 +130,28 @@ internal fun historyRowState(window: TimelineWindow, history: ThreadHistoryState
 internal fun shouldAutoLoadHistory(row: HistoryRowState?, firstVisibleIndex: Int, cursorKey: Int, lastTriggeredKey: Int?): Boolean =
     row == HistoryRowState.Idle && firstVisibleIndex <= HISTORY_TRIGGER_ITEMS && lastTriggeredKey != cursorKey
 
+/** How many older pages in a row may load by themselves without showing anything; then the row waits for a tap. */
+internal const val MAX_EMPTY_HISTORY_PAGES = 5
+
+/**
+ * Counts the pages in a row that put nothing above the first entry. A captain's pages can hold only hidden rows, and the
+ * list then stays near its top, so without a limit one open would load the whole history.
+ */
+internal class EmptyHistoryPages {
+    private var cursorKey: Int? = null
+    private var firstEntry: String? = null
+    private var count = 0
+    val limitReached: Boolean get() = count >= MAX_EMPTY_HISTORY_PAGES
+
+    /** The timeline as it is at [cursorKey]; a new key means a page arrived. */
+    fun seen(cursorKey: Int, firstEntry: String?) {
+        if (cursorKey == this.cursorKey) return
+        count = if (this.cursorKey != null && firstEntry == this.firstEntry) count + 1 else 0
+        this.cursorKey = cursorKey; this.firstEntry = firstEntry
+    }
+    fun reset() { count = 0 }
+}
+
 /**
  * Where the row the reader was looking at (entry key [anchorKey]) sits in the list now, or null when it is gone.
  * [rowShown] counts the server-history row above the entries; [headerAt] is the entry index the "Working for" header

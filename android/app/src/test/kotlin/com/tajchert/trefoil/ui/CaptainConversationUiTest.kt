@@ -8,7 +8,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import com.tajchert.trefoil.core.model.*
 import org.junit.Assert.*
@@ -46,31 +48,52 @@ class CaptainConversationUiTest {
     @Test fun oneStatusLineStandsForTheHiddenWork() {
         assertNull("Other threads keep their own live rows", captainLiveTurn(state(null, "r"), null, false))
         assertEquals(LiveTurnLayout(null, emptyList(), "Reviewing two threads", working = true), captainLiveTurn(state(captain, "r"), captain, false))
-        assertEquals(LiveTurnLayout(null, emptyList(), "Reviewing two threads", working = false), captainLiveTurn(state(captain), captain, false))
+        val request = listOf(RuntimeRequest("q", "user_input", "Which one?"))
+        assertEquals(LiveTurnLayout(null, emptyList(), "Reviewing two threads", working = false), captainLiveTurn(state(captain).copy(requests = request), captain, false))
+        assertNull("An idle captain's status is from its last turn", captainLiveTurn(state(captain), captain, false)!!.thinkingLabel)
+        assertNull(captainLiveTurn(state(captain, "r"), captain, turnEnded = true)!!.thinkingLabel)
         val quiet = captain.copy(status = null)
         assertEquals("Working", captainLiveTurn(state(quiet, "r"), quiet, false)!!.thinkingLabel)
         assertEquals("Working", captainLiveTurn(state(quiet, activityRunStatus = "running"), quiet, false)!!.thinkingLabel)
         assertNull(captainLiveTurn(state(quiet, "r"), quiet, turnEnded = true)!!.thinkingLabel)
-        val asking = state(quiet, "r").copy(requests = listOf(RuntimeRequest("q", "user_input", "Which one?")))
+        val asking = state(quiet, "r").copy(requests = request)
         assertNull("The question says it", captainLiveTurn(asking, quiet, false)!!.thinkingLabel)
     }
 
-    /** A page can hold only hidden rows: the list does not change, so nothing but the new cursor asks for the next one. */
-    @Test fun olderPagesKeepLoadingWhileTheyAddNoVisibleRow() {
-        fun hidden(page: Int) = List(5) { ConversationMessage("h$page-$it", "assistant", "Hidden", createdAt = "2026-01-01T10:02:00Z", ordinal = -page * 10 + it) }
-        var shown by mutableStateOf(state(captain).copy(messages = hidden(0), activities = emptyList()))
+    private fun hidden(page: Int) = List(5) { ConversationMessage("h$page-$it", "assistant", "Hidden", createdAt = "2026-01-01T10:02:00Z", ordinal = -page * 10 + it) }
+    private val cursorsAsked = mutableListOf<Int>()
+
+    /** A thread of [pages] older pages, each answered at once with [page]. */
+    private fun showPaged(role: ThreadCaptain?, pages: Int, page: (Int) -> ClientState.() -> ClientState) {
+        var shown by mutableStateOf(state(role, "r").copy(messages = if (role == null) emptyList() else hidden(0), activities = emptyList()))
         var history by mutableStateOf(ThreadHistoryState(threadId = "t", supported = true, hasMore = true, cursorKey = 1))
-        var loads = 0
         compose.setContent { TrefoilTheme { Box(Modifier.size(390.dp, 844.dp)) { Conversation(shown, send = {}, interrupt = {}, respond = { _, _, _ -> }, history = history, onLoadEarlierHistory = {
-            loads++
-            val older = if (loads < 4) hidden(loads) else listOf(ConversationMessage("old", "user", "Before the promotion", createdAt = "2026-01-01T09:00:00Z", ordinal = -100))
-            shown = shown.copy(messages = older + shown.messages)
-            history = history.copy(cursorKey = history.cursorKey + 1, hasMore = loads < 4)
+            cursorsAsked += history.cursorKey
+            shown = page(cursorsAsked.size)(shown)
+            history = history.copy(cursorKey = history.cursorKey + 1, hasMore = cursorsAsked.size < pages)
         }) } } }
         compose.waitForIdle()
-        assertEquals(4, loads)
+    }
+
+    /**
+     * A page can hold only hidden rows: the list does not change, so nothing but the new cursor asks for the next one. The
+     * history here goes on for 30 pages, so only the limit ends the loading.
+     */
+    @Test fun olderPagesKeepLoadingWhileTheyAddNoVisibleRow() {
+        showPaged(captain, pages = 30) { page -> {
+            copy(messages = (if (page == 4) listOf(ConversationMessage("old", "user", "Before the promotion", createdAt = "2026-01-01T09:00:00Z", ordinal = -page * 10)) else hidden(page)) + messages)
+        } }
+        assertEquals("three hidden pages, one with a row, then five hidden ones", (1..9).toList(), cursorsAsked)
         compose.onNodeWithText("Before the promotion").assertIsDisplayed()
         compose.onNodeWithText("Reviewing two threads").assertIsDisplayed()
         compose.onNodeWithText("Nothing here yet").assertDoesNotExist()
+        compose.onNodeWithTag(LOAD_HISTORY_KEY).assertIsDisplayed().performClick()
+        compose.waitForIdle()
+        assertEquals("a tap starts the count over", (1..14).toList(), cursorsAsked)
+    }
+
+    @Test fun otherThreadsLoadPagesWithoutALimit() {
+        showPaged(null, pages = 8) { page -> { copy(activities = listOf(ToolActivity("k$page", "Checkpoint", kind = "checkpoint", ordinal = -page)) + activities) } }
+        assertEquals((1..8).toList(), cursorsAsked)
     }
 }

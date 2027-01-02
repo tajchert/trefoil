@@ -52,10 +52,12 @@ internal sealed interface ThreadFindMove {
 /**
  * Decides one step towards the row of [entryId]. [requested] is the history cursor Find already asked a page for and
  * [sawLoading] whether that load was seen running, so a load that ends without a new page is not asked for again.
+ * [hidden]: the row is loaded but the conversation never draws it (a captain's work), so no older page can bring it.
+ * [reading]: nothing of the thread is loaded yet.
  */
 internal fun threadFindMove(
     entryId: String, entries: List<ConversationEntry>, window: TimelineWindow, history: ThreadHistoryState, threadId: String?,
-    requested: Int?, sawLoading: Boolean,
+    requested: Int?, sawLoading: Boolean, hidden: Boolean = false, reading: Boolean = entries.isEmpty(),
 ): ThreadFindMove {
     val index = entries.indexOfFirst { it.holdsFindEntry(entryId) }
     if (index >= window.hiddenCount) return ThreadFindMove.Scroll(index - window.hiddenCount)
@@ -64,8 +66,9 @@ internal fun threadFindMove(
         val turn = starts.indexOfLast { it <= index }
         return ThreadFindMove.Widen(starts.size - turn.coerceAtLeast(0))
     }
+    if (hidden) return ThreadFindMove.GiveUp(false)
     // The thread itself is still being read.
-    if (entries.isEmpty() || history.threadId != threadId) return ThreadFindMove.Wait
+    if (reading || history.threadId != threadId) return ThreadFindMove.Wait
     return when (history.load) {
         HistoryLoadState.Loading -> ThreadFindMove.Wait
         // An error from before Find asked is worth one try.
