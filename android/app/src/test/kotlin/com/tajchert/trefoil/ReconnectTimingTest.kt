@@ -92,11 +92,11 @@ class ReconnectTimingTest {
 
     private var realAt = System.nanoTime()
     /** Runs the main looper, its clock following the real one, until [done]. */
-    private fun follow(done: () -> Boolean) {
+    private fun follow(stuck: () -> String = { "" }, done: () -> Boolean) {
         val deadline = System.nanoTime() + Duration.ofSeconds(60).toNanos()
         realAt = System.nanoTime()
         while (!done()) {
-            assertTrue("Recovers within a minute", System.nanoTime() < deadline)
+            if (System.nanoTime() >= deadline) fail("Recovers within a minute ${stuck()}")
             Thread.sleep(2)
             val now = System.nanoTime(); val passed = (now - realAt) / 1_000_000
             realAt += passed * 1_000_000
@@ -115,7 +115,7 @@ class ReconnectTimingTest {
         (field("_environments").get(model) as MutableStateFlow<List<SavedEnvironment>>).value = listOf(environment)
         model.onDefaultNetwork(1)
         model.connect(environment)
-        follow { model.live() }
+        follow({ "connection=${model.state.value.connection} error=${model.state.value.error} shellLive=${model.state.value.shellLive} working=${model.working.value}" }) { model.live() }
         return model to environment
     }
     private fun TrefoilViewModel.live() = state.value.connection == ConnectionStatus.Connected && state.value.shellLive && !working.value
@@ -131,7 +131,7 @@ class ReconnectTimingTest {
         val before = host.upgrades
         val started = System.nanoTime()
         event()
-        follow { host.upgrades > before && live() }
+        follow({ "connection=${state.value.connection} error=${state.value.error} shellLive=${state.value.shellLive} working=${working.value} upgrades=$before->${host.upgrades}" }) { host.upgrades > before && live() }
         return (System.nanoTime() - started) / 1_000_000
     }
 

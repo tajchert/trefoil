@@ -1588,12 +1588,12 @@ class T3Client(
         catch (error: CancellationException) { throw error } catch (_: Exception) { false }
     }
 
-    /** Whether [read]'s descriptor is [environmentId]'s; the connect this check leads to may use it instead of its own ([CheckedDescriptors]). */
-    private suspend fun checkHost(environmentId: String, base: HttpUrl, read: suspend () -> JsonObject?): Boolean {
+    /** Whether [read]'s descriptor is [environmentId]'s; the connect this check leads to may use it instead of its own ([CheckedDescriptors]), unless [forwarded] by SSH. */
+    private suspend fun checkHost(environmentId: String, base: HttpUrl, forwarded: Boolean = false, read: suspend () -> JsonObject?): Boolean {
         val network = checkedDescriptors.network
         val answer = try { read()?.takeIf { it.string("environmentId") == environmentId } }
             catch (error: CancellationException) { throw error } catch (_: Exception) { null }
-        checkedDescriptors.remember(environmentId, base, answer, network)
+        checkedDescriptors.remember(environmentId, base, answer.takeUnless { forwarded }, network)
         return answer != null
     }
 
@@ -1656,17 +1656,17 @@ class T3Client(
         client: OkHttpClient = http, socketGraceMillis: () -> Long = { 0 },
     ): Boolean {
         val lost = "Connection stopped answering; any pending command outcome is uncertain. Reconnect to refresh."
-        data class Probe(val epoch: Long, val frames: Long, val base: HttpUrl?, val environment: SavedEnvironment?)
+        data class Probe(val epoch: Long, val frames: Long, val base: HttpUrl?, val environment: SavedEnvironment?, val forwarded: Boolean)
         val probe = synchronized(lifecycleLock) {
             if (socket == null || state.value.connection != ConnectionStatus.Connected) return false
             val epoch = generation; val frames = inboundFrames.value
             if (socket?.send(EffectRpc.signal("Ping").toString()) != true) { fail(epoch, lost); return false }
-            Probe(epoch, frames, activeBase, state.value.environment)
+            Probe(epoch, frames, activeBase, state.value.environment, state.value.activeRoute?.kind == RouteKind.Ssh)
         }
         val pingedAt = System.nanoTime()
         fun answered() = inboundFrames.value != probe.frames
         suspend fun hostAnswers(base: HttpUrl, environmentId: String): Boolean =
-            checkHost(environmentId, base) { withTimeoutOrNull(HOST_CHECK_LIMIT_MS) { descriptor(base, HOST_CHECK_LIMIT_MS, enqueued = true, client = client) } }
+            checkHost(environmentId, base, probe.forwarded && base == probe.base) { withTimeoutOrNull(HOST_CHECK_LIMIT_MS) { descriptor(base, HOST_CHECK_LIMIT_MS, enqueued = true, client = client) } }
         suspend fun hostAnswersInTime(base: HttpUrl, environmentId: String): Boolean {
             if (hostAnswers(base, environmentId)) return true
             for (wait in recheckAfterMillis) { delay(wait); if (hostAnswers(base, environmentId)) return true }
