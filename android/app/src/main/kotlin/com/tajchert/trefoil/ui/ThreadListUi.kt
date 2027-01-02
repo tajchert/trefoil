@@ -215,7 +215,8 @@ private fun placeInboxGroups(groups: MutableMap<String, MutableList<ThreadSummar
     if (pinnedGroups.isEmpty() && workingGroups.isEmpty()) return
     for (thread in active + working) {
         val groupId = thread.group?.id ?: continue
-        if (threadNeedsGroupAttention(thread)) workingGroups.remove(groupId)
+        // A captain is always at work and never waits in Working, so neither does its group.
+        if (threadNeedsGroupAttention(thread) || thread.captain != null) workingGroups.remove(groupId)
     }
     val buckets = listOf(pinned, active, working)
     val snapshot = buckets.map { it.toList().also { _ -> it.clear() } }
@@ -243,7 +244,7 @@ internal fun threadShelves(threads: List<ThreadSummary>, now: Long = System.curr
             threadIsSnoozed(it, now) -> "Snoozed"
             it.settledOverride == "settled" -> "Settled"
             it.pinnedAt != null -> "Pinned"
-            threadIsWorking(it) -> "Working"
+            it.captain == null && threadIsWorking(it) -> "Working"
             else -> "Threads"
         }
     }.mapValuesTo(LinkedHashMap()) { it.value.toMutableList() }
@@ -256,12 +257,22 @@ internal fun threadShelves(threads: List<ThreadSummary>, now: Long = System.curr
                 "Working" -> maxOf(timestamp(if (it.latestUserAuthoredMessageAtPresent || it.latestUserAuthoredMessageAt != null) it.latestUserAuthoredMessageAt else it.latestRunRequestedAt), timestamp(it.createdAt))
                 "Settled" -> parsedTimestamp(it.settledAt) ?: listOfNotNull(parsedTimestamp(it.latestUserMessageAt), parsedTimestamp(it.latestRunRequestedAt), parsedTimestamp(it.latestRunStartedAt), parsedTimestamp(it.latestRunCompletedAt)).maxOrNull() ?: timestamp(it.updatedAt)
                 "Snoozed" -> -timestamp(it.snoozedUntil)
-                "Threads" -> maxOf(timestamp(it.createdAt), timestamp(it.unsettledAt), timestamp(it.latestRunRequestedAt), timestamp(it.latestRunCompletedAt))
+                // Every report from its threads wakes a captain, so its runs are not returns and never move it.
+                "Threads" -> if (it.captain != null) maxOf(timestamp(it.createdAt), timestamp(it.unsettledAt))
+                    else maxOf(timestamp(it.createdAt), timestamp(it.unsettledAt), timestamp(it.latestRunRequestedAt), timestamp(it.latestRunCompletedAt))
                 else -> timestamp(it.updatedAt)
             }
         }.thenBy { it.id })
-        ThreadShelf(title, adjacentGroupMembers(sorted))
+        val grouped = adjacentGroupMembers(sorted)
+        ThreadShelf(title, if (title == "Threads") captainsFirst(grouped) else grouped)
     }
+}
+
+/** T3 `captainsFirst`: captains lead the inbox. A captain in a group brings the group along. */
+private fun captainsFirst(threads: List<ThreadSummary>): List<ThreadSummary> {
+    val captainGroups = threads.filter { it.captain != null }.mapNotNullTo(HashSet()) { it.group?.id }
+    val (leading, rest) = threads.partition { it.captain != null || it.group?.id in captainGroups }
+    return leading + rest
 }
 
 

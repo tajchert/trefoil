@@ -253,6 +253,41 @@ class ThreadListUiTest {
         assertFalse("No rows: the loading placeholders instead", threadListUpdating(cached.copy(threads = emptyList(), connection = ConnectionStatus.Connecting)))
     }
 
+    /* ---------- Captains ---------- */
+
+    private fun captainRow(id: String, status: String = "completed", created: Int = 60, completed: Int? = null, captain: Boolean = false, group: String? = null) =
+        ThreadSummary(id, "backend", id, status, createdAt = ago(created.toLong()), updatedAt = ago(1), latestRunId = "r-$id",
+            latestRunCompletedAt = completed?.let { ago(it.toLong()) }, captain = if (captain) ThreadCaptain(ago(500)) else null,
+            group = group?.let { ThreadGroup(it, it) })
+    private fun shelfIds(vararg rows: ThreadSummary) = threadShelves(rows.toList(), now.toEpochMilli()).associate { shelf -> shelf.title to shelf.threads.map { it.id } }
+
+    @Test fun aWorkingCaptainStaysInThreadsAndLeadsThem() {
+        val captain = captainRow("captain", status = "running", created = 300, captain = true)
+        val busy = captainRow("busy", status = "running")
+        val done = captainRow("done", completed = 2)
+        assertEquals(mapOf("Threads" to listOf("captain", "done"), "Working" to listOf("busy")), shelfIds(done, busy, captain))
+        assertEquals(mapOf("Threads" to listOf("done"), "Working" to listOf("captain", "busy")).mapValues { it.value.toSet() },
+            shelfIds(done, busy, captain.copy(captain = null)).mapValues { it.value.toSet() })
+    }
+
+    @Test fun aCaptainKeepsItsGroupOutOfWorkingAndFirst() {
+        val captain = captainRow("captain", status = "running", created = 300, captain = true, group = "g")
+        val member = captainRow("member", status = "running", group = "g")
+        val done = captainRow("done", completed = 2)
+        val ids = shelfIds(done, member, captain)
+        assertEquals(setOf("Threads"), ids.keys)
+        assertEquals(listOf("member", "captain", "done"), ids["Threads"])
+    }
+
+    @Test fun aCaptainDoesNotMoveWhenItsThreadsReport() {
+        val older = captainRow("older", created = 90, captain = true)
+        val newer = captainRow("newer", created = 80, captain = true)
+        assertEquals(listOf("newer", "older"), shelfIds(older.copy(latestRunCompletedAt = ago(0)), newer)["Threads"])
+        assertEquals(listOf("older", "newer"), shelfIds(older.copy(unsettledAt = ago(0)), newer)["Threads"])
+        // Without the role a finished run still moves a thread up.
+        assertEquals(listOf("older", "newer"), shelfIds(older.copy(captain = null, latestRunCompletedAt = ago(0)), newer.copy(captain = null))["Threads"])
+    }
+
     /* ---------- Design renders (build/reports/ui/design-*.png) ---------- */
 
     private val now = Instant.now()
