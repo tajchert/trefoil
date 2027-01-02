@@ -715,6 +715,15 @@ class AgentAwarenessTest {
         assertEquals(setOf("c"), answered.clear)
     }
 
+    @Test fun aWorkerReportThatWakesACaptainDoesNotAlert() {
+        // The server marks a captain's run quiet unless it messaged the user.
+        val woken = captain.copy(status = "running", activityRunStatus = "running", latestRunId = "r2", latestRunCompletedAt = null)
+        val quiet = captain.copy(latestRunId = "r2", latestRunCompletedAt = at(8), latestRunQuiet = true, lastResultAt = at(1), lastVisitedAt = at(2))
+        val steps = run(5_000L to listOf(woken), 8_000L to listOf(quiet), 14_000L to listOf(quiet), start = baseline(listOf(captain)))
+        assertEquals(emptyList<Any>(), steps.flatMap { it.kinds() })
+        assertFalse(quiet.hasUnseenCompletion())
+    }
+
     @Test fun backgroundWaitUserWaitIdHelperSelectsNewestAndBreaksTiesByTaskId() {
         val undated = PendingBackgroundTask("alpha", "command", awaited = true, needsUserAction = true)
         val older = PendingBackgroundTask("dev", "command", awaited = true, needsUserAction = true, needsUserActionAt = "2026-09-04T12:00:10.000Z")
