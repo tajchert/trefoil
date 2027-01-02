@@ -36,13 +36,16 @@ internal fun activeThreadRun(projection: JsonObject): JsonObject? =
  * T3 `getUserQueuedThreadRuns` in `deriveThreadQueueWorkflowState` order: `queued` runs, without delegated-completion
  * and notification wakes, sorted by `queuePosition ?? ordinal` then `ordinal`. The text is the queued message's (a guest
  * message shows the guest's words), else [QUEUED_MESSAGE_FALLBACK]. [QueuedMessage.canSendNow] is [canSendQueuedNow].
+ * A captain's queue lists only what the user wrote: its threads' reports wake it on their own.
  */
 internal fun queuedMessages(projection: JsonObject, promotion: SteerPromotion? = steerPromotion(projection)): List<QueuedMessage> {
     val runs = projection.objects("runs").filter { it.string("status") == "queued" }
     if (runs.isEmpty()) return emptyList()
     val messages = projection.objects("messages")
     val automatic = messages.filter { it.present("delegatedCompletion") || it.present("notification") }.map { it.string("id") }.toSet()
-    return runs.filter { it.string("userMessageId") !in automatic }
+    val byUser = if (projection.obj("thread").present("captain"))
+        messages.filter { it.string("createdBy") == "user" }.map { it.string("id") }.toSet() else null
+    return runs.filter { run -> run.string("userMessageId").let { it !in automatic && (byUser == null || it in byUser) } }
         .sortedWith(compareBy<JsonObject>({ (it["queuePosition"] as? JsonPrimitive)?.intOrNull ?: it.runOrdinal() }, { it.runOrdinal() }))
         .map { run ->
             val messageId = run.string("userMessageId")

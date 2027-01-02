@@ -21,6 +21,26 @@ class ThreadQueueProjectionTest {
     "providerTurns":[{"runAttemptId":"a","status":"running"}],
     "visibleTurnItems":$items}""")
 
+  @Test fun captainQueueListsOnlyWhatTheUserWrote() {
+    fun ids(captain: String) = queuedMessages(projection("""{"thread":{"id":"t"$captain},"messages":[
+        {"id":"m-user","role":"user","text":"mine","createdBy":"user"},
+        {"id":"m-report","role":"user","text":"report","createdBy":"agent"},
+        {"id":"m-old","role":"user","text":"unattributed"},
+        {"id":"m-wake","role":"user","text":"done","createdBy":"user","delegatedCompletion":{"taskId":"x"}},
+        {"id":"m-note","role":"user","text":"note","createdBy":"user","notification":{"kind":"pr"}}],
+      "runs":[
+        {"id":"q-user","status":"queued","ordinal":1,"userMessageId":"m-user"},
+        {"id":"q-report","status":"queued","ordinal":2,"userMessageId":"m-report"},
+        {"id":"q-old","status":"queued","ordinal":3,"userMessageId":"m-old"},
+        {"id":"q-wake","status":"queued","ordinal":4,"userMessageId":"m-wake"},
+        {"id":"q-note","status":"queued","ordinal":5,"userMessageId":"m-note"},
+        {"id":"q-lost","status":"queued","ordinal":6,"userMessageId":"m-gone"}]}""")).map { it.runId }
+    assertEquals(listOf("q-user"), ids(""","captain":{"promotedAt":"2026-01-01T10:00:00Z"}"""))
+    val everyone = listOf("q-user", "q-report", "q-old", "q-lost")
+    assertEquals(everyone, ids(""))
+    assertEquals(everyone, ids(""","captain":null"""))
+  }
+
   @Test fun queuedMessagesFollowT3OrderTextAndWakeRules() {
     val value = projection("""{"messages":[
         {"id":"m-a","role":"user","text":"first"},
