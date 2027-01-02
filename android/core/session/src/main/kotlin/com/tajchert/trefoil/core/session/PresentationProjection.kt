@@ -68,8 +68,9 @@ internal fun runAttempts(projection: JsonObject): List<RunAttempt> = projection.
 /**
  * T3 `OrchestrationV2SubagentJson` records from the parent projection, in wire order. Statuses stay
  * raw; records without an id are dropped. Workflow member timestamps (epoch millis) are not kept.
+ * The threads a captain holds on other machines are added, and the tasks of those it gave back left out ([withLinkedThreads]).
  */
-internal fun subagents(projection: JsonObject): List<Subagent> = projection.objects("subagents").mapNotNull { value ->
+internal fun subagents(projection: JsonObject): List<Subagent> = withLinkedThreads(projection, projection.objects("subagents").mapNotNull { value ->
     val id = value.optionalText("id") ?: return@mapNotNull null
     val selection = value.obj("modelSelection")
     val remote = value["remoteChild"] as? JsonObject
@@ -82,7 +83,7 @@ internal fun subagents(projection: JsonObject): List<Subagent> = projection.obje
         remoteChild = remote?.let { child ->
             val environmentId = child.optionalText("environmentId"); val threadId = child.optionalText("threadId")
             if (environmentId == null || threadId == null) null
-            else SubagentRemoteChild(environmentId, threadId, child.string("label"), child.optionalText("title"))
+            else SubagentRemoteChild(environmentId, threadId, child.string("label"), child.optionalText("title"), child.optionalText("claimId"))
         },
         nativeTaskRef = nativeRef?.let { SubagentNativeTaskRef(it.optionalText("nativeId"), it.optionalText("strength") ?: "none") },
         prompt = value.string("prompt"), title = value.optionalText("title"), model = value.optionalText("model"),
@@ -101,6 +102,34 @@ internal fun subagents(projection: JsonObject): List<Subagent> = projection.obje
             })
         },
     )
+})
+
+/**
+ * T3 `withLinkedThreads`: the threads on other machines a captain took over are its own by its record (`linkedThreads`), not by
+ * their tasks: one that has done nothing for it yet has none, and one given back leaves its old ones.
+ */
+private fun withLinkedThreads(projection: JsonObject, subagents: List<Subagent>): List<Subagent> {
+    val thread = projection.obj("thread")
+    val held = thread.objects("linkedThreads").filter { it.optionalText("claimId") != null }
+    if (held.isEmpty() && subagents.none { it.remoteChild?.claimId != null }) return subagents
+    val heldIds = held.mapTo(HashSet()) { it.string("claimId") }
+    val rolledBack = projection.objects("runs").filter { it.string("status") == "rolled_back" }.mapTo(HashSet()) { it.string("id") }
+    val tasked = subagents.filter { it.runId == null || it.runId !in rolledBack }.mapNotNullTo(HashSet()) { it.remoteChild?.claimId }
+    return subagents.filter { task -> task.remoteChild?.claimId.let { it == null || it in heldIds } } + held.mapNotNull { claim ->
+        val claimId = claim.string("claimId").takeIf { it !in tasked } ?: return@mapNotNull null
+        val environmentId = claim.optionalText("environmentId") ?: return@mapNotNull null
+        val threadId = claim.optionalText("threadId") ?: return@mapNotNull null
+        val selection = claim.obj("modelSelection")
+        val title = claim.optionalText("title")
+        Subagent(
+            id = "linked-thread:$claimId", threadId = thread.string("id"), origin = "app_owned", driver = "remote",
+            providerInstanceId = selection.optionalText("instanceId"),
+            remoteChild = SubagentRemoteChild(environmentId, threadId, claim.string("label"), title, claimId),
+            prompt = title.orEmpty(), title = title, model = selection.optionalText("model"),
+            selectionInstanceId = selection.optionalText("instanceId"), selectionModel = selection.optionalText("model"),
+            selectionOptions = selectionOptions(selection), status = "completed", updatedAt = thread.optionalText("createdAt"),
+        )
+    }
 }
 
 /** `modelSelection.options` by option id; malformed entries are dropped. */

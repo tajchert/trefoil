@@ -585,6 +585,25 @@ class PresentationProjectionTest {
         assertFalse("remote tasks are not stopped from the parent row", remote.canStop)
     }
 
+    @Test fun aCaptainsHeldThreadsComeFromItsRecordNotTheirTasks() {
+        fun task(id: String, claim: String?, run: String = "run-1") = """{"id":"$id","threadId":"captain","runId":"$run","origin":"app_owned","status":"completed",
+            "remoteChild":{"environmentId":"env-2","threadId":"remote-$id","label":"Build box"${claim?.let { ""","claimId":"$it"""" }.orEmpty()}}}"""
+        fun claim(id: String) = """{"claimId":"$id","environmentId":"env-2","threadId":"remote-$id","label":"Build box","title":"Fix $id",
+            "modelSelection":{"instanceId":"codex","model":"gpt-5"}}"""
+        fun projection(linked: String) = fixture("""{"thread":{"id":"captain","createdAt":"2026-12-01T10:00:00.000Z"$linked},
+            "runs":[{"id":"run-1","status":"completed"},{"id":"run-0","status":"rolled_back"}],
+            "subagents":[${task("plain", null)},${task("held", "held")},${task("returned", "returned")},${task("undone", "undone", "run-0")}]}""")
+        val agents = subagents(projection(""","linkedThreads":[${claim("held")},${claim("untasked")},${claim("undone")},{"claimId":"broken"},{"threadId":"x"}]"""))
+        assertEquals(listOf("plain", "held", "undone", "linked-thread:untasked", "linked-thread:undone"), agents.map { it.id })
+        assertEquals("held", agents[1].remoteChild?.claimId); assertNull(agents[0].remoteChild?.claimId)
+        val row = agents[3]
+        assertEquals(SubagentRemoteChild("env-2", "remote-untasked", "Build box", "Fix untasked", "untasked"), row.remoteChild)
+        assertEquals("captain", row.threadId); assertNull(row.runId); assertEquals("completed", row.status); assertFalse(row.canStop)
+        assertEquals("Fix untasked", row.title); assertEquals("gpt-5", row.model); assertEquals("codex", row.providerInstanceId)
+        assertEquals("2026-12-01T10:00:00.000Z", row.updatedAt)
+        assertEquals("Given back, its tasks go too", listOf("plain"), subagents(projection("")).map { it.id })
+    }
+
     @Test fun subagentsMapWorkflowsAndTolerateMissingOrUnknownFields() {
         val agents = subagents(fixture("""{"subagents":[
           {"id":"node-flow","threadId":"parent","runId":null,"origin":"provider_native","driver":"claudeAgent","childThreadId":"coordinator",

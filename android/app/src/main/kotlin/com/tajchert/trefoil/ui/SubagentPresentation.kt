@@ -36,6 +36,9 @@ private val REASONING_EFFORT_OPTION_IDS = listOf("reasoningEffort", "effort", "r
 private const val PROMPT_TITLE_LIMIT = 80
 private const val DETAIL_LIMIT = 280
 
+/** A thread on another machine the captain took over: its own until given back, whichever turn last used it. */
+private val Subagent.isHeldThread: Boolean get() = remoteChild?.claimId != null
+
 private fun subagentOrderKey(subagent: Subagent): Long = validThreadInstant(subagent.startedAt ?: subagent.updatedAt) ?: 0L
 
 /**
@@ -94,7 +97,7 @@ internal fun subagentRoster(runs: List<ConversationRun>, subagents: List<Subagen
     }
     val latestStartedRunHasAgents = latestStartedRun != null && eligible.any { it.runId == latestStartedRun.id }
     val runId = activeRun?.id ?: if (latestStartedRunHasAgents) latestStartedRun?.id else latestUpdated.runId
-    val roster = onePerChildThread(eligible.filter { it.runId == runId || it.isActive || it.workflow != null })
+    val roster = onePerChildThread(eligible.filter { it.runId == runId || it.isActive || it.workflow != null || it.isHeldThread })
         .sortedWith(compareBy<Subagent> { !it.isActive }.thenBy { subagentOrderKey(it) }.thenBy { it.id })
     if (roster.isEmpty()) return null
     val live = roster.count { it.isActive }
@@ -105,8 +108,8 @@ internal fun subagentRoster(runs: List<ConversationRun>, subagents: List<Subagen
 /** Port of `resolveSubagentPillSegment`; null when the entry point should be hidden. */
 internal fun subagentPill(roster: SubagentRoster?): SubagentPill? {
     if (roster == null) return null
-    // Finished agents stay reachable until a later turn replaces them; workflows always stay reachable.
-    if (!roster.turnActive && !roster.latestTurn && roster.liveCount == 0 && roster.subagents.none { it.workflow != null }) return null
+    // Finished agents stay reachable until a later turn replaces them; workflows and threads a captain holds always stay reachable.
+    if (!roster.turnActive && !roster.latestTurn && roster.liveCount == 0 && roster.subagents.none { it.workflow != null || it.isHeldThread }) return null
     if (roster.liveCount > 0) {
         val (live, total) = workingAgentCounts(roster.subagents)
         return SubagentPill("$live/$total", "$live of $total agents working")

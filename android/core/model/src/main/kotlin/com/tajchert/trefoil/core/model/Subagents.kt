@@ -61,7 +61,8 @@ data class Subagent(
         )
 }
 
-data class SubagentRemoteChild(val environmentId: String, val threadId: String, val label: String, val title: String? = null)
+/** [claimId] is set on a user's thread a captain took over (T3 `linkedThreads`), not on a task it delegated. */
+data class SubagentRemoteChild(val environmentId: String, val threadId: String, val label: String, val title: String? = null, val claimId: String? = null)
 
 /** `strength` is `strong`, `weak` or `none`. */
 data class SubagentNativeTaskRef(val nativeId: String? = null, val strength: String = "none")

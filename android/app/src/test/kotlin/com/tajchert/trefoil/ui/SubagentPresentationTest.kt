@@ -147,6 +147,20 @@ class SubagentPresentationTest {
         assertEquals("Agents without a thread are never merged", 2, subagentRoster(listOf(active), listOf(plain, plain.copy(id = "y")))!!.subagents.size)
     }
 
+    @Test fun threadsACaptainHoldsStayListedAcrossTurns() {
+        fun held(id: String, runId: String?) = agent(id, "completed", runId, startedAt = null)
+            .copy(childThreadId = null, title = "Fix $id", model = "gpt-5", remoteChild = SubagentRemoteChild("env", "t-$id", "Mini", "Fix $id", "claim-$id"))
+        val agents = listOf(agent("old", "completed"), held("tasked", "run-1"), held("untasked", null))
+        // A later turn without agents, and one with its own.
+        val quiet = subagentRoster(listOf(finished, run("run-2", "running")), agents)
+        assertEquals(listOf("tasked", "untasked"), ids(quiet)); assertEquals("2 done", subagentPill(quiet)?.label)
+        val later = subagentRoster(listOf(finished, run("run-2", "completed")), agents)
+        assertNotNull("Reachable after the turn that used it", subagentPill(later)); assertTrue("untasked" in ids(later)!!)
+        val row = agentRows(quiet!!, emptyList(), emptyList(), 0L, canWrite = true).last()
+        assertEquals("Fix untasked", row.title); assertEquals("Mini", row.runsOn); assertEquals("gpt-5", row.modelLine); assertEquals("Completed", row.statusLabel)
+        assertFalse(row.canStop); assertNull(row.openThreadId)
+    }
+
     @Test fun settledChildrenMissingFromACompleteShellAreHidden() {
         val agents = listOf(agent("archived", "completed"), agent("kept", "completed"), agent("live"))
         assertEquals(listOf("live", "kept"), ids(subagentRoster(listOf(active), agents, setOf("child-kept"))))

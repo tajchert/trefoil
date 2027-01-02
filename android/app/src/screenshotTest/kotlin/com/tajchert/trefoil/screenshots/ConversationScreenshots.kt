@@ -56,12 +56,15 @@ import com.tajchert.trefoil.ui.WorkingTurnHeader
 import com.tajchert.trefoil.ui.subagentTimelineRow
 import com.tajchert.trefoil.ui.agentRows
 import com.tajchert.trefoil.ui.subagentPill
+import com.tajchert.trefoil.ui.subagentRoster
 import com.tajchert.trefoil.core.model.ClientState
 import com.tajchert.trefoil.core.model.CommandOutput
 import com.tajchert.trefoil.core.model.ConversationMessage
+import com.tajchert.trefoil.core.model.ConversationRun
 import com.tajchert.trefoil.core.model.ProviderRetry
 import com.tajchert.trefoil.core.model.RuntimeRequest
 import com.tajchert.trefoil.core.model.Subagent
+import com.tajchert.trefoil.core.model.SubagentRemoteChild
 import com.tajchert.trefoil.core.model.Question
 import com.tajchert.trefoil.core.model.ToolActivity
 import com.tajchert.trefoil.core.model.HistoryLoadState
@@ -588,6 +591,23 @@ fun ThreadAgentsSheet_Light() = AgentsSheet(dark = false)
 @Preview(showBackground = true, widthDp = 400, heightDp = 560, uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
 fun ThreadAgentsSheet_Dark() = AgentsSheet(dark = true)
+
+/** A captain's threads on other machines stay listed in a later turn, also one without a task yet. */
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 360)
+@Composable
+fun ThreadAgentsSheet_HeldThreads_Light() {
+    fun held(id: String, title: String, runId: String?) = Subagent(id, "t-chat", runId, "app_owned", "remote", title = title, model = "gpt-5", status = "completed",
+        remoteChild = SubagentRemoteChild("env-2", "t-$id", "Build box", title, "claim-$id"))
+    val task = Subagent("task", "t-chat", "run-2", "app_owned", "codex", childThreadId = "t-task", title = "Write the changelog", model = "gpt-5", status = "completed")
+    val runs = listOf(ConversationRun("run-1", "completed", ordinal = 1), ConversationRun("run-2", "running", ordinal = 2))
+    val roster = subagentRoster(runs, listOf(task, held("tasked", "Migrate the sync endpoint", "run-1"), held("untasked", "Fix the flaky login test", null)))!!
+    PinnedTheme(darkTheme = false) {
+        Surface(Modifier.fillMaxWidth(), color = com.tajchert.trefoil.ui.Tf.colors.sheet) {
+            ThreadAgentsSheetContent(agentRows(roster, providers = emptyList(), models = emptyList(), now = 0L, canWrite = true), onOpen = {}, onStop = {})
+        }
+    }
+}
 
 // ---------- Files ----------
 
