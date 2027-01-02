@@ -49,6 +49,20 @@ class ThreadHandoffTest {
         assertEquals("t2", row.handoff?.threadId)
     }
 
+    @Test fun shellRowsAndPatchesCarryTheCaptainRole() {
+        fun row(captain: String) = threadSummary(json("""{"id":"t","projectId":"p","title":"T"$captain}"""))
+        assertNull(row("").captain)
+        assertNull(row(""","captain":null""").captain)
+        assertNull("Malformed", row(""","captain":{"status":"Planning"}""").captain)
+        assertEquals(ThreadCaptain("2026-01-01T10:00:00Z"), row(""","captain":{"promotedAt":"2026-01-01T10:00:00Z","status":null,"later":1}""").captain)
+        val captain = row(""","captain":{"promotedAt":"2026-01-01T10:00:00Z","status":"Planning"}""")
+        assertEquals(ThreadCaptain("2026-01-01T10:00:00Z", "Planning"), captain.captain)
+        assertEquals("An omitted key keeps it", captain.captain, applyThreadSummaryPatch(captain, json("""{"title":"U"}""")).captain)
+        assertEquals("Reviewing", applyThreadSummaryPatch(captain, json("""{"captain":{"promotedAt":"2026-01-01T10:00:00Z","status":"Reviewing"}}""")).captain?.status)
+        assertNull("An explicit null ends the role", applyThreadSummaryPatch(captain, json("""{"captain":null}""")).captain)
+        assertEquals(captain.captain, applyThreadSummaryPatch(row(""), json("""{"captain":{"promotedAt":"2026-01-01T10:00:00Z","status":"Planning"}}""")).captain)
+    }
+
     @Test fun handoffRequestItemsBecomeTheirOwnActivity() {
         val projection = json("""{"thread":{"id":"t"},"visibleTurnItems":[
             {"position":1,"visibility":"local","item":{"id":"i1","threadId":"t","type":"handoff_request","environmentId":"b","label":"B","projectId":"p","handoffStatus":"pending"}},
