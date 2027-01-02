@@ -4,6 +4,7 @@ import com.tajchert.trefoil.core.model.EnvironmentRoute
 import com.tajchert.trefoil.core.model.RouteKind
 import kotlinx.coroutines.*
 import kotlinx.coroutines.selects.select
+import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl
 import java.util.concurrent.ConcurrentHashMap
 
@@ -53,6 +54,38 @@ internal class SilentRoutes {
     fun remove(environmentId: String, route: EnvironmentRoute) { silent -= environmentId to route.baseUrl }
     fun contains(environmentId: String, route: EnvironmentRoute): Boolean = (environmentId to route.baseUrl) in silent
     fun clear() = silent.clear()
+}
+
+/**
+ * Whether the address reaches the same machine on every network (T3 `routeKeepsItsHost`): TLS proves who answers, and
+ * loopback cannot move. Any other plain HTTP address, a tailnet one too, can belong to another machine after a switch.
+ */
+internal val HttpUrl.keepsItsHost: Boolean get() = isHttps || host in setOf("localhost", "127.0.0.1", "::1")
+
+/**
+ * Descriptors that a host check just read and found to be the saved machine's (T3 `rememberCheckedDescriptor` and
+ * `AttemptDescriptor`), so the connect the check leads to skips a round trip. The descriptor decides where the credential
+ * goes, so one is kept only for an address that [keepsItsHost], for its environment and exact origin, for one connect, for
+ * [limitMillis], and never past a network change. [nowMillis] must include time asleep.
+ */
+internal class CheckedDescriptors(private val nowMillis: () -> Long, private val limitMillis: Long = 1_000) {
+    class Checked(val descriptor: JsonObject, val network: Long, val at: Long)
+    private val checked = HashMap<Pair<String, String>, Checked>()
+    /** Counts network changes; read before the request whose answer goes to [remember]. */
+    @get:Synchronized var network = 0L
+        private set
+
+    /** Every check replaces what an older one left; [descriptor] is null when it failed or another machine answered. */
+    @Synchronized fun remember(environmentId: String, base: HttpUrl, descriptor: JsonObject?, network: Long) {
+        // Asked on a network the phone has left: it says nothing about this one.
+        if (network != this.network) return
+        val key = environmentId to base.origin
+        if (descriptor == null || !base.keepsItsHost) checked -= key
+        else checked[key] = Checked(descriptor, network, nowMillis())
+    }
+    @Synchronized fun take(environmentId: String, base: HttpUrl): Checked? = checked.remove(environmentId to base.origin)?.takeIf(::holds)
+    @Synchronized fun holds(check: Checked): Boolean = check.network == network && nowMillis() - check.at in 0..limitMillis
+    @Synchronized fun networkChanged() { network++; checked.clear() }
 }
 
 /**

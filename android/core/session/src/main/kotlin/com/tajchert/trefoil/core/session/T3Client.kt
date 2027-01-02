@@ -207,6 +207,7 @@ class T3Client(
     private val liveOrigins = LiveOrigins(elapsedMillis)
     private val evictionMutex = Mutex()
     private val silentRoutes = SilentRoutes()
+    private val checkedDescriptors = CheckedDescriptors(elapsedMillis)
     @Volatile private var socket: WebSocket? = null
     /** The live socket's Ack batching (`?ackWindow`); replaced with each socket. Guarded by [lifecycleLock]. */
     private var chunkAcks = ChunkAcks()
@@ -750,9 +751,10 @@ class T3Client(
     /**
      * A route whose descriptor answered as the saved machine, with what the connect needs from that descriptor.
      * [ackWindow]: `capabilities.wsAckWindow`, resolved by [ChunkAcks.resolve] (1 when absent). [slimShell]: see
-     * [slimShellSupported]. [shellOrigin]: see [descriptorShellOrigin].
+     * [slimShellSupported]. [shellOrigin]: see [descriptorShellOrigin]. [reused]: the host check that read the descriptor;
+     * null when this connect did.
      */
-    private class VerifiedRoute(val base: HttpUrl, val ackWindow: Int, val slimShell: Boolean, val shellOrigin: ShellOrigin?)
+    private class VerifiedRoute(val base: HttpUrl, val ackWindow: Int, val slimShell: Boolean, val shellOrigin: ShellOrigin?, val reused: CheckedDescriptors.Checked?)
     /** A route's preflight that did not verify, with why ([ConnectFailure]). */
     private class RouteFailure(val kind: ConnectFailure, val error: Exception, val incompatible: Boolean = false)
     /** [selectRoute] found no usable route; [error] is the one reported (its message is kept), [kind] the typed reason. */
@@ -764,7 +766,7 @@ class T3Client(
         else -> ConnectFailure.Unreachable
     }
 
-    /** One route's preflight: a [VerifiedRoute] or a [RouteFailure]. */
+    /** One route's preflight: a [VerifiedRoute] or a [RouteFailure]. What a host check just read there stands in for its request ([CheckedDescriptors]). */
     private suspend fun askRoute(environment: SavedEnvironment, route: EnvironmentRoute): Any {
         val timeout = routeTimeoutMillis(route.kind)
         return try {
@@ -772,7 +774,9 @@ class T3Client(
                 catch (error: PairingException) { throw RouteSelectionFailed(ConnectFailure.UrlPolicy, error) }
             // OkHttp's call timeout cannot interrupt a DNS lookup; the coroutine timeout ends the wait regardless.
             var asked = false
-            val answer = withTimeoutOrNull(timeout) {
+            // An SSH forward listens on loopback but reaches another host, and its port may be another forward's by now.
+            val reused = if (route.kind == RouteKind.Ssh) null else checkedDescriptors.take(environment.id, base)
+            val answer = reused?.descriptor ?: withTimeoutOrNull(timeout) {
                 hedged(descriptorHedgeMillis) {
                     // The second one never takes another connection from before the silence.
                     if (asked) liveOrigins.failed(base)
@@ -784,7 +788,7 @@ class T3Client(
             // The saved machine itself answered: an incompatible server is the same server on every route (T3 `unsupported`).
             if (!supportsProtocol(answer)) throw RouteSelectionFailed(ConnectFailure.Identity, PairingException(UNSUPPORTED_PROTOCOL), incompatible = true)
             val slim = slimShellSupported(answer["capabilities"] as? JsonObject)
-            VerifiedRoute(base, ChunkAcks.resolve(answer.obj("capabilities")["wsAckWindow"]), slim, descriptorShellOrigin(environment.id, answer, slim))
+            VerifiedRoute(base, ChunkAcks.resolve(answer.obj("capabilities")["wsAckWindow"]), slim, descriptorShellOrigin(environment.id, answer, slim), reused)
         } catch (error: CancellationException) { throw error }
         catch (error: RouteSelectionFailed) { RouteFailure(error.kind, error.error, error.incompatible) }
         catch (error: Exception) { RouteFailure(preSessionKind(error), error) }
@@ -854,7 +858,13 @@ class T3Client(
             while (true) {
                 val index = preferredRoute(environment.id, routes, preflights, tried, settled, startedAt) { fartherAt.get() } ?: break
                 tried[index] = true
-                val verified = preflights.get(index) as VerifiedRoute
+                var verified = preflights.get(index) as VerifiedRoute
+                // A host check's answer that the wait for better routes or a network change made void is no proof any more.
+                if (verified.reused?.let(checkedDescriptors::holds) == false) {
+                    val again = askRoute(environment, routes[index])
+                    preflights.set(index, again)
+                    verified = again as? VerifiedRoute ?: continue
+                }
                 currentCoroutineContext().ensureActive()
                 if (epoch != generation) throw RouteSelectionFailed(ConnectFailure.Other, IllegalStateException("Connection was cancelled"))
                 // Identity verified: the bearer goes to this route only.
@@ -1571,14 +1581,23 @@ class T3Client(
         if (route.kind == RouteKind.Ssh || timeoutMillis <= 0) return false
         val base = try { url(route.baseUrl, allowInsecureHttp) } catch (_: PairingException) { return false }
         return try {
-            val answers = withTimeoutOrNull(timeoutMillis) { descriptor(base, timeoutMillis).string("environmentId") == environmentId } == true
+            val answers = checkHost(environmentId, base) { withTimeoutOrNull(timeoutMillis) { descriptor(base, timeoutMillis) } }
             if (answers) silentRoutes.remove(environmentId, route)
             answers
         }
         catch (error: CancellationException) { throw error } catch (_: Exception) { false }
     }
 
-    override fun networkChanged() = silentRoutes.clear()
+    /** Whether [read]'s descriptor is [environmentId]'s; the connect this check leads to may use it instead of its own ([CheckedDescriptors]). */
+    private suspend fun checkHost(environmentId: String, base: HttpUrl, read: suspend () -> JsonObject?): Boolean {
+        val network = checkedDescriptors.network
+        val answer = try { read()?.takeIf { it.string("environmentId") == environmentId } }
+            catch (error: CancellationException) { throw error } catch (_: Exception) { null }
+        checkedDescriptors.remember(environmentId, base, answer, network)
+        return answer != null
+    }
+
+    override fun networkChanged() { silentRoutes.clear(); checkedDescriptors.networkChanged() }
 
     /**
      * Counts every mutation from its first local check until its outcome: message send, interrupt, thread stop, queue changes, request response,
@@ -1646,9 +1665,8 @@ class T3Client(
         }
         val pingedAt = System.nanoTime()
         fun answered() = inboundFrames.value != probe.frames
-        suspend fun hostAnswers(base: HttpUrl, environmentId: String): Boolean = try {
-            withTimeoutOrNull(HOST_CHECK_LIMIT_MS) { descriptor(base, HOST_CHECK_LIMIT_MS, enqueued = true, client = client).string("environmentId") == environmentId } == true
-        } catch (error: CancellationException) { throw error } catch (_: Exception) { false }
+        suspend fun hostAnswers(base: HttpUrl, environmentId: String): Boolean =
+            checkHost(environmentId, base) { withTimeoutOrNull(HOST_CHECK_LIMIT_MS) { descriptor(base, HOST_CHECK_LIMIT_MS, enqueued = true, client = client) } }
         suspend fun hostAnswersInTime(base: HttpUrl, environmentId: String): Boolean {
             if (hostAnswers(base, environmentId)) return true
             for (wait in recheckAfterMillis) { delay(wait); if (hostAnswers(base, environmentId)) return true }

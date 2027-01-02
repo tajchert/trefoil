@@ -232,7 +232,8 @@ class RouteConnectTest {
         val lan = Host(descriptor = { if (gone.get()) noAnswer else json("""{"environmentId":"env-1","orchestrationProtocolVersion":2}""") })
         val tunnel = Host()
         val starts = HeadStarts()
-        val client = T3Client(scope, routeTimeoutMillis = { 30_000 }, headStartMillis = starts).also { clients += it }
+        val now = java.util.concurrent.atomic.AtomicLong()
+        val client = T3Client(scope, routeTimeoutMillis = { 30_000 }, headStartMillis = starts, elapsedMillis = now::get).also { clients += it }
         val routes = listOf(lan.route(RouteKind.Lan, RouteSource.Paired), tunnel.route(RouteKind.Tunnel))
         suspend fun connect(): Set<Boolean> { client.connect(environment(lan.url), routes); assertEquals(RouteKind.Tunnel, client.state.value.activeRoute?.kind); return starts.take() }
         assertEquals(setOf(false), connect())
@@ -242,7 +243,8 @@ class RouteConnectTest {
         assertEquals(setOf(true), connect())
         gone.set(false)
         assertTrue(client.preflight("env-1", routes.first(), allowInsecureHttp = false, timeoutMillis = 30_000))
-        gone.set(true)
+        // Later than a connect may still use what the preflight read.
+        gone.set(true); now.addAndGet(1_001)
         assertEquals("It answered since", setOf(false), connect())
         assertFalse(lan.tokenSent())
     }
