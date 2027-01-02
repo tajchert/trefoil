@@ -72,6 +72,12 @@ class AgentAwarenessTest {
         assertEquals(WaitingForApproval, phase(delegated.copy(status = "running", pendingRequestKind = "approval")))
     }
 
+    @Test fun aThreadACaptainTookOverStillReportsItsOutcome() {
+        val held = thread(status = "completed").copy(delegatedFrom = ThreadDelegatedFrom("laptop", "captain", "Captain", claimId = "claim-1"))
+        assertEquals(Completed, phase(held))
+        assertEquals(AwarenessPhase.Failed, phase(held.copy(status = "failed")))
+    }
+
     @Test fun stopRequestedCompletionIsSilent() {
         assertNull(phase(thread(status = "completed").copy(latestRunStopRequested = true)))
         assertEquals(AwarenessPhase.Failed, phase(thread(status = "failed").copy(latestRunStopRequested = true)))

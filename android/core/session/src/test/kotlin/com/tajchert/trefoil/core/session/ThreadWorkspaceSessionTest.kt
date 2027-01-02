@@ -27,6 +27,8 @@ class ThreadWorkspaceSessionTest {
         assertEquals(ThreadLinkOrigin("Laptop", "operate", adopted = false), row.linkOrigin)
         assertEquals(ThreadDelegatedFrom("e", "pt", "Parent"), row.delegatedFrom)
         assertTrue(row.isAwaitingAdoption)
+        assertEquals("A thread a captain took over", ThreadDelegatedFrom("e", "pt", "Parent", claimId = "c1"),
+            threadSummary(json("""{"id":"t","projectId":"p","title":"T","delegatedFrom":{"environmentId":"e","threadId":"pt","title":"Parent","claimId":"c1"}}""")).delegatedFrom)
         val adopted = threadSummary(json("""{"id":"t","projectId":"p","title":"T","linkOrigin":{"sessionId":"s","label":"L","adopted":true}}"""))
         assertTrue(adopted.linkOrigin!!.adopted)
         assertNull("MCP-launched threads store null", threadSummary(json("""{"id":"t","projectId":"p","title":"T","delegatedFrom":null}""")).delegatedFrom)

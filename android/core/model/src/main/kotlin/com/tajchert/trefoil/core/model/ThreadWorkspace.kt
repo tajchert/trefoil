@@ -10,9 +10,12 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class ThreadLinkOrigin(val label: String = "", val access: String? = null, val adopted: Boolean = false)
 
-/** T3 `delegatedFrom`: the linked environment's thread that delegated this one. */
+/**
+ * T3 `delegatedFrom`: the linked environment's thread that delegated this one. [claimId] is set when that thread is a
+ * captain that took this one over: it was the user's own.
+ */
 @Serializable
-data class ThreadDelegatedFrom(val environmentId: String, val threadId: String, val title: String = "")
+data class ThreadDelegatedFrom(val environmentId: String, val threadId: String, val title: String = "", val claimId: String? = null)
 
 /** T3 `ThreadWorkspaceDestination` for `threads.moveWorkspace`. */
 sealed interface ThreadWorkspaceTarget {

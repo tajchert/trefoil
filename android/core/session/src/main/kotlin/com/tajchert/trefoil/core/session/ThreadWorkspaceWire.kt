@@ -59,7 +59,8 @@ internal fun threadLinkOrigin(value: JsonElement?): ThreadLinkOrigin? {
 /** T3 `delegatedFrom`; null when absent or null (MCP-launched threads store `null`). A row missing its ids still counts as delegated. */
 internal fun threadDelegatedFrom(value: JsonElement?): ThreadDelegatedFrom? {
     val from = value as? JsonObject ?: return null
-    return ThreadDelegatedFrom(environmentId = from.text("environmentId").orEmpty(), threadId = from.text("threadId").orEmpty(), title = from.text("title").orEmpty())
+    return ThreadDelegatedFrom(environmentId = from.text("environmentId").orEmpty(), threadId = from.text("threadId").orEmpty(), title = from.text("title").orEmpty(),
+        claimId = from.text("claimId"))
 }
 
 /** Typed `threads.moveWorkspace` failures that mean the server refused; anything else (a defect) is an unknown outcome. */

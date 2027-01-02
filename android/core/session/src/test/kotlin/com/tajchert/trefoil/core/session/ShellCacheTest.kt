@@ -34,7 +34,7 @@ class ShellCacheTest {
             "CachedShellCursor" to CachedShellCursor.serializer().descriptor.elementNames.toList(),
             "CachedOlderSettled" to CachedOlderSettled.serializer().descriptor.elementNames.toList(),
         )
-        assertEquals("Bump ShellCacheCodec.VERSION when the persisted fields change", 17, ShellCacheCodec.VERSION)
+        assertEquals("Bump ShellCacheCodec.VERSION when the persisted fields change", 18, ShellCacheCodec.VERSION)
         assertEquals("Persisted fields changed: bump ShellCacheCodec.VERSION, then update this list", mapOf(
             "Project" to listOf("id", "title", "path", "isScratch", "repositoryKey"),
             "ThreadSummary" to listOf("id", "projectId", "title", "status", "createdAt", "updatedAt", "latestUserMessageAt",
@@ -118,6 +118,13 @@ class ShellCacheTest {
     @Test fun aFileFromBeforeSlimCursorsReadsAsNone() {
         val old = ShellCacheCodec.encode(shell)!!.decodeToString().replace("\"version\":${ShellCacheCodec.VERSION}", "\"version\":15")
         assertNull(ShellCacheCodec.decode(old.encodeToByteArray(), "env"))
+    }
+
+    @Test fun aFileFromBeforeClaimIdsReadsAsNone() {
+        val held = shell.copy(threads = listOf(threads[1].copy(delegatedFrom = com.tajchert.trefoil.core.model.ThreadDelegatedFrom("laptop", "captain", "Captain", "claim-1"))))
+        val encoded = ShellCacheCodec.encode(held)!!.decodeToString()
+        assertEquals("claim-1", ShellCacheCodec.decode(encoded.encodeToByteArray(), "env")!!.threads.single().delegatedFrom?.claimId)
+        assertNull(ShellCacheCodec.decode(encoded.replace("\"version\":${ShellCacheCodec.VERSION}", "\"version\":17").encodeToByteArray(), "env"))
     }
 
     @Test fun aChangedOlderCountIsWritten() = runBlocking {
