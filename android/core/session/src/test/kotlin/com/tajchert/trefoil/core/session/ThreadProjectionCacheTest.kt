@@ -14,6 +14,14 @@ class ThreadProjectionCacheTest {
     )
     private fun entry(rows: Int) = CachedThread(JsonObject(emptyMap()), presentation(rows))
 
+    @Test fun onlyAnOptionalMultiSelectMayBeAnsweredWithNothingChosen() {
+        val projection = Json.parseToJsonElement("""{"turnItems":[{"type":"user_input_request","requestId":"r","questions":[
+            {"id":"unsaid","question":"A","multiSelect":true},{"id":"optional","question":"B","multiSelect":true,"required":false},
+            {"id":"required","question":"C","multiSelect":true,"required":true},{"id":"single","question":"D"}]}],
+            "runtimeRequests":[{"id":"r","kind":"user_input","status":"pending","responseCapability":{"type":"live"}}]}""").jsonObject
+        assertEquals(listOf(true, true, false, false), threadPresentation(projection).requests.single().questions.map { it.emptyAllowed })
+    }
+
     @Test fun keepsTheMostRecentThreadsByCountLeastRecentlyUsedFirst() {
         val cache = ThreadProjectionCache(maxThreads = 3, maxRows = 1_000)
         listOf("a", "b", "c").forEach { cache.put("env" to it, entry(1)) }

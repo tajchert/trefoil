@@ -100,6 +100,20 @@ class PendingAnswerTest {
         assertTrue(PendingAnswerDraft().toggled(multi, "lint").resolves(multi))
     }
 
+    @Test fun anOptionalMultiSelectCanBeSentEmptyAndIsNotSkipped() {
+        // The wire said nothing about `required`.
+        val optional = multi.copy(emptyAllowed = true, minSelections = 2)
+        val request = RuntimeRequest("r", "Q", questions = listOf(pick, optional, free))
+        val answered = PendingAnswerDraft().toggled(pick, "main")
+        assertTrue(answered.isAnswered(optional))
+        assertEquals(1, answered.activeIndex(request))
+        assertTrue(PendingAnswerDraft().canSubmit(RuntimeRequest("r", "Q", questions = listOf(optional))))
+        assertEquals(emptyList<String>(), PendingAnswerDraft().payload(RuntimeRequest("r", "Q", questions = listOf(optional)))?.answers?.get("q3"))
+        // One choice under the minimum still blocks; taking it back leaves the question answered and passed.
+        assertFalse(answered.toggled(optional, "lint").resolves(optional))
+        assertEquals(2, answered.toggled(optional, "lint").toggled(optional, "lint").activeIndex(request))
+    }
+
     @Test fun moreThanMaxSelectionsBlocksEvenAnOptionalQuestion() {
         for (question in listOf(multi.copy(maxSelections = 2), multi.copy(maxSelections = 2, required = false))) {
             val request = RuntimeRequest("r", "Q", questions = listOf(question))

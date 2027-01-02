@@ -69,7 +69,7 @@ internal fun PendingAnswerDraft.isAnswered(question: Question): Boolean {
     if (usableCustom(question) != null) return true
     if (!question.required && question.options.isEmpty()) return true
     val chosen = validSelections(question)
-    return if (question.multiple) (chosen.isEmpty() && !question.required) || (chosen.isNotEmpty() && chosen.size >= (question.minSelections ?: 1) && !overLimit(question))
+    return if (question.multiple) (chosen.isEmpty() && (question.emptyAllowed || !question.required)) || (chosen.isNotEmpty() && chosen.size >= (question.minSelections ?: 1) && !overLimit(question))
         else chosen.isNotEmpty()
 }
 
@@ -84,7 +84,8 @@ internal fun PendingAnswerDraft.resolves(question: Question): Boolean = !overLim
 internal fun PendingAnswerDraft.activeIndex(request: RuntimeRequest): Int {
     val byId = request.questions.indexOfFirst { it.id == activeId }
     if (byId >= 0) return byId
-    return request.questions.indexOfFirst { !isAnswered(it) }.coerceAtLeast(0)
+    // An untouched multi-select that may be sent empty still gets its turn.
+    return request.questions.indexOfFirst { !isAnswered(it) || (it.emptyAllowed && it.id !in selections && it.id !in custom) }.coerceAtLeast(0)
 }
 
 internal fun PendingAnswerDraft.activeQuestion(request: RuntimeRequest): Question? = request.questions.getOrNull(activeIndex(request))
