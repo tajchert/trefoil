@@ -25,11 +25,14 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 private const val FRESH_THREAD_WAIT_MS = 3_000L
-/** After a route verifies, how long better-ranked routes still in flight may take to answer before it is chosen. */
+/** From the start of a connect, how long better-ranked routes may take to answer before a verified one is chosen without them. */
 internal const val ROUTE_HEAD_START_MS = 500L
 /** T3 `FAILED_ROUTE_RETRY_MS`: a route that failed at once is asked again after this, while the others are still silent. */
 private const val FAILED_ROUTE_RETRY_MS = 250L
-/** T3 `NEARBY_ROUTE_GRACE_MS`: the same wait when all of those routes were silent in the last connect ([SilentRoutes]). */
+/**
+ * T3 `NEARBY_ROUTE_GRACE_MS`: the same wait when all of those routes were silent in the last connect ([SilentRoutes]). Also
+ * what LAN routes still silent get once a farther direct route verified: a reachable LAN answers about as soon as that.
+ */
 internal const val SILENT_ROUTE_GRACE_MS = 100L
 internal fun routeHeadStartMillis(silentBefore: Boolean): Long = if (silentBefore) SILENT_ROUTE_GRACE_MS else ROUTE_HEAD_START_MS
 private const val LINK_STATE_TIMEOUT_MS = 5_000L
@@ -174,7 +177,7 @@ class T3Client(
     private val headerSocketPatienceMillis: Long = HEADER_SOCKET_PATIENCE_MS,
     /** How long a route's descriptor may stay silent before it is asked a second time ([hedged]); tests change it. */
     private val descriptorHedgeMillis: Long = 2_000,
-    /** How long a verified route waits for better-ranked ones, by whether all of those were silent before; tests change it. */
+    /** How long after its start a connect waits for better-ranked routes, by whether all of those were silent before; tests change it. */
     private val headStartMillis: (silentBefore: Boolean) -> Long = ::routeHeadStartMillis,
     /** How long a socket may stay silent after a network change once its host answered, by whether it is idle; tests change it. */
     private val networkChangeGraceMillis: (idle: Boolean) -> Long = ::networkChangeGraceMillis,
@@ -801,8 +804,9 @@ class T3Client(
     /**
      * Preflights [routes] concurrently: each passes the URL policy and must answer the credential-free descriptor as
      * `environment.id` within its kind's timeout before the bearer may go to it. The best-ranked verified route wins;
-     * once any route verifies, better-ranked routes still in flight get [headStartMillis] (within their own
-     * timeout) to answer before a worse one is chosen, and are remembered as silent when they do not. The token goes to the
+     * better-ranked routes still in flight have [headStartMillis] from the start (within their own timeout) to answer
+     * before a worse verified one is chosen (LAN routes at most [SILENT_ROUTE_GRACE_MS] once a Tailnet or public route
+     * verified; a tunnel's answer cuts nothing short), and are remembered as silent when they do not. The token goes to the
      * chosen route only. A route that is blocked, silent, failing or another machine is skipped (one that failed at once is
      * asked once more while the others are silent), and so is one whose session read fails or is refused without T3's verdict (a bare 401/403 may be a proxy guarding that route only: [ConnectFailure.Denied]); a host that
      * rejects the token itself (not authenticated, or a 401 with `credentialFailureReason`) stops, since the token belongs
@@ -817,9 +821,16 @@ class T3Client(
         // Per route: null while its preflight runs, then a [VerifiedRoute] or a [RouteFailure].
         val preflights = java.util.concurrent.atomic.AtomicReferenceArray<Any?>(routes.size)
         val settled = MutableStateFlow(0)
+        val startedAt = System.nanoTime()
+        // When the first direct route beyond the LAN verified.
+        val fartherAt = java.util.concurrent.atomic.AtomicReference<Long?>()
+        fun noteFarther(route: EnvironmentRoute, outcome: Any) {
+            if (outcome is VerifiedRoute && (route.kind == RouteKind.Tailnet || route.kind == RouteKind.Public)) fartherAt.compareAndSet(null, System.nanoTime())
+        }
         routes.forEachIndexed { index, route ->
             launch {
                 val outcome = askRoute(environment, route)
+                noteFarther(route, outcome)
                 preflights.set(index, outcome)
                 settled.update { it + 1 }
                 // Just after a network change a route can fail before the radio is ready for it. The failure is on record, so
@@ -829,7 +840,7 @@ class T3Client(
                 val others = routes.indices.filter { it != index }.map { preflights.get(it) }
                 if (others.any { it is VerifiedRoute } || others.none { it == null }) return@launch
                 val again = askRoute(environment, route)
-                if (again is VerifiedRoute) { preflights.set(index, again); settled.update { it + 1 } }
+                if (again is VerifiedRoute) { noteFarther(route, again); preflights.set(index, again); settled.update { it + 1 } }
             }
         }
         val failures = arrayOfNulls<Exception>(routes.size)
@@ -841,7 +852,7 @@ class T3Client(
         val incompatible = BooleanArray(routes.size)
         try {
             while (true) {
-                val index = preferredRoute(environment.id, routes, preflights, tried, settled) ?: break
+                val index = preferredRoute(environment.id, routes, preflights, tried, settled, startedAt) { fartherAt.get() } ?: break
                 tried[index] = true
                 val verified = preflights.get(index) as VerifiedRoute
                 currentCoroutineContext().ensureActive()
@@ -883,10 +894,9 @@ class T3Client(
 
     /**
      * The best-ranked untried route whose preflight verified, once no better-ranked untried route is still running or
-     * the head start since a verified answer is over; null when every untried route failed its preflight.
+     * their head start since [startedAt] is over (see [selectRoute]); null when every untried route failed its preflight.
      */
-    private suspend fun preferredRoute(environmentId: String, routes: List<EnvironmentRoute>, preflights: java.util.concurrent.atomic.AtomicReferenceArray<Any?>, tried: BooleanArray, settled: StateFlow<Int>): Int? {
-        var verifiedAt: Long? = null
+    private suspend fun preferredRoute(environmentId: String, routes: List<EnvironmentRoute>, preflights: java.util.concurrent.atomic.AtomicReferenceArray<Any?>, tried: BooleanArray, settled: StateFlow<Int>, startedAt: Long, fartherAt: () -> Long?): Int? {
         while (true) {
             val seen = settled.value
             val running = mutableListOf<EnvironmentRoute>()
@@ -901,9 +911,10 @@ class T3Client(
             if (running.isEmpty()) return verified.takeIf { it >= 0 }
             if (verified < 0) { settled.first { it != seen }; continue }
             val now = System.nanoTime()
-            val since = verifiedAt ?: now.also { verifiedAt = it }
-            val headStart = headStartMillis(running.all { silentRoutes.contains(environmentId, it) })
-            val remaining = headStart - java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(now - since)
+            fun left(millis: Long, since: Long) = millis - java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(now - since)
+            val headStart = left(headStartMillis(running.all { silentRoutes.contains(environmentId, it) }), startedAt)
+            val farther = if (running.all { it.kind == RouteKind.Lan }) fartherAt() else null
+            val remaining = if (farther == null) headStart else minOf(headStart, left(SILENT_ROUTE_GRACE_MS, farther))
             if (remaining <= 0 || withTimeoutOrNull(remaining) { settled.first { it != seen } } == null) {
                 running.forEach { silentRoutes.add(environmentId, it) }
                 return verified

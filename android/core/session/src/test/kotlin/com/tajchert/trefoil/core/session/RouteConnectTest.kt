@@ -14,6 +14,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.Timeout
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /** Multi-route connect, route hints and preflight against isolated fixture hosts (no real threads). */
@@ -159,6 +160,62 @@ class RouteConnectTest {
         assertEquals(RouteKind.Tunnel, client.state.value.activeRoute?.kind)
         delay(2_000)
         assertFalse("The cancelled loser never gets the token", lan.tokenSent())
+    }
+
+    private suspend fun T3Client.connectMillis(vararg routes: EnvironmentRoute): Long {
+        val started = System.nanoTime()
+        connect(environment(routes.first().baseUrl), routes.toList())
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+    }
+
+    /** The head start is far beyond the test's own limit, so ending at all means the farther route's answer cut it short. */
+    @Test fun aFartherDirectRouteCutsTheWaitForASilentLan() = runBlocking {
+        for (kind in listOf(RouteKind.Tailnet, RouteKind.Public)) {
+            val lan = Host(descriptor = { noAnswer }); val farther = Host()
+            val client = T3Client(scope, routeTimeoutMillis = { 600_000 }, headStartMillis = { 600_000 }).also { clients += it }
+            val elapsed = client.connectMillis(lan.route(RouteKind.Lan), farther.route(kind))
+            assertEquals(kind, client.state.value.activeRoute?.kind)
+            assertTrue("The LAN still gets its grace ($elapsed ms)", elapsed >= SILENT_ROUTE_GRACE_MS)
+            assertFalse(lan.tokenSent())
+        }
+    }
+
+    @Test fun aLanAnsweringWithinTheGraceStillWins() = runBlocking {
+        val fartherAnswered = CountDownLatch(1)
+        val lan = Host(descriptor = { fartherAnswered.await(); json("""{"environmentId":"env-1","orchestrationProtocolVersion":2}""") })
+        val tailnet = Host(descriptor = { fartherAnswered.countDown(); json("""{"environmentId":"env-1","orchestrationProtocolVersion":2}""") })
+        val client = T3Client(scope, routeTimeoutMillis = { 30_000 }).also { clients += it }
+        client.connectMillis(lan.route(RouteKind.Lan), tailnet.route(RouteKind.Tailnet))
+        assertEquals(RouteKind.Lan, client.state.value.activeRoute?.kind)
+        assertFalse(tailnet.tokenSent())
+    }
+
+    @Test fun aTunnelAnswerOrASilentTailnetKeepsTheWholeHeadStart() = runBlocking {
+        for ((better, answering) in listOf(RouteKind.Lan to RouteKind.Tunnel, RouteKind.Tailnet to RouteKind.Public)) {
+            val silent = Host(descriptor = { noAnswer }); val other = Host()
+            val client = T3Client(scope, routeTimeoutMillis = { 30_000 }, headStartMillis = { 1_000 }).also { clients += it }
+            val elapsed = client.connectMillis(silent.route(better), other.route(answering))
+            assertEquals(answering, client.state.value.activeRoute?.kind)
+            assertTrue("$better waited for only $elapsed ms", elapsed >= 1_000)
+        }
+    }
+
+    @Test fun theHeadStartCountsFromTheStartOfTheConnect() = runBlocking {
+        val silent = Host(descriptor = { noAnswer }); val tunnel = Host(descriptor = delayed("env-1", 1_500))
+        val client = T3Client(scope, routeTimeoutMillis = { 30_000 }, headStartMillis = { 1_500 }).also { clients += it }
+        val elapsed = client.connectMillis(silent.route(RouteKind.Lan), tunnel.route(RouteKind.Tunnel))
+        assertEquals(RouteKind.Tunnel, client.state.value.activeRoute?.kind)
+        assertTrue("No second head start after the tunnel's answer ($elapsed ms)", elapsed in 1_500 until 2_900)
+    }
+
+    @Test fun aLanCutShortIsRememberedAsSilent() = runBlocking {
+        val lan = Host(descriptor = { noAnswer }); val tailnet = Host()
+        val starts = HeadStarts(millis = 10_000)
+        val client = T3Client(scope, routeTimeoutMillis = { 30_000 }, headStartMillis = starts).also { clients += it }
+        client.connectMillis(lan.route(RouteKind.Lan), tailnet.route(RouteKind.Tailnet))
+        assertEquals(setOf(false), starts.take())
+        client.connectMillis(lan.route(RouteKind.Lan), tailnet.route(RouteKind.Tailnet))
+        assertEquals(setOf(true), starts.take())
     }
 
     /** The head starts a connect asked for: true when every better route still running was silent before. */
