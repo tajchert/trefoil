@@ -183,6 +183,8 @@ class WorkLogPresentationTest {
         assertEquals("Gave back a thread", workEntryLabel(call("t3_captain_thread", input = """{"action":"give_back","threadId":"a"}""")))
         assertEquals("Giving back a thread", liveWorkLabel(call("t3_captain_thread", "running", """{"args":{"action":"give_back"}}""")))
         assertEquals("Took over a thread", workEntryLabel(call("t3_captain_thread")))
+        assertEquals("Updated T3 thread metadata", workEntryLabel(call("t3_thread_captain_claim")))
+        assertEquals("Updating T3 thread metadata", liveWorkLabel(call("t3_thread_captain_claim", "running")))
     }
 
     @Test fun commandProgramNameSkipsNavigationEnvAndWrappers() {

@@ -346,6 +346,7 @@ private val t3Tools: Map<String, T3Tool> = buildMap {
     tool("run_scheduled_task_now", WorkAction.Other, "Run|Running|Requested a run of|a scheduled task")
     tool("message_user", WorkAction.Other, "Send|Sending|Sent|a message")
     tool("user_status_update", WorkAction.Other, "Update|Updating|Updated|its status")
+    tool("t3_thread_captain_claim", WorkAction.Other, "Update|Updating|Updated|T3 thread metadata")
     tool("t3_captain_thread", WorkAction.Other, "Take over|Taking over|Took over|a thread")
     tool("t3_captain_thread_give_back", WorkAction.Other, "Give back|Giving back|Gave back|a thread")
 }
