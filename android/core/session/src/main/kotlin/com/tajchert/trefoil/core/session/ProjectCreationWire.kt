@@ -75,6 +75,7 @@ internal fun addProjectConfig(config: JsonObject, settings: JsonObject? = config
         windowsHost = os == "windows" || os == "win32",
         cloneSupported = (environment?.get("capabilities") as? JsonObject)?.wireTrue("projectCloneTracking") == true,
         scratchSupported = scratchWorkspaceRoot(config) != null,
+        newProjectDestination = config.wireText("newProjectDestination"),
     )
 }
 
@@ -161,7 +162,8 @@ internal fun projectDeletePayload(commandId: String, projectId: String): JsonObj
     put("type", "project.delete"); put("commandId", commandId); put("projectId", projectId)
 }
 
-internal fun createNewProjectPayload(name: String): JsonObject = buildJsonObject { put("name", name) }
+/** `useProjectsFolder` asks for the user's projects folder (`newProjectDestination`); older servers ignore it and use `newProjectsRoot`. */
+internal fun createNewProjectPayload(name: String): JsonObject = buildJsonObject { put("name", name); put("useProjectsFolder", true) }
 
 /** `projects.createNew` reply; `commitError` is a non-blocking warning. */
 internal fun createdProject(reply: JsonElement): CreatedProject {

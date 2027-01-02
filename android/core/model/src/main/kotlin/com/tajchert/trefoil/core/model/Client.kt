@@ -357,10 +357,15 @@ fun ClientState.newThreadSettings(projectId: String?): NewThreadSettings {
  */
 private fun ClientState.isUnusedNewProject(projectId: String?): Boolean {
     if (projectId == null || projectDefaults[projectId]?.envMode != null) return false
-    val folder = projects.firstOrNull { it.id == projectId }?.path ?: return false
-    val root = addProjectConfig?.newProjectsRoot ?: return false
-    return AddProjectRules.isDirectChild(folder, root) && threads.none { it.projectId == projectId } && (olderSettled?.counts?.get(projectId) ?: 0) == 0
+    if (!projectId.startsWith(NAMED_PROJECT_ID_PREFIX)) {
+        val folder = projects.firstOrNull { it.id == projectId }?.path ?: return false
+        val root = addProjectConfig?.newProjectsRoot ?: return false
+        if (!AddProjectRules.isDirectChild(folder, root)) return false
+    }
+    return threads.none { it.projectId == projectId } && (olderSettled?.counts?.get(projectId) ?: 0) == 0
 }
+/** Ids the server gives projects made by name, which may sit outside `newProjectsRoot`. */
+private const val NAMED_PROJECT_ID_PREFIX = "named-project-"
 /** The scratch project is a plain folder, not a Git checkout: its threads never start in a worktree. */
 fun ClientState.isScratchProject(projectId: String?): Boolean = projects.any { it.id == projectId && it.isScratch }
 /** Resolved defaults a new thread starts with; see [newThreadSettings]. */

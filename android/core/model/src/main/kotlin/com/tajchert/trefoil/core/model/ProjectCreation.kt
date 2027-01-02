@@ -21,6 +21,8 @@ data class AddProjectConfig(
     val cloneSupported: Boolean,
     /** `ServerConfig.scratchWorkspaceRoot` is set: threads can start without a project (`projects.ensureScratch`). */
     val scratchSupported: Boolean = false,
+    /** `ServerConfig.newProjectDestination`: where a project made by name goes; older servers leave it out and use [newProjectsRoot]. */
+    val newProjectDestination: String? = null,
 )
 
 enum class ProviderAuth { Authenticated, Unauthenticated, Unknown }

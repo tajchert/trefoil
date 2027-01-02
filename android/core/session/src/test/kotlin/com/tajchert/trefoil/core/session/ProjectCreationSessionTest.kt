@@ -87,13 +87,16 @@ class ProjectCreationSessionTest {
         val bare = addProjectConfig(json("""{"newProjectsRoot":"","environment":{"platform":{"os":"darwin"},"capabilities":{"projectCloneTracking":"true"}}}"""))
         assertEquals(AddProjectConfig(null, "", false, emptyMap(), windowsHost = false, cloneSupported = false), bare)
         assertTrue(addProjectConfig(json("""{"environment":{"platform":{"os":"win32"}}}""")).windowsHost)
+        assertNull("Older servers", config.newProjectDestination)
+        val destination = addProjectConfig(json("""{"newProjectsRoot":"/data/projects","newProjectDestination":"/home/dev/code"}"""))
+        assertEquals("/home/dev/code", destination.newProjectDestination); assertEquals("/data/projects", destination.newProjectsRoot)
     }
 
     @Test fun payloads() {
         assertEquals(json("""{"type":"project.create","commandId":"c","projectId":"p","title":"app","workspaceRoot":"/w/app","createWorkspaceRootIfMissing":true,"defaultModelSelection":null}"""),
             projectCreatePayload("c", "p", "app", "/w/app"))
         assertEquals(json("""{"type":"project.delete","commandId":"c","projectId":"p"}"""), projectDeletePayload("c", "p"))
-        assertEquals(json("""{"name":"Demo"}"""), createNewProjectPayload("Demo"))
+        assertEquals(json("""{"name":"Demo","useProjectsFolder":true}"""), createNewProjectPayload("Demo"))
         assertEquals(json("""{"projectId":"p","title":"demo","createdAt":"t","remoteUrl":"https://x/y.git","destinationPath":"/d"}"""),
             projectCloneStartPayload("p", "demo", "t", "https://x/y.git", "/d"))
         assertEquals(json("""{"projectId":"p"}"""), projectClonePayload("p"))
@@ -336,7 +339,7 @@ class ProjectCreationSessionTest {
         Fixture().use { f ->
             f.connect()
             assertEquals(CreatedProject("p-new", "/home/dev/projects/demo"), f.client.createNewProject("env", " Demo "))
-            assertEquals(json("""{"name":"Demo"}"""), f.calls("projects.createNew").single())
+            assertEquals(json("""{"name":"Demo","useProjectsFolder":true}"""), f.calls("projects.createNew").single())
             val repo = RepositoryInfo("github", "octo/demo", "https://github.com/octo/demo.git", "git@github.com:octo/demo.git")
             val clone = f.client.startProjectClone("env", "https://github.com/octo/demo.git", "~/code/demo", "demo", repo)
             val sent = f.calls("projectClone.start").single()
@@ -410,6 +413,18 @@ class ProjectCreationSessionTest {
             assertTrue(f.client.discoverSourceControl("env").isEmpty())
             assertEquals("Missing scope", runCatching { f.client.browseDirectories("env", "/etc") }.exceptionOrNull()?.message)
             assertEquals(ConnectionStatus.Connected, f.client.state.value.connection)
+        }
+    }
+
+    @Test fun anUnusableProjectsFolderReachesTheUser() = runBlocking<Unit> {
+        Fixture().use { f ->
+            f.connect()
+            f.reply = { null }
+            f.failure = """[{"_tag":"Fail","error":{"_tag":"OrchestrationDispatchCommandError","message":"The projects folder /mnt/code is not available."}}]"""
+            val refused = runCatching { f.client.createNewProject("env", "Demo") }.exceptionOrNull()
+            assertTrue("$refused", refused is ProjectCreationRefused)
+            assertEquals("The projects folder /mnt/code is not available.", refused?.message)
+            assertEquals("Never replayed", 1, f.calls("projects.createNew").size)
         }
     }
 

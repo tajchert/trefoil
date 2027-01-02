@@ -32,6 +32,7 @@ import com.tajchert.trefoil.ui.addproject.AddProjectActions
 import com.tajchert.trefoil.ui.addproject.AddProjectBrowse
 import com.tajchert.trefoil.ui.addproject.AddProjectContent
 import com.tajchert.trefoil.ui.addproject.AddProjectFlow
+import com.tajchert.trefoil.ui.addproject.AddProjectNewStep
 import com.tajchert.trefoil.ui.addproject.AddProjectProviders
 import com.tajchert.trefoil.ui.addproject.AddProjectStep
 import com.tajchert.trefoil.ui.addproject.AlreadyAddedProject
@@ -150,6 +151,16 @@ private fun destinationFlow() = flow(AddProjectStep.Destination, "github").copy(
 
 @PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 500)
 @Composable fun AddProject_NewProject_Light() = Sheet(flow(AddProjectStep.NewProject))
+
+/** The user's projects folder, not the server's own (`newProjectsRoot`). */
+@PreviewTest @Preview(showBackground = true, widthDp = 400, heightDp = 260)
+@Composable fun AddProject_NewProjectDestination_Light() = Window(false) {
+    Surface(Modifier.fillMaxWidth(), color = Tf.colors.sheet, contentColor = Tf.colors.text) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            AddProjectNewStep(state(config.copy(newProjectDestination = "~/code")), flow(AddProjectStep.NewProject), actions, initialName = "Pinball stats")
+        }
+    }
+}
 
 // ---- Clone banner ----
 

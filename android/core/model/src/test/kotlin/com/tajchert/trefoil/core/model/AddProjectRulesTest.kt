@@ -170,6 +170,14 @@ class AddProjectRulesTest {
         assertEquals(ThreadEnvMode.Worktree, mode(state.copy(olderSettled = OlderSettledThreads("2026-01-01T00:00:00Z", 0, mapOf("p" to 1)))))
         assertEquals(ThreadEnvMode.Worktree, mode(state.copy(projectDefaults = mapOf("p" to NewThreadDefaults(envMode = ThreadEnvMode.Worktree)))))
         assertEquals(ThreadEnvMode.Worktree, mode(state.copy(addProjectConfig = null)))
+        // A project made by name in the user's own projects folder is known by its id alone.
+        val named = state.copy(projects = listOf(Project("named-project-1", "a", "/home/me/code/a")), addProjectConfig = null)
+        fun namedMode(value: ClientState) = value.newThreadSettings("named-project-1").envMode
+        assertEquals(ThreadEnvMode.Local, namedMode(named))
+        assertEquals(ThreadEnvMode.Worktree, namedMode(named.copy(threads = listOf(ThreadSummary("t", "named-project-1", "One")))))
+        assertEquals(ThreadEnvMode.Worktree, namedMode(named.copy(olderSettled = OlderSettledThreads("2026-01-01T00:00:00Z", 0, mapOf("named-project-1" to 1)))))
+        assertEquals(ThreadEnvMode.Worktree, namedMode(named.copy(projectDefaults = mapOf("named-project-1" to NewThreadDefaults(envMode = ThreadEnvMode.Worktree)))))
+        assertEquals("A repository the user added there", ThreadEnvMode.Worktree, mode(state.copy(projects = listOf(Project("p", "a", "/home/me/code/a")))))
         listOf("/data/projects", "/data/projects/a/nested", "/data/projects-old/a")
             .forEach { assertFalse(it, R.isDirectChild(it, "/data/projects")) }
         assertTrue(R.isDirectChild("c:/Data/Projects/a/", "C:\\data\\projects"))
