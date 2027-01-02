@@ -387,7 +387,7 @@ Follows T3 Code `7a93e6fa8d66` (nightly `0.1.19-nightly.20270101.7137`); the pre
 - **Model options:** `conflictsWith` is read, and options that cannot run together move to the nearest value that can.
 - **Files and diffs:** links to folders open the folder. `auto-imports.d.ts`, `*.gr.dart` and Flutter language files count as generated. Spaces around a workspace folder name are kept. Pasted clone commands may quote the address.
 
-Not ported: the session read beside the socket upgrade (one round trip, but it changes sign-in handling), `knownConfigDigest` (bytes only), the native OkHttp socket of #70523 (Trefoil already uses OkHttp), T3 Connect relay and many-machine launch work, and folder links ending in `/`.
+Not ported: the session read beside the socket upgrade (it saves one round trip; an attempt was dropped after review because falling back to the serial order left races in rollback and in revoked sign-ins), `knownConfigDigest` (bytes only), the native OkHttp socket of #70523 (Trefoil already uses OkHttp), T3 Connect relay and many-machine launch work, and folder links ending in `/`.
 
 ## Catch-up with T3 Code nightly 7146
 
