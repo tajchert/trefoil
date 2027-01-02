@@ -122,6 +122,12 @@ class MarkdownContentTest {
         assertEquals("![chart]()", inlinePlainText("![chart]()"))
     }
 
+    @Test(timeout = 2_000)
+    fun anUnclosedLinkBeforeALongBlankRunParsesInLinearTime() {
+        val text = "call f[i](" + " ".repeat(60_000) + "\nend"
+        assertTrue(inlinePlainText(text).startsWith("call f[i]("))
+    }
+
     @Test fun inlineCodeClosesOnABacktickRunOfTheSameLength() {
         assertEquals("a`b and `x`", inlinePlainText("``a`b`` and `` `x` ``"))
         assertEquals(" a ", inlinePlainText("`  a  `"))
