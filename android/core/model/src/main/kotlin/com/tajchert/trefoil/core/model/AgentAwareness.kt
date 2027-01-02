@@ -135,7 +135,7 @@ fun agentAlertStep(
         return AgentAlertStep(track, recheckAtMillis = due?.coerceAtLeast(now + STALE_RECHECK_MS))
     }
 
-    val children = waitingChildren(threads)
+    val children = waitingChildren(threads, track.alertedRequests.values.flatten().toSet())
     val requests = pendingRequests(threads)
     val phases = LinkedHashMap<String, AwarenessPhase>()
     val worked = HashSet<String>()
@@ -248,7 +248,7 @@ fun agentAlertStep(
  * during a run count as working. Alerts kept across a connection loss stay when they still apply, else they are cleared.
  */
 private fun adopt(track: AgentAlertTrack, threads: List<ThreadSummary>): Pair<AgentAlertTrack, Set<String>> {
-    val children = waitingChildren(threads)
+    val children = waitingChildren(threads, track.alertedRequests.values.flatten().toSet())
     val requests = pendingRequests(threads)
     val phases = LinkedHashMap<String, AwarenessPhase>()
     val attention = LinkedHashMap<String, AgentAttention>()
@@ -365,6 +365,49 @@ private fun ThreadSummary.subagentUserWait(): SubagentUserWait? {
     return null
 }
 
+/**
+ * T3 `subagentQuestion` for a captain's thread: a question to its captain, open while the run is live or, asked without
+ * waiting, after it. Answered by the captain first, so see [captainAnswerPending] and `captainMayAnswer`. [captain] is the
+ * thread's direct parent.
+ */
+fun ThreadSummary.asksCaptain(captain: ThreadSummary?): Boolean =
+    captain?.captain != null && captain.id == parentThreadId &&
+        relationshipToParent == "subagent" && !isProviderNativeSubagentThread() &&
+        pendingRequestKind == "user_input" && (activityRunStatus != null || pendingRequestBlocking == false)
+
+/**
+ * T3 `isAnsweringChildQuestion` for a captain, what the thread list holds a question back on: the captain is running or
+ * queued, or no run of it was requested or ended since [askedAt] and it is still to be woken.
+ */
+fun ThreadSummary.captainAnswerPending(askedAt: String?): Boolean {
+    val live = if (activityRunStatusPresent) activityRunStatus != null
+        else status in setOf("preparing", "starting", "running", "waiting")
+    if (live) return true
+    val asked = epochMillis(askedAt) ?: return false
+    fun since(value: String?) = epochMillis(value)?.let { it >= asked } == true
+    return status == "queued" || !(since(latestRunRequestedAt) || since(latestRunCompletedAt))
+}
+
+/**
+ * T3 `captainMayAnswer`, what alerts are held on: a captain leaves open what only the user can decide, so the end of a
+ * turn after the question makes it the user's.
+ */
+private fun ThreadSummary.captainMayAnswer(askedAt: String?): Boolean {
+    val asked = epochMillis(askedAt) ?: return false
+    val completedAt = epochMillis(latestRunCompletedAt)
+    return activityRunStatus != null || status == "queued" || completedAt == null || completedAt < asked
+}
+
+/** A captain's thread asking its captain: the wait, and whether the captain can still answer it. */
+private fun ThreadSummary.captainQuestion(byId: Map<String, ThreadSummary>): Pair<SubagentUserWait, Boolean>? {
+    if (archivedAt != null || archived || deletedAt != null) return null
+    val captain = byId[parentThreadId]
+    if (!asksCaptain(captain)) return null
+    // A card only the user can answer is never the captain's to answer.
+    val withCaptain = !pendingRequestUserOnly && captain!!.captainMayAnswer(pendingRequestCreatedAt)
+    return SubagentUserWait(pendingRequestId, waitsForInput = true) to withCaptain
+}
+
 private class WaitingChild(val kind: String, val requestId: String?, val updatedAt: Long)
 
 /**
@@ -372,12 +415,15 @@ private class WaitingChild(val kind: String, val requestId: String?, val updated
  * ancestor reached by walking `parentThreadId` through subagents and side chats; a missing parent or a cycle drops
  * it. Among several, the newest `updatedAt` wins and the first listed breaks ties.
  */
-private fun waitingChildren(threads: List<ThreadSummary>): Map<String, WaitingChild> {
+private fun waitingChildren(threads: List<ThreadSummary>, alertedIds: Set<String> = emptySet()): Map<String, WaitingChild> {
     val byId = HashMap<String, ThreadSummary>()
     threads.forEach { byId.putIfAbsent(it.id, it) }
     val newest = HashMap<String, WaitingChild>()
     for (child in threads) {
-        val wait = child.subagentUserWait() ?: continue
+        // What a captain left to the user and was told stays theirs, also while its next turn runs.
+        val wait = child.subagentUserWait()
+            ?: child.captainQuestion(byId)?.takeIf { (question, withCaptain) -> !withCaptain || question.id in alertedIds }?.first
+            ?: continue
         val top = topLevelOf(child, byId) ?: continue
         val updated = epochMillis(child.updatedAt) ?: Long.MIN_VALUE
         val current = newest[top]
@@ -393,7 +439,8 @@ private fun pendingRequests(threads: List<ThreadSummary>): Map<String, Set<Strin
     threads.forEach { byId.putIfAbsent(it.id, it) }
     val result = HashMap<String, MutableSet<String>>()
     for (row in threads) {
-        val childWait = row.subagentUserWait()
+        // Held questions count too, so an alerted one is remembered until it is answered.
+        val childWait = row.subagentUserWait() ?: row.captainQuestion(byId)?.first
         if (childWait != null) {
             val top = topLevelOf(row, byId) ?: continue
             childWait.id?.let { result.getOrPut(top) { HashSet() } += it }

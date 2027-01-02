@@ -288,6 +288,20 @@ class ThreadListUiTest {
         assertEquals(listOf("older", "newer"), shelfIds(older.copy(captain = null, latestRunCompletedAt = ago(0)), newer.copy(captain = null))["Threads"])
     }
 
+    @Test fun aQuestionItsCaptainLeftAsksTheUserOnTheCaptain() {
+        val captain = captainRow("captain", captain = true).copy(latestRunRequestedAt = ago(20), latestRunCompletedAt = ago(19))
+        val question = captainRow("worker").copy(parentThreadId = "captain", relationshipToParent = "subagent", creationSource = "mcp",
+            pendingRequestKind = "user_input", pendingRequestBlocking = false, pendingRequestCreatedAt = ago(10))
+        fun asks(parent: ThreadSummary, child: ThreadSummary = question) =
+            threadNeedsYou(threadListRows(listOf(parent, child)).single())
+        assertFalse("still to be woken", asks(captain))
+        assertFalse("answering", asks(captain.copy(status = "running", latestRunCompletedAt = null)))
+        assertTrue("its turn ended after the question", asks(captain.copy(latestRunCompletedAt = ago(5))))
+        assertTrue("a card only the user can answer", asks(captain, question.copy(pendingRequestUserOnly = true)))
+        assertFalse("a blocking question went with its run", asks(captain.copy(latestRunCompletedAt = ago(5)), question.copy(pendingRequestBlocking = true)))
+        assertFalse("not a captain's thread", asks(captain.copy(captain = null, latestRunCompletedAt = ago(5))))
+    }
+
     /* ---------- Design renders (build/reports/ui/design-*.png) ---------- */
 
     private val now = Instant.now()

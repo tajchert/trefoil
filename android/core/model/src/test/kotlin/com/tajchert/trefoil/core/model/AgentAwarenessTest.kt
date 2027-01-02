@@ -676,6 +676,45 @@ class AgentAwarenessTest {
         assertEquals(emptyList<Any>(), childSteps[3].kinds()); assertEquals(emptySet<String>(), childSteps[3].clear)
     }
 
+    private fun at(seconds: Int) = "1970-01-01T00:00:%02dZ".format(seconds)
+    private val captain = thread("c", "completed").copy(captain = ThreadCaptain(at(0)), latestRunId = "r1", latestRunCompletedAt = at(1))
+    /** A captain's thread that asked without waiting and ended its run. */
+    private val question = child("w", "c", kind = "user_input").copy(status = "completed", activityRunStatus = null,
+        pendingRequestId = "Q", pendingRequestBlocking = false, pendingRequestCreatedAt = at(5))
+
+    @Test fun aCaptainThreadsOpenQuestionIsTheCaptainsUntilItsTurnEnds() {
+        fun phaseWith(parent: ThreadSummary, row: ThreadSummary = question) = threadAwareness(parent, listOf(parent, row), 0)
+        // Not woken yet: the captain can still answer.
+        assertEquals(Completed, phaseWith(captain))
+        assertEquals(Running, phaseWith(captain.copy(status = "running", activityRunStatus = "running")))
+        assertNull(phaseWith(captain.copy(status = "queued")))
+        // Its turn ended after the question and left it open.
+        val left = captain.copy(latestRunId = "r2", latestRunCompletedAt = at(9))
+        assertEquals(WaitingForInput, phaseWith(left))
+        // A live run's question counts as well; a blocking one whose run ended is gone.
+        assertEquals(WaitingForInput, phaseWith(left, question.copy(status = "running", activityRunStatus = "running", pendingRequestBlocking = null)))
+        assertEquals(Completed, phaseWith(left, question.copy(pendingRequestBlocking = null)))
+        // A card only the user can answer is theirs at once.
+        assertEquals(WaitingForInput, phaseWith(captain, question.copy(pendingRequestUserOnly = true)))
+        // Only a captain's threads ask this way.
+        assertEquals(Completed, phaseWith(left.copy(captain = null)))
+        assertEquals(Completed, phaseWith(left, question.copy(pendingRequestKind = null)))
+    }
+
+    @Test fun aQuestionTheCaptainLeftAlertsOnceAndStaysTheUsers() {
+        val left = captain.copy(latestRunId = "r2", latestRunCompletedAt = at(9))
+        val waking = captain.copy(status = "running", activityRunStatus = "running")
+        val again = left.copy(status = "running", activityRunStatus = "running")
+        val done = left.copy(latestRunId = "r3", latestRunCompletedAt = at(20))
+        val steps = run(6_000L to listOf(waking, question), 9_000L to listOf(left, question), 12_000L to listOf(again, question),
+            20_000L to listOf(done, question), 26_000L to listOf(done, question), start = baseline(listOf(captain)))
+        assertEquals(listOf(emptyList(), listOf("c" to Input), emptyList(), emptyList(), emptyList()), steps.map { it.kinds() })
+        assertEquals(emptyList<Set<String>>(), steps.map { it.clear }.filter { it.isNotEmpty() })
+        // Answered: the alert is withdrawn.
+        val answered = run(30_000L to listOf(done, question.copy(pendingRequestKind = null, pendingRequestId = null)), start = steps.last().track).single()
+        assertEquals(setOf("c"), answered.clear)
+    }
+
     @Test fun backgroundWaitUserWaitIdHelperSelectsNewestAndBreaksTiesByTaskId() {
         val undated = PendingBackgroundTask("alpha", "command", awaited = true, needsUserAction = true)
         val older = PendingBackgroundTask("dev", "command", awaited = true, needsUserAction = true, needsUserActionAt = "2026-09-04T12:00:10.000Z")

@@ -130,11 +130,15 @@ internal fun threadListRows(threads: List<ThreadSummary>, environmentId: String?
             "user_input" -> child.pendingRequestUserOnly || child.backgroundWorkNeedsUserAction
             else -> false
         }
-        if (request == null || !rollsUp) return@forEach
+        // T3: a captain's thread asks its captain, also without waiting and past its run; it is the user's once the captain cannot answer.
+        val captain = byId[parentId]
+        val leftByCaptain = child.asksCaptain(captain) &&
+            (child.pendingRequestUserOnly || captain?.captainAnswerPending(child.pendingRequestCreatedAt) == false)
+        val rolled = request?.takeIf { rollsUp } ?: if (leftByCaptain) "user_input" else return@forEach
         var parent: String? = parentId
         val seen = mutableSetOf(child.id)
         while (parent != null && seen.add(parent)) {
-            flag(parent, request)
+            flag(parent, rolled)
             val row = byId[parent]
             parent = if (row?.relationshipToParent == "subagent" || row?.sideChat == true) row.parentThreadId else null
         }
