@@ -14,6 +14,8 @@ import kotlin.math.floor
 const val HTML_RENDER_TOOL_NAME = "html_render"
 const val HTML_RENDER_MAX_TITLE_LENGTH = 200
 private const val SEND_TO_USER_TOOL_NAME = "send_to_user"
+/** What a captain says to the user. */
+private const val MESSAGE_USER_TOOL_NAME = "message_user"
 private const val MAX_SENT_MESSAGE_LENGTH = 4_000
 private const val MAX_ATTACHMENT_ID_LENGTH = 256
 private const val MAX_MEASURED_HEIGHTS = 24
@@ -174,11 +176,12 @@ fun htmlRenderFromToolItem(type: String?, status: String?, toolName: String?, ou
     if (type == "dynamic_tool" && status == "completed") htmlRenderFromToolOutput(toolName, output) else null
 
 /**
- * Port of T3's `sentMessageFromToolItem`: the Markdown an agent said with `send_to_user`, null for any other item.
+ * Port of T3's `sentMessageFromToolItem`: the Markdown an agent said with `send_to_user` or `message_user`, null for any other item.
  * The wire keeps it as `{sentMessage}`; a loaded item carries the raw MCP envelope.
  */
 fun sentMessageFromToolItem(type: String?, status: String?, toolName: String?, output: JsonElement?): String? {
-    if (type != "dynamic_tool" || status != "completed" || !isT3ToolName(toolName, SEND_TO_USER_TOOL_NAME)) return null
+    if (type != "dynamic_tool" || status != "completed") return null
+    if (!isT3ToolName(toolName, SEND_TO_USER_TOOL_NAME) && !isT3ToolName(toolName, MESSAGE_USER_TOOL_NAME)) return null
     val budget = ResultReadBudget()
     val result = readResult(output, budget)
     if (result.failed || budget.exceeded) return null
