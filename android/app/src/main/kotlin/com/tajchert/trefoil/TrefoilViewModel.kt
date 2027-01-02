@@ -1475,6 +1475,10 @@ class TrefoilViewModel internal constructor(
      * listing together with the selection ([TrefoilClient.selectThreadIn]), so another machine's thread is never opened by id.
      * While held it takes precedence over resuming the previous machine ([resume]). Consumed once; dropped when the user picks
      * another machine or thread, starts a new thread, disconnects, forgets the machine, or the connection moves to another machine.
+     *
+     * Until that shell is live, a saved copy of the thread opens read-only ([T3Client.showSavedThread]). It is brought on screen
+     * once, so going back meanwhile is final, and the client then settles it: subscribed if the shell confirms the thread, else
+     * closed. A rejected sign-in closes it and the request waits as it does without a copy.
      */
     fun openThreadFromNotification(request: OpenThreadRequest) {
         dropPendingOpen()
@@ -1487,13 +1491,37 @@ class TrefoilViewModel internal constructor(
             val current = state.value
             if (current.environment?.id != machine.id || current.connection == ConnectionStatus.Disconnected || current.connection == ConnectionStatus.Error) chooseMachine(machine)
             var seen = state.value.environment?.id
-            client.state.map { Triple(it.environment?.id, shellFresh(it), it.threads.any { thread -> thread.id == request.threadId }) }
+            var savedTried = false
+            var savedShown = false
+            // The thread was open before the tap: a rejected sign-in leaves it as it was.
+            var alreadyOpen = false
+            combine(client.state.map { Triple(it.environment?.id, shellFresh(it), it.threads.any { thread -> thread.id == request.threadId }) },
+                _authRejected.map { request.environmentId in it }) { shell, rejected -> shell to rejected }
                 .distinctUntilChanged()
-                .first { (environmentId, fresh, listed) ->
+                .first { (shell, rejected) ->
+                    val (environmentId, fresh, listed) = shell
                     // The connection moved to a third machine (or the switch was replaced): the request no longer applies.
                     if (environmentId != null && environmentId != seen && environmentId != request.environmentId) return@first true
                     seen = environmentId
-                    if (environmentId != request.environmentId || !fresh) return@first false
+                    if (environmentId != request.environmentId) return@first false
+                    if (!fresh) {
+                        if (rejected) {
+                            if (savedShown && !alreadyOpen) {
+                                client.closeSavedThread(request.environmentId, request.threadId)
+                                if (_openedThread.value === request) _openedThread.value = null
+                            }
+                            savedTried = false; savedShown = false
+                        } else if (!savedTried) {
+                            savedTried = true
+                            alreadyOpen = state.value.selectedThreadId == request.threadId
+                            savedShown = try { client.showSavedThread(request.environmentId, request.threadId) }
+                                catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+                            if (savedShown) { clearDraft(); _openedThread.value = request }
+                        }
+                        return@first false
+                    }
+                    // The client settles the saved copy on this shell; opening it again would pull back a user who left it.
+                    if (savedShown) return@first true
                     // Not in the list: a slim shell may have left it out (older settled thread, idle subagent), so the client
                     // asks the server for its family; deleted or archived away, nothing opens.
                     if (!listed) {

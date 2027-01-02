@@ -2238,6 +2238,28 @@ class T3Client(
         }
     }
     /**
+     * Selects [threadId] on its saved copy (memory or disk) while [environmentId] is current and its shell is not live yet, so
+     * a notification tap reads it before the connection is up (T3 #71163, MIT). False, with nothing changed, without a copy or
+     * once the shell is live ([selectThreadIn] decides then). Nothing is sent and every write stays disabled: like any
+     * selection made before the `synchronized` marker, it is subscribed there if the thread still exists, else cleared.
+     */
+    suspend fun showSavedThread(environmentId: String, threadId: String): Boolean {
+        val token = selectionToken()
+        seedFromDisk(threadId, environmentId)
+        synchronized(lifecycleLock) {
+            val current = state.value
+            if (superseded(token) || current.environment?.id != environmentId || shellReady || current.shellLive) return false
+            if (threadProjections[environmentId to threadId] == null) return false
+            selectThreadNow(threadId)
+            return true
+        }
+    }
+    /** Closes the copy [showSavedThread] opened, while its machine is still not connected. */
+    fun closeSavedThread(environmentId: String, threadId: String) = synchronized(lifecycleLock) {
+        val current = state.value
+        if (current.environment?.id == environmentId && current.selectedThreadId == threadId && current.connection != ConnectionStatus.Connected) clearThreadSelection()
+    }
+    /**
      * Streams [threadId] read-only beside the selected thread (see [InspectorStream]). Needs a live, synchronized shell
      * listing [threadId] as a side thread of the selected one (its side chat, or the child thread of one of its
      * subagents). Opening the one already streaming is a no-op; any other open replaces it.
