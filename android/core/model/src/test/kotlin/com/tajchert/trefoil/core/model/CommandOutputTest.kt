@@ -30,6 +30,11 @@ class CommandOutputTest {
         assertEquals("settled\nnow", shown("settled\nthen", "\rnow\u001b[J"))
     }
 
+    @Test fun zeroPaddedEraseParametersAreReadAsNumbers() {
+        assertEquals("     34 passed", shown("FAIL 34 passed\u001b[4G\u001b[01K"))
+        assertEquals("ab", shown("abcd\u001b[3G\u001b[00K"))
+    }
+
     @Test fun tabbedRedrawsAreTheSameHoweverTheOutputIsSplit() {
         val cases = listOf(
             "lint:   FAIL\r\tPASS\tok" to "lint:   PASS    ok",

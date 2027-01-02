@@ -119,9 +119,10 @@ private fun foldLine(raw: String): Pair<String, String> {
         val param = match.groups[1]?.value.orEmpty()
         val count = if (param.isEmpty()) 1 else (param.toIntOrNull() ?: Int.MAX_VALUE / 2).coerceIn(1, Int.MAX_VALUE / 2)
         when (match.groups[2]?.value) {
-            "K" -> when (param) {
-                "1" -> for (index in 0..minOf(column, cells.lastIndex)) cells[index] = " "
-                "", "0" -> erase(column)
+            // As a number: "01" and "00" are 1 and 0.
+            "K" -> when (if (param.isEmpty()) 0 else param.toIntOrNull()) {
+                1 -> for (index in 0..minOf(column, cells.lastIndex)) cells[index] = " "
+                0 -> erase(column)
                 else -> erase(0)
             }
             "G" -> column = minOf(count - 1, maxOf(cells.size, MAX_COLUMN))
