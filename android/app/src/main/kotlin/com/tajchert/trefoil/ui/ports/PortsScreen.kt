@@ -314,6 +314,10 @@ internal fun PortForwardError.messageRes(): Int = when (this) {
     PortForwardError.LocalBindFailed -> R.string.ports_error_local_bind
 }
 
+/** What the port field keeps of [input]: its decimal digits in any script, as 0-9. */
+internal fun portDigits(input: String): String =
+    input.mapNotNull { ch -> Character.digit(ch, 10).takeIf { it >= 0 }?.let { '0' + it } }.take(5).joinToString("")
+
 @Composable
 internal fun ForwardPortDialog(onDismiss: () -> Unit, onConfirm: (Int) -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
@@ -326,7 +330,7 @@ internal fun ForwardPortDialog(onDismiss: () -> Unit, onConfirm: (Int) -> Unit) 
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(stringResource(R.string.ports_manual_body), style = MaterialTheme.typography.bodyMedium)
                 OutlinedTextField(
-                    value = text, onValueChange = { text = it.filter { ch -> ch in '0'..'9' }.take(5) },
+                    value = text, onValueChange = { text = portDigits(it) },
                     label = { Text(stringResource(R.string.ports_manual_label)) }, singleLine = true, isError = invalid,
                     supportingText = if (invalid) ({ Text(stringResource(R.string.ports_manual_invalid)) }) else null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
