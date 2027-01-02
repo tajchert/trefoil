@@ -101,6 +101,8 @@ fun threadAwareness(thread: ThreadSummary, threads: List<ThreadSummary>, now: Lo
  *   newer subagent request was answered) and the posted alert has the same kind;
  * - a run that alerted for its blocked tool calls does not alert as finished later, when the work held behind it ends;
  * - a finished or failed alert applies only to the run it was about: a different run's completion clears it;
+ * - a captain is woken by every report of its threads, so its finished alert, posted or still held, also stays while a later
+ *   run is going or ended quiet, until the user opens the thread or writes to it, or it is settled or no longer a captain;
  * - a thread whose earlier alert no longer applies is in `clear`, also when it gets a new alert in the same step, so
  *   cancelling `clear` before posting `alerts` never leaves a stale notification;
  * - a connection loss forgets the baseline but keeps posted alerts until the next fresh snapshot shows whether they
@@ -171,29 +173,38 @@ fun agentAlertStep(
         var keepFor: AgentAttention? = null
         /** Settled during its confirm window: alerted once and never tracked, since nothing later could clear it. */
         var oneShot = false
+        /** The run a finished alert is about when it is not the latest one: a captain was woken inside the confirm window. */
+        var earlierRun: String? = null
 
         /** A held completion: alert once it is due (if still fresh), else keep waiting. */
         fun holdCompletion(firstSeen: Long, run: String) {
             if (now >= firstSeen + AGENT_COMPLETION_CONFIRM_MS) {
                 working = false
                 // A run that ended on blocked tool calls alerts like a finished one, but asks for the user.
-                if (terminalIsFresh(row, now)) kind = if (row.hasUnseenPermissionDenial()) AgentAlertKind.Input else AgentAlertKind.Finished
+                if (terminalIsFresh(row.latestRunCompletedAt, now)) kind = if (row.hasUnseenPermissionDenial()) AgentAlertKind.Input else AgentAlertKind.Finished
                 if (kind == AgentAlertKind.Input) deniedRuns[id] = run
             } else { pending[id] = firstSeen; pendingRuns[id] = run }
         }
 
         val prior = track.pendingCompletions[id]
-        val sameRun = prior != null && track.pendingCompletionRuns[id] == runIdentity(row)
+        val priorRun = track.pendingCompletionRuns[id]
+        val sameRun = prior != null && priorRun == runIdentity(row)
+        val carried = prior != null && !sameRun && priorRun != null &&
+            phase != AwarenessPhase.Completed && phase != AwarenessPhase.Failed && row.keepsCaptainResult(priorRun, phase)
         when {
             waiting != null -> if (!waiting.sameAs(track.attention[id])) {
                 val alreadyAlerted = waiting.requestId != null && waiting.requestId in track.alertedRequests[id].orEmpty()
                 if (alreadyAlerted && track.alerted[id] == waiting.kind) keepFor = waiting else kind = waiting.kind
             }
+            // The captain's result still waits out its window; the run going on meanwhile stays tracked.
+            carried -> if (now >= prior!! + AGENT_COMPLETION_CONFIRM_MS) {
+                if (terminalIsFresh(completedAtOf(priorRun!!), now)) { kind = AgentAlertKind.Finished; earlierRun = priorRun }
+            } else { pending[id] = prior; pendingRuns[id] = priorRun!! }
             // T3 alerts terminal moves from a non-terminal phase only (or a new run that failed meanwhile); Completed -> Failed
             // reaches here only while that completion is still unconfirmed, because a confirmed one already took the thread out of `worked`.
             phase == AwarenessPhase.Failed -> if ((previous[id] != AwarenessPhase.Failed || advanced) && working) {
                 working = false
-                if (terminalIsFresh(row, now)) kind = AgentAlertKind.Failed
+                if (terminalIsFresh(row.latestRunCompletedAt, now)) kind = AgentAlertKind.Failed
             }
             phase == AwarenessPhase.Completed && id in deniedRuns -> working = false
             phase == AwarenessPhase.Completed -> if (working) {
@@ -221,7 +232,7 @@ fun agentAlertStep(
             if (waiting != null) {
                 alertedAttention[id] = waiting
                 waiting.requestId?.let { alertedRequests[id] = alertedRequests[id].orEmpty() + it }
-            } else if (!oneShot) alertedRuns[id] = runIdentity(row)
+            } else if (!oneShot) alertedRuns[id] = earlierRun ?: runIdentity(row)
             if (old != null) clear += id
         } else if (old != null && keepFor != null) {
             alerted[id] = old
@@ -312,13 +323,36 @@ private fun alertStillApplies(
     AgentAlertKind.Approval, AgentAlertKind.Input -> if (alertedFor == null && alertedRun != null) {
         phase == AwarenessPhase.Completed && sameRunAs(alertedRun, row) && row?.hasUnseenPermissionDenial() == true
     } else waiting != null && (alertedFor ?: AgentAttention(kind, null)).sameAs(waiting)
-    AgentAlertKind.Finished -> phase == AwarenessPhase.Completed && sameRunAs(alertedRun, row)
+    AgentAlertKind.Finished -> if (row?.captain != null && alertedRun != null) row.keepsCaptainResult(alertedRun, phase)
+        else phase == AwarenessPhase.Completed && sameRunAs(alertedRun, row)
     AgentAlertKind.Failed -> phase == AwarenessPhase.Failed && sameRunAs(alertedRun, row)
 }
 
 private fun sameRunAs(alertedRun: String?, row: ThreadSummary?) = alertedRun == null || (row != null && runIdentity(row) == alertedRun)
 
 private fun runIdentity(row: ThreadSummary) = "${row.latestRunId}\n${row.latestRunCompletedAt}"
+
+private fun completedAtOf(runIdentity: String) = runIdentity.substringAfter('\n')
+
+/**
+ * Whether the finished result of [run] is still news on a captain now in [phase]: the run is the latest one, or a later run
+ * is queued, going or ended quiet (a report woke the captain), and the user has neither opened the thread nor written to it.
+ */
+private fun ThreadSummary.keepsCaptainResult(run: String, phase: AwarenessPhase?): Boolean {
+    if (captain == null || archivedAt != null || archived || deletedAt != null || settledOverride == "settled") return false
+    val ended = epochMillis(completedAtOf(run))
+    if (ended != null) {
+        if (epochMillis(lastVisitedAt)?.let { it >= ended } == true) return false
+        if (epochMillis(latestUserAuthoredMessageAt)?.let { it > ended } == true) return false
+    }
+    val runStatus = activityRunStatus ?: status
+    return when (phase) {
+        AwarenessPhase.Completed -> runIdentity(this) == run
+        AwarenessPhase.Starting, AwarenessPhase.Running -> true
+        null -> runStatus == "queued" || (runStatus == "completed" && latestRunQuiet)
+        else -> false
+    }
+}
 
 /** The latest run changed since [before]: another run id, or a completion time newer than the one recorded (or newly set). */
 private fun runAdvanced(before: AgentRun?, now: AgentRun): Boolean {
@@ -330,8 +364,8 @@ private fun runAdvanced(before: AgentRun?, now: AgentRun): Boolean {
 }
 
 /** Relay `isFreshTerminalNotification`; an unreadable completion time counts as fresh, so the alert is not lost. */
-private fun terminalIsFresh(row: ThreadSummary, now: Long): Boolean {
-    val completedAt = epochMillis(row.latestRunCompletedAt) ?: return true
+private fun terminalIsFresh(latestRunCompletedAt: String?, now: Long): Boolean {
+    val completedAt = epochMillis(latestRunCompletedAt) ?: return true
     return now - completedAt <= TERMINAL_FRESHNESS_MS
 }
 
@@ -398,7 +432,10 @@ private fun ThreadSummary.captainMayAnswer(askedAt: String?): Boolean {
     return activityRunStatus != null || status == "queued" || completedAt == null || completedAt < asked
 }
 
-/** A captain's thread asking its captain: the wait, and whether the captain can still answer it. */
+/**
+ * A captain's thread asking its captain: the wait, and whether the captain can still answer it. A user-only question alerts
+ * at once, also after the run ended: on purpose, as upstream's thread list does and its relay does not.
+ */
 private fun ThreadSummary.captainQuestion(byId: Map<String, ThreadSummary>): Pair<SubagentUserWait, Boolean>? {
     if (archivedAt != null || archived || deletedAt != null) return null
     val captain = byId[parentThreadId]

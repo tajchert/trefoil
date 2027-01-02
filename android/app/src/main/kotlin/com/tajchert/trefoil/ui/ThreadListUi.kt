@@ -306,7 +306,7 @@ internal fun threadSections(shelves: List<ThreadShelf>, filter: ThreadFilter = T
     fun open(rows: List<ThreadSummary>, excludedIds: Set<String>) = adjacentGroupMembers(rows.filter { it.id !in excludedIds })
     val sections = when (filter) {
         ThreadFilter.NeedsYou -> listOf(ThreadSection("Needs you", needs))
-        ThreadFilter.Working -> listOf(ThreadSection("Working", adjacentGroupMembers((open(pinned, needIds) + open(working, needIds)).filter(::threadIsWorking))))
+        ThreadFilter.Working -> listOf(ThreadSection("Working", adjacentGroupMembers((open(pinned, needIds) + open(working, needIds)).filter { it.captain == null && threadIsWorking(it) })))
         ThreadFilter.All -> listOf(
             ThreadSection("Needs you", allNeeds), ThreadSection("Pinned", open(pinned, allNeedIds)), ThreadSection("Working", open(working, allNeedIds)),
             ThreadSection("Recent", open(inbox, allNeedIds)), ThreadSection("Snoozed", shelf["Snoozed"].orEmpty()),

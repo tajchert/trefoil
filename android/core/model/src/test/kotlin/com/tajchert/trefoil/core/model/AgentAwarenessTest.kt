@@ -724,6 +724,90 @@ class AgentAwarenessTest {
         assertFalse(quiet.hasUnseenCompletion())
     }
 
+    private val reply = captain.copy(latestRunId = "r2", latestRunCompletedAt = at(8))
+    private val told = captain.copy(status = "running", activityRunStatus = "running", latestRunCompletedAt = at(1))
+    private fun wake(run: String) = captain.copy(status = "running", activityRunStatus = "running", latestRunId = run, latestRunCompletedAt = null)
+    private fun quiet(run: String, ended: Int) = captain.copy(latestRunId = run, latestRunCompletedAt = at(ended), latestRunQuiet = true, lastResultAt = at(8))
+
+    @Test fun aCaptainsFinishedAlertOutlivesTheWakeAfterIt() {
+        val steps = run(8_000L to listOf(reply), 13_000L to listOf(reply), 20_000L to listOf(wake("r3")),
+            25_000L to listOf(quiet("r3", 24)), 30_000L to listOf(quiet("r3", 24)), start = baseline(listOf(told)))
+        assertEquals(listOf("c" to Finished), steps.flatMap { it.kinds() })
+        assertEquals(emptyList<String>(), steps.flatMap { it.clear })
+        // A reconnect in the middle of the wake keeps it too.
+        val lost = agentAlertStep(steps[2].track, env, false, false, emptyList(), 21_000).track
+        val back = agentAlertStep(lost, env, true, true, listOf(wake("r3")), 22_000)
+        assertEquals(emptySet<String>(), back.clear)
+    }
+
+    @Test fun aCaptainWokenInsideTheConfirmWindowStillAlerts() {
+        val steps = run(8_000L to listOf(reply), 9_000L to listOf(wake("r3")), 11_000L to listOf(quiet("r3", 11)),
+            13_000L to listOf(quiet("r3", 11)), 20_000L to listOf(wake("r4")), 30_000L to listOf(quiet("r4", 29)),
+            start = baseline(listOf(told)))
+        assertEquals(listOf(emptyList(), emptyList(), emptyList(), listOf("c" to Finished), emptyList(), emptyList()), steps.map { it.kinds() })
+        assertEquals(13_000L, steps[2].recheckAtMillis)
+        assertEquals(emptyList<String>(), steps.flatMap { it.clear })
+    }
+
+    @Test fun aCaptainsAlertClearsWhenReadAnsweredSettledOrNoLongerACaptain() {
+        val posted = run(8_000L to listOf(reply), 13_000L to listOf(reply), start = baseline(listOf(told))).last().track
+        val woken = wake("r3")
+        listOf(
+            woken.copy(lastVisitedAt = at(15)), woken.copy(latestUserAuthoredMessageAt = at(15)), reply.copy(lastVisitedAt = at(15)),
+            quiet("r3", 14).copy(settledOverride = "settled"), woken.copy(archived = true), woken.copy(deletedAt = at(15)), woken.copy(captain = null),
+        ).forEach { row -> assertEquals(row.toString(), setOf("c"), run(20_000L to listOf(row), start = posted).single().clear) }
+        assertEquals(setOf("c"), run(20_000L to emptyList(), start = posted).single().clear)
+        // Read inside the window: nothing is posted for the earlier result.
+        val held = run(8_000L to listOf(reply), 13_000L to listOf(woken.copy(lastVisitedAt = at(9))), start = baseline(listOf(told)))
+        assertEquals(emptyList<Any>(), held.flatMap { it.kinds() })
+    }
+
+    @Test fun aNewerResultFailureOrQuestionReplacesACaptainsAlert() {
+        val second = captain.copy(latestRunId = "r4", latestRunCompletedAt = at(30))
+        val steps = run(8_000L to listOf(reply), 13_000L to listOf(reply), 20_000L to listOf(wake("r4")), 30_000L to listOf(second),
+            35_000L to listOf(second), start = baseline(listOf(told)))
+        assertEquals(listOf(emptyList(), listOf("c" to Finished), emptyList(), emptyList(), listOf("c" to Finished)), steps.map { it.kinds() })
+        assertEquals(listOf("c"), steps.flatMap { it.clear })
+        val posted = steps[1].track
+        listOf(
+            wake("r3").copy(status = "failed", activityRunStatus = null, latestRunCompletedAt = at(19)) to Failed,
+            wake("r3").copy(pendingRequestKind = "user_input", pendingRequestId = "Q") to Input,
+        ).forEach { (row, kind) ->
+            val step = run(20_000L to listOf(row), start = posted).single()
+            assertEquals(listOf("c" to kind), step.kinds())
+            assertEquals(setOf("c"), step.clear)
+        }
+    }
+
+    @Test fun aNonCaptainsFinishedAlertStillEndsWithTheNextRun() {
+        val plain = { row: ThreadSummary -> row.copy(captain = null) }
+        val posted = run(8_000L to listOf(plain(reply)), 13_000L to listOf(plain(reply)), start = baseline(listOf(plain(told))))
+        assertEquals(listOf("c" to Finished), posted.flatMap { it.kinds() })
+        assertEquals(setOf("c"), run(20_000L to listOf(plain(wake("r3"))), start = posted.last().track).single().clear)
+        val held = run(8_000L to listOf(plain(reply)), 9_000L to listOf(plain(wake("r3"))), 13_000L to listOf(plain(quiet("r3", 11))),
+            start = baseline(listOf(plain(told))))
+        assertEquals(emptyList<Any>(), held.flatMap { it.kinds() })
+    }
+
+    @Test fun anAlertedQuestionStaysTheUsersAcrossADisconnect() {
+        val left = captain.copy(latestRunId = "r2", latestRunCompletedAt = at(9))
+        val posted = run(9_000L to listOf(left, question), start = baseline(listOf(captain))).single()
+        assertEquals(listOf("c" to Input), posted.kinds())
+        val lost = agentAlertStep(posted.track, env, false, false, emptyList(), 10_000).track
+        val woken = wake("r3")
+        val back = agentAlertStep(lost, env, true, true, listOf(woken, question), 11_000)
+        assertEquals(emptyList<Any>(), back.kinds()); assertEquals(emptySet<String>(), back.clear)
+        val after = run(20_000L to listOf(left, question), start = back.track).single()
+        assertEquals(emptyList<Any>(), after.kinds()); assertEquals(emptySet<String>(), after.clear)
+    }
+
+    @Test fun anArchivedCaptainNeitherAlertsNorPassesOnQuestions() {
+        val archived = captain.copy(latestRunId = "r2", latestRunCompletedAt = at(9), archived = true)
+        assertNull(threadAwareness(archived, listOf(archived, question), 0))
+        val steps = run(9_000L to listOf(archived, question), 15_000L to listOf(archived, question), start = baseline(listOf(captain)))
+        assertEquals(emptyList<Any>(), steps.flatMap { it.kinds() })
+    }
+
     @Test fun backgroundWaitUserWaitIdHelperSelectsNewestAndBreaksTiesByTaskId() {
         val undated = PendingBackgroundTask("alpha", "command", awaited = true, needsUserAction = true)
         val older = PendingBackgroundTask("dev", "command", awaited = true, needsUserAction = true, needsUserActionAt = "2026-09-04T12:00:10.000Z")

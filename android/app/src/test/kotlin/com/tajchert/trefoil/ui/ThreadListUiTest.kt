@@ -302,6 +302,19 @@ class ThreadListUiTest {
         assertFalse("not a captain's thread", asks(captain.copy(captain = null, latestRunCompletedAt = ago(5))))
     }
 
+    @Test fun aPinnedCaptainStaysPinnedAndOutOfTheWorkingFilter() {
+        val captain = captainRow("captain", status = "running", captain = true).copy(pinnedAt = ago(5))
+        val busy = captainRow("busy", status = "running").copy(pinnedAt = ago(5))
+        val shelves = threadShelves(listOf(captain, busy), now.toEpochMilli())
+        assertEquals(setOf("captain", "busy"), shelves.single { it.title == "Pinned" }.threads.map { it.id }.toSet())
+        assertEquals(listOf("busy"), threadSections(shelves, ThreadFilter.Working).flatMap { section -> section.threads.map { it.id } })
+    }
+
+    @Test fun anArchivedCaptainIsJustArchived() {
+        val captain = captainRow("captain", status = "running", captain = true).copy(archived = true)
+        assertEquals(mapOf("Archived" to listOf("captain")), shelfIds(captain))
+    }
+
     /* ---------- Design renders (build/reports/ui/design-*.png) ---------- */
 
     private val now = Instant.now()
