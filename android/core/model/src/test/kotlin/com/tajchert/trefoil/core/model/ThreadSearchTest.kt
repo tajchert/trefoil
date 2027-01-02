@@ -56,6 +56,9 @@ class ThreadSearchTest {
         assertEquals(listOf(9, 8), lengths("I\u0307stanbul İstanbul", "istanbul"))
         assertEquals(listOf(0), offsets("I\u0307zmir şehri", "izmir şehri"))
         assertEquals(listOf(0, 4), offsets("I\u0307z iz", "iz"))
+        // Lowercasing "İ" gives i and a combining dot: that spelling finds both forms too.
+        assertEquals(listOf(0, 10), offsets("I\u0307stanbul İstanbul", "İstanbul".lowercase(java.util.Locale.ROOT)))
+        assertEquals(listOf(9, 8), lengths("I\u0307stanbul İstanbul", "İstanbul".lowercase(java.util.Locale.ROOT)))
     }
 
     @Test(timeout = 5_000) fun whitespaceMatchesAnyRunInLinearTime() {

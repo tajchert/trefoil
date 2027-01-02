@@ -161,7 +161,8 @@ private class FindQuery(val query: String) {
     /** Used without a [pattern] when the text holds a combining dot. */
     val dotted: Regex?
     init {
-        val composed = foldFindCase(nfc(query))
+        // Lowercasing İ gives i and a combining dot, which NFC composes again only for a capital I.
+        val composed = foldFindCase(nfc(query).replace("i\u0307", "i"))
         val decomposed = foldFindCase(Normalizer.normalize(query, Normalizer.Form.NFD))
         // Decomposed first, so a composed İ matches the full I\u0307 instead of stopping at I.
         val forms = listOf(decomposed, folded, composed).distinct()
