@@ -122,6 +122,23 @@ class MarkdownContentTest {
         assertEquals("![chart]()", inlinePlainText("![chart]()"))
     }
 
+    @Test fun inlineCodeClosesOnABacktickRunOfTheSameLength() {
+        assertEquals("a`b and `x`", inlinePlainText("``a`b`` and `` `x` ``"))
+        assertEquals(" a ", inlinePlainText("`  a  `"))
+        assertEquals(" a", inlinePlainText("` a`"))
+        assertEquals("``a`", inlinePlainText("``a`"))
+        assertEquals("`code", inlinePlainText("\\``code`"))
+        // Markup after a span still parses, whichever group it lands in.
+        assertEquals("c b l u", inlinePlainText("``c`` **b** [l](https://example.test) *u*"))
+    }
+
+    @Test fun anImageInsideADoubleBacktickSpanStaysText() {
+        val text = "``a ` ![](/tmp/a.png)``"
+        assertEquals(listOf(MdNode.Paragraph(text)), parseMarkdown(text))
+        assertEquals("a ` ![](/tmp/a.png)", inlinePlainText(text))
+        assertEquals(listOf(MdNode.Paragraph("`` x ``"), MdNode.Image("", "/tmp/b.png")), parseMarkdown("`` x `` ![](/tmp/b.png)"))
+    }
+
     @Test fun listAndTableImagesRenderAsTheirLabel() {
         val list = parseMarkdown("- first ![](/tmp/dir/shot.png)\n- ![Chart](/tmp/c.png)").single() as MdNode.ListBlock
         assertEquals("first shot.png", inlinePlainText(list.items[0].text))

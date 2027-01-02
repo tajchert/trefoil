@@ -323,20 +323,20 @@ internal object MarkdownParseCache {
     }
 }
 
-private const val INLINE_IMAGE_ALT = 13
+private const val INLINE_IMAGE_ALT = 14
 /** What a URL written on its own starts with: the web, or a T3 thread link. */
 private const val URL_START = "(?:https?://|t3-thread://v[12]/)"
 private const val BARE_URL = "(?<![\\w/])$URL_START[^\\s<>`]+"
 private val inlineRegex = Regex(
     "\\\\([\\\\`*_{}\\[\\]()#+\\-.!|~>])" +                      // 1 escape
-        "|`([^`]+)`" +                                            // 2 code
-        "|\\[((?:[^\\[\\]]|\\[[^\\]]*])+)]\\(\\s*(?:([^)\\s]+)(?:\\s+\"[^\"]*\")?)?\\s*\\)" + // 3,4 link
-        "|<($URL_START[^\\s<>]+)>|($BARE_URL)" +                    // 5,6 autolink, bare URL
-        "|\\*\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*\\*" +                // 7 bold italic
-        "|\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*|(?<!\\w)__(?=\\S)(.+?)(?<=\\S)__(?!\\w)" + // 8,9 bold
-        "|~~(?=\\S)(.+?)(?<=\\S)~~" +                              // 10 strike
-        "|\\*(?=\\S)([^*]+?)(?<=\\S)\\*|(?<!\\w)_(?=\\S)([^_]+?)(?<=\\S)_(?!\\w)" + // 11,12 italic
-        "|$MARKDOWN_IMAGE")                                        // 13 alt, 14-16 destination
+        "|(?<!(?<!\\\\)`)(`+)(?!`)([\\s\\S]+?)(?<!`)\\2(?!`)" +       // 2,3 code: closed by a run of the same length
+        "|\\[((?:[^\\[\\]]|\\[[^\\]]*])+)]\\(\\s*(?:([^)\\s]+)(?:\\s+\"[^\"]*\")?)?\\s*\\)" + // 4,5 link
+        "|<($URL_START[^\\s<>]+)>|($BARE_URL)" +                    // 6,7 autolink, bare URL
+        "|\\*\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*\\*" +                // 8 bold italic
+        "|\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*|(?<!\\w)__(?=\\S)(.+?)(?<=\\S)__(?!\\w)" + // 9,10 bold
+        "|~~(?=\\S)(.+?)(?<=\\S)~~" +                              // 11 strike
+        "|\\*(?=\\S)([^*]+?)(?<=\\S)\\*|(?<!\\w)_(?=\\S)([^_]+?)(?<=\\S)_(?!\\w)" + // 12,13 italic
+        "|$MARKDOWN_IMAGE")                                        // 14 alt, 15-17 destination
 
 private val bareUrlRegex = Regex(BARE_URL, RegexOption.IGNORE_CASE)
 
@@ -415,39 +415,43 @@ private fun AnnotatedString.Builder.appendInline(text: String, c: TrefoilColors,
         fun inner(s: String) = appendInline(s, c, codeSize, codeBg, files, threads, onLink)
         when {
             g[1] != null -> append(g[1]!!.value)
-            g[2] != null -> withStyle(SpanStyle(fontFamily = MonoFamily, fontSize = codeSize, background = codeBg)) { append(g[2]!!.value) }
-            g[3] != null -> {
-                val url = unwrapLinkDestination(g[4]?.value.orEmpty())
+            g[3] != null -> withStyle(SpanStyle(fontFamily = MonoFamily, fontSize = codeSize, background = codeBg)) { append(codeSpanText(g[3]!!.value)) }
+            g[4] != null -> {
+                val url = unwrapLinkDestination(g[5]?.value.orEmpty())
                 // Nowhere to go: the label stands alone, except in `![alt]()`, which stays as written.
-                if (g[4] == null) {
-                    if (text.getOrNull(m.range.first - 1) == '!') append(m.value) else inner(g[3]!!.value)
+                if (g[5] == null) {
+                    if (text.getOrNull(m.range.first - 1) == '!') append(m.value) else inner(g[4]!!.value)
                 } else if (isSafeLink(url) || parseThreadLink(url) != null) {
-                    appendUrl(url, c, threads, onLink) { inner(g[3]!!.value) }
+                    appendUrl(url, c, threads, onLink) { inner(g[4]!!.value) }
                 } else {
                     val file = files?.resolve?.invoke(url)
                     // A file link opens in the app; it never reaches [onLink], which hands links to the platform.
-                    if (file != null) appendLink(file, c, { files.open(file) }) { inner(g[3]!!.value) } else inner(g[3]!!.value)
+                    if (file != null) appendLink(file, c, { files.open(file) }) { inner(g[4]!!.value) } else inner(g[4]!!.value)
                 }
             }
-            g[5] != null -> g[5]!!.value.let { url -> appendUrl(url, c, threads, onLink) { append(url) } }
-            g[6] != null -> {
+            g[6] != null -> g[6]!!.value.let { url -> appendUrl(url, c, threads, onLink) { append(url) } }
+            g[7] != null -> {
                 // Trimmed punctuation and markers go back to the scanner, so `**https://x**` still closes its bold.
-                val url = trimBareUrl(g[6]!!.value)
+                val url = trimBareUrl(g[7]!!.value)
                 if (url.substringAfter("://").isEmpty()) append(url) else appendUrl(url, c, threads, onLink) { append(url) }
                 cursor = m.range.first + url.length
                 return@forEach
             }
-            g[7] != null -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic)) { inner(g[7]!!.value) }
-            g[8] != null || g[9] != null -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { inner((g[8] ?: g[9])!!.value) }
-            g[10] != null -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { inner(g[10]!!.value) }
+            g[8] != null -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic)) { inner(g[8]!!.value) }
+            g[9] != null || g[10] != null -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { inner((g[9] ?: g[10])!!.value) }
+            g[11] != null -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { inner(g[11]!!.value) }
             // Lists, quotes, headings and cells name an image instead of drawing it.
-            g[11] == null && g[12] == null -> withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = c.muted)) { append(imageLabel(g[13]!!.value, markdownDestination(m))) }
-            else -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { inner((g[11] ?: g[12])!!.value) }
+            g[12] == null && g[13] == null -> withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = c.muted)) { append(imageLabel(g[14]!!.value, markdownDestination(m))) }
+            else -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { inner((g[12] ?: g[13])!!.value) }
         }
         cursor = m.range.last + 1
     }
     append(text.substring(cursor))
 }
+
+/** One space inside each end only keeps the code's own backticks apart from the delimiters. */
+private fun codeSpanText(code: String): String =
+    if (code.length > 2 && code.first() == ' ' && code.last() == ' ' && code.isNotBlank()) code.substring(1, code.length - 1) else code
 
 /** What a markdown fragment shows as text, without styling or links: the exact characters [appendInline] puts on screen. */
 internal fun inlinePlainText(text: String): String = buildAnnotatedString { appendInline(text, TrefoilLight, 13.sp, Color.Transparent) {} }.text
