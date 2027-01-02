@@ -698,7 +698,8 @@ internal fun Conversation(
     var citingMessageId by rememberSaveable(citeEnvironment, composerKey) { mutableStateOf<String?>(null) }
     val canCite = draft == null && citeEnvironment != null && citeThread != null && thread?.isProviderNativeSubagentThread() != true
     fun citedMessageIndex(citation: AssistantCitation): Int? {
-        if (citation.environmentId != citeEnvironment || citation.threadId != citeThread) return null
+        // A fork keeps the source thread's id in the quotes it inherited: the message lookup decides.
+        if (citation.environmentId != citeEnvironment) return null
         val headerAt = liveTurn.headerIndex?.minus(window.hiddenCount)?.coerceIn(0, shown.size)
         return citationScrollIndex(shown, citation.messageId, if (window.hasEarlier) 1 else 0, headerAt)
     }
