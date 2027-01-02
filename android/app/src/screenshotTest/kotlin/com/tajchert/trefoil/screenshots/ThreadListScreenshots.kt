@@ -20,6 +20,7 @@ import com.tajchert.trefoil.core.model.HostPressureKind
 import com.tajchert.trefoil.core.model.HostPressureLevel
 import com.tajchert.trefoil.core.model.ProviderInstance
 import com.tajchert.trefoil.core.model.ProviderUsageLimits
+import com.tajchert.trefoil.core.model.ThreadCaptain
 import com.tajchert.trefoil.core.model.ThreadGroup
 import com.tajchert.trefoil.core.model.UsageLimitWindow
 import com.tajchert.trefoil.core.session.ComposerDraft
@@ -91,6 +92,28 @@ private fun deniedThreads() = listOf(
         .copy(latestRunId = "r1", latestRunCompletedAt = ScreenshotFixtures.ago(4), lastVisitedAt = ScreenshotFixtures.ago(30), latestRunPermissionDenied = true, completionHeldBackgroundWork = true),
     ScreenshotFixtures.thread("t-seen", "Tidy the release notes", status = "completed", updatedMinutesAgo = 90, latestMessage = "Notes are updated."),
 )
+
+/** A captain leads the list although it is working, with its mark and status line; its thread's open question is its own. */
+private fun captainThreads() = listOf(
+    ScreenshotFixtures.thread("t-recent", "Tidy the release notes", updatedMinutesAgo = 2, latestMessage = "Notes are updated."),
+    ScreenshotFixtures.thread("t-busy", "Migrate the sync endpoint", status = "running", updatedMinutesAgo = 1, latestMessage = "Writing the handler…", branch = "feat/sync"),
+    ScreenshotFixtures.thread("t-captain", "Ship the 1.0 release", status = "running", updatedMinutesAgo = 5, latestMessage = "Started two threads.")
+        .copy(captain = ThreadCaptain(ScreenshotFixtures.ago(600), "Two threads at work, release notes next")),
+)
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 520)
+@Composable
+fun ThreadList_Captain_Light() {
+    PinnedTheme(darkTheme = false) { ThreadList(ScreenshotFixtures.connectedState(captainThreads()), select = {}, create = {}) }
+}
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 520, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun ThreadList_Captain_Dark() {
+    PinnedTheme(darkTheme = true) { ThreadList(ScreenshotFixtures.connectedState(captainThreads()), select = {}, create = {}) }
+}
 
 /** Unsent prompts: a "Drafts" block above the threads, and a thread with an unsent reply shows a pencil "Draft:" preview. */
 private fun draftsUi(): ComposerDraftUi {

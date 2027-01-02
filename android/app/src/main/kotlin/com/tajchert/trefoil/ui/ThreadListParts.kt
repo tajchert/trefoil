@@ -387,10 +387,12 @@ internal fun ThreadRow(state: ClientState, thread: ThreadSummary, project: Proje
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(title, Modifier.weight(1f), style = TrefoilType.rowTitle, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (thread.captain != null) Icon(TfIcons.Agents, "Captain", Modifier.size(16.dp), tint = c.muted)
                             hostPressureThreadNote(state, thread)?.let { HostPressureRowIcon(it) }
                             RowTime(thread, indicator, mark, now, state.connection)
                         }
-                        val preview = thread.latestMessage.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+                        // A captain says what it is doing in its own status line; its latest message is only the fallback.
+                        val preview = sequenceOf(thread.captain?.status.orEmpty(), thread.latestMessage).flatMap { it.lineSequence() }.map { it.trim() }.firstOrNull { it.isNotEmpty() }
                         val needs = indicator.kind in setOf("attention", "input")
                         // An unsent reply replaces the latest message unless the thread is open (its composer shows the text).
                         val draftLine = replyDraft?.takeIf { !selected }?.let(::draftFirstLine)
