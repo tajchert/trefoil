@@ -388,3 +388,13 @@ Follows T3 Code `7a93e6fa8d66` (nightly `0.1.19-nightly.20270101.7137`); the pre
 - **Files and diffs:** links to folders open the folder. `auto-imports.d.ts`, `*.gr.dart` and Flutter language files count as generated. Spaces around a workspace folder name are kept. Pasted clone commands may quote the address.
 
 Not ported: the session read beside the socket upgrade (one round trip, but it changes sign-in handling), `knownConfigDigest` (bytes only), the native OkHttp socket of #70523 (Trefoil already uses OkHttp), T3 Connect relay and many-machine launch work, and folder links ending in `/`.
+
+## Catch-up with T3 Code nightly 7146
+
+Follows T3 Code `afed833cbc84` (nightly `0.1.19-nightly.20270101.7146`); the previous pin was `7a93e6fa8d66`. No RPC was added, removed or renamed in between, and every new field is optional, so older servers keep working. The sparse settings digest is now `282d7a8c54dbe5a0` (`captainsEnabled`, off by default); servers that do not match it send full settings.
+
+- **Connecting:** the nightly itself has no connection work; these are older upstream rules Trefoil lacked. Timed against local fixtures with simulated delays, median of 3. A silent LAN gets 500 ms from the start of the connect, and only 100 ms more once a farther direct route has answered: 605 to 209 ms when the Tailnet answers, 729 to 324 ms for a public address, 727 to 510 ms for the tunnel. A reconnect after a network change uses the descriptor the host check just read (once, within 1 s, HTTPS or loopback only, never for SSH forwards or after another network change): 378 to 266 ms.
+- **Captains** (Labs in T3, #67294, with the later fixes #71104 and #71123): a thread that runs the user's other threads shows only what it says to the user from its promotion on, with its status line while it works. Its queue lists only the user's messages. In the thread list it keeps its place, carries a mark and its status, and is not counted as Working. A question one of its threads left open after its run is raised once the captain can no longer answer it.
+- **Conversation:** `message_user` text shows as the agent's own message.
+
+Not ported: making or ending a captain, moving threads to one, and the grouped list of its threads; questions from a captain's threads on a linked environment; token counts on compaction rows (#70686); the T3 Connect relay and many-machine launch work, which is most of what made T3's own apps connect faster.
