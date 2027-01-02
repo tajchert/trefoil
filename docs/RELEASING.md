@@ -1,5 +1,14 @@
 # Android releases
 
+Release `0.47.0` (`versionCode = 72`) follows T3 Code nightly `0389597052` and opens a thread's saved copy at once from a
+notification, read-only until the live server confirms the thread. Connecting waits less for a silent LAN and reuses the
+descriptor the host check just read; the timings against local fixtures are in `IMPLEMENTATION_STATUS.md`, with the full list
+of changes. Captain threads show only the conversation with the user, and a failed or stopped worktree setup can be retried.
+The sparse settings digest is `282d7a8c54dbe5a0`; other servers send full settings. The shell cache format is now 18, so the
+cached thread list is rebuilt once. Checked with unit tests, lint, screenshot tests, an apksim launch and the signed build
+installed over 0.46.0 on an emulator (launch, cold restart), not against a live T3 server; check opening a thread from a
+notification on a device.
+
 Release `0.46.0` (`versionCode = 71`) follows T3 Code nightly `7a93e6fa8d66` and recovers a lost connection faster. Against
 local fixtures (`ReconnectTimingTest`), recovery after a network change with a dead socket took 171 ms instead of 1527 ms, and
 after a dropped stable connection 215 ms instead of 2026 ms. In the foreground the app now keeps retrying, every 30 s growing to

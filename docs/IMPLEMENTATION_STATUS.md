@@ -389,7 +389,7 @@ Follows T3 Code `7a93e6fa8d66` (nightly `0.1.19-nightly.20270101.7137`); the pre
 
 Not ported: the session read beside the socket upgrade (it saves one round trip; an attempt was dropped after review because falling back to the serial order left races in rollback and in revoked sign-ins), `knownConfigDigest` (bytes only), the native OkHttp socket of #70523 (Trefoil already uses OkHttp), T3 Connect relay and many-machine launch work, and folder links ending in `/`.
 
-## Catch-up with T3 Code nightly 7146
+## Catch-up with T3 Code nightly 7146 (0.47.0)
 
 Follows T3 Code `afed833cbc84` (nightly `0.1.19-nightly.20270101.7146`); the previous pin was `7a93e6fa8d66`. No RPC was added, removed or renamed in between, and every new field is optional, so older servers keep working. The sparse settings digest is now `282d7a8c54dbe5a0` (`captainsEnabled`, off by default); servers that do not match it send full settings.
 
@@ -399,7 +399,7 @@ Follows T3 Code `afed833cbc84` (nightly `0.1.19-nightly.20270101.7146`); the pre
 
 Not ported: making or ending a captain, moving threads to one, and the grouped list of its threads; questions from a captain's threads on a linked environment; token counts on compaction rows (#70686); the T3 Connect relay and many-machine launch work, which is most of what made T3's own apps connect faster.
 
-## Catch-up with T3 Code nightly 7157
+## Catch-up with T3 Code nightly 7157 (0.47.0)
 
 Follows T3 Code `0389597052` (nightly `0.1.19-nightly.20270102.7157`); the previous pin was `afed833cbc84`. One RPC was added (`captains.moveLinkedThread`, not used here), none removed or renamed. The sparse settings digest is unchanged (`282d7a8c54dbe5a0`).
 
