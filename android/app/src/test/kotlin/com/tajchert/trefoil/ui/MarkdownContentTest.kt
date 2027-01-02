@@ -115,6 +115,13 @@ class MarkdownContentTest {
         assertEquals(listOf(MdNode.Paragraph("Loading ![x](/tmp/a")), parseMarkdown("Loading ![x](/tmp/a"))
     }
 
+    @Test fun aLinkWithoutADestinationShowsItsLabel() {
+        assertEquals("Ready! and docs", inlinePlainText("[Ready!]() and [docs]( )"))
+        assertEquals("bold", inlinePlainText("[**bold**]()"))
+        assertEquals("[label]()", inlinePlainText("`[label]()`"))
+        assertEquals("![chart]()", inlinePlainText("![chart]()"))
+    }
+
     @Test fun listAndTableImagesRenderAsTheirLabel() {
         val list = parseMarkdown("- first ![](/tmp/dir/shot.png)\n- ![Chart](/tmp/c.png)").single() as MdNode.ListBlock
         assertEquals("first shot.png", inlinePlainText(list.items[0].text))

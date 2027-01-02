@@ -330,7 +330,7 @@ private const val BARE_URL = "(?<![\\w/])$URL_START[^\\s<>`]+"
 private val inlineRegex = Regex(
     "\\\\([\\\\`*_{}\\[\\]()#+\\-.!|~>])" +                      // 1 escape
         "|`([^`]+)`" +                                            // 2 code
-        "|\\[((?:[^\\[\\]]|\\[[^\\]]*])+)]\\(\\s*([^)\\s]+)(?:\\s+\"[^\"]*\")?\\s*\\)" + // 3,4 link
+        "|\\[((?:[^\\[\\]]|\\[[^\\]]*])+)]\\(\\s*(?:([^)\\s]+)(?:\\s+\"[^\"]*\")?)?\\s*\\)" + // 3,4 link
         "|<($URL_START[^\\s<>]+)>|($BARE_URL)" +                    // 5,6 autolink, bare URL
         "|\\*\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*\\*" +                // 7 bold italic
         "|\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*|(?<!\\w)__(?=\\S)(.+?)(?<=\\S)__(?!\\w)" + // 8,9 bold
@@ -417,8 +417,11 @@ private fun AnnotatedString.Builder.appendInline(text: String, c: TrefoilColors,
             g[1] != null -> append(g[1]!!.value)
             g[2] != null -> withStyle(SpanStyle(fontFamily = MonoFamily, fontSize = codeSize, background = codeBg)) { append(g[2]!!.value) }
             g[3] != null -> {
-                val url = unwrapLinkDestination(g[4]!!.value)
-                if (isSafeLink(url) || parseThreadLink(url) != null) {
+                val url = unwrapLinkDestination(g[4]?.value.orEmpty())
+                // Nowhere to go: the label stands alone, except in `![alt]()`, which stays as written.
+                if (g[4] == null) {
+                    if (text.getOrNull(m.range.first - 1) == '!') append(m.value) else inner(g[3]!!.value)
+                } else if (isSafeLink(url) || parseThreadLink(url) != null) {
                     appendUrl(url, c, threads, onLink) { inner(g[3]!!.value) }
                 } else {
                     val file = files?.resolve?.invoke(url)
