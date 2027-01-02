@@ -398,3 +398,15 @@ Follows T3 Code `afed833cbc84` (nightly `0.1.19-nightly.20270101.7146`); the pre
 - **Conversation:** `message_user` text shows as the agent's own message.
 
 Not ported: making or ending a captain, moving threads to one, and the grouped list of its threads; questions from a captain's threads on a linked environment; token counts on compaction rows (#70686); the T3 Connect relay and many-machine launch work, which is most of what made T3's own apps connect faster.
+
+## Catch-up with T3 Code nightly 7157
+
+Follows T3 Code `0389597052` (nightly `0.1.19-nightly.20270102.7157`); the previous pin was `afed833cbc84`. One RPC was added (`captains.moveLinkedThread`, not used here), none removed or renamed. The sparse settings digest is unchanged (`282d7a8c54dbe5a0`).
+
+- **Thread list and alerts:** a thread stays in Working while a side chat of it works. Threads taken over by a captain on another machine alert through that captain's rules. The captain's Agents list comes from its linked threads.
+- **New project:** created by name in the server's projects folder when the server offers one.
+- **Worktree setup:** a failed or stopped setup can be retried. It is sent once, and waits up to 120 s because the server first removes the stopped checkout; a route switch waits for it. A refused retry or resume shows the server's reason only when the error carries one (`detail`), else the general message.
+- **Opening from a notification:** the thread's saved copy opens at once, read-only, while the machine connects. It turns live, or closes with "This thread is no longer available", only on what the live server says. Over SSH on a cold start the copy shows once the tunnel is open; a stalled disk can delay opening by up to 400 ms.
+- **Text and questions:** fork quotes, terminal codes, search with `İ`, empty and unclosed links, inline code, optional multi-select questions, project badge initials, and port digits of any script.
+
+Not ported: taking a thread from a captain or giving it back, moving a group to a captain, when a limited thread can resume, `knownConfigDigest`, `omitOlderDelegatedTasks`, hiding untouched Antigravity limits, and switching the model once a worktree is set up.
