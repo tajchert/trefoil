@@ -173,6 +173,18 @@ class WorkLogPresentationTest {
         assertEquals("Listed scheduled tasks", workEntryLabel(ToolActivity("l", "mcp__t3-code__list_scheduled_tasks", kind = "dynamic_tool", status = "completed")))
     }
 
+    @Test fun captainToolsHaveTheirOwnLabels() {
+        fun call(name: String, status: String = "completed", input: String? = null) =
+            ToolActivity("t", "mcp__t3-code__$name", kind = "dynamic_tool", status = status, input = input)
+        assertEquals("Updated its status", workEntryLabel(call("user_status_update")))
+        assertEquals("Sending a message", liveWorkLabel(call("message_user", "running")))
+        assertEquals("Failed to send a message", singleWorkLabel(call("message_user", "failed")))
+        assertEquals("Took over a thread", workEntryLabel(call("t3_captain_thread", input = """{"action":"take_over","threadId":"a"}""")))
+        assertEquals("Gave back a thread", workEntryLabel(call("t3_captain_thread", input = """{"action":"give_back","threadId":"a"}""")))
+        assertEquals("Giving back a thread", liveWorkLabel(call("t3_captain_thread", "running", """{"args":{"action":"give_back"}}""")))
+        assertEquals("Took over a thread", workEntryLabel(call("t3_captain_thread")))
+    }
+
     @Test fun commandProgramNameSkipsNavigationEnvAndWrappers() {
         assertEquals("gradlew", commandProgramName("cd /x; FOO=1 ./gradlew test"))
         assertEquals("npm", commandProgramName("cd app && npm test"))

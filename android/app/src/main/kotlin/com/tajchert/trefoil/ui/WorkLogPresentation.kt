@@ -344,6 +344,10 @@ private val t3Tools: Map<String, T3Tool> = buildMap {
     tool("update_scheduled_task", WorkAction.Other, "Update|Updating|Updated|a scheduled task")
     tool("delete_scheduled_task", WorkAction.Other, "Delete|Deleting|Requested deletion of|a scheduled task")
     tool("run_scheduled_task_now", WorkAction.Other, "Run|Running|Requested a run of|a scheduled task")
+    tool("message_user", WorkAction.Other, "Send|Sending|Sent|a message")
+    tool("user_status_update", WorkAction.Other, "Update|Updating|Updated|its status")
+    tool("t3_captain_thread", WorkAction.Other, "Take over|Taking over|Took over|a thread")
+    tool("t3_captain_thread_give_back", WorkAction.Other, "Give back|Giving back|Gave back|a thread")
 }
 
 private val t3ServerAliases = setOf("t3-code", "t3_code", "t3code", "t3-code-direct", "t3_code_direct")
@@ -359,15 +363,22 @@ private val ToolActivity.t3Tool: T3Tool? get() {
     val name = mcpToolName.find(label)?.let { match -> match.groupValues[2].takeIf { match.groupValues[1].lowercase() in t3ServerAliases } }
         ?: namespacedToolName.find(label)?.groupValues?.get(1)
         ?: label.lowercase().replace(toolNameSeparators, "_")
-    // T3: a `schedule_task` call that names a task updates it.
-    return t3Tools[if (name == "schedule_task" && namesScheduledTask(input)) "update_scheduled_task" else name]
+    return t3Tools[when {
+        // T3: a `schedule_task` call that names a task updates it.
+        name == "schedule_task" && namesInput(input, "scheduledTaskId") -> "update_scheduled_task"
+        // T3 action tools: one name, labelled by its `action`.
+        name == "t3_captain_thread" && inputField(input, "action") == JsonPrimitive("give_back") -> "t3_captain_thread_give_back"
+        else -> name
+    }]
 }
 
-private fun namesScheduledTask(input: String?): Boolean {
-    val fields = input?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() } as? JsonObject ?: return false
-    val id = fields["scheduledTaskId"] ?: (fields["args"] as? JsonObject)?.get("scheduledTaskId")
-    return id != null && id !is JsonNull
+/** [name] of a tool call's input, also when the arguments are wrapped in `args`. */
+private fun inputField(input: String?, name: String): JsonElement? {
+    val fields = input?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() } as? JsonObject ?: return null
+    return fields[name] ?: (fields["args"] as? JsonObject)?.get(name)
 }
+
+private fun namesInput(input: String?, name: String) = inputField(input, name).let { it != null && it !is JsonNull }
 
 /** T3 `resolveT3McpToolPresentation` display name for a status; unknown statuses read as settled. */
 private fun t3ToolDisplayName(activity: ToolActivity, status: Lifecycle): String? {
