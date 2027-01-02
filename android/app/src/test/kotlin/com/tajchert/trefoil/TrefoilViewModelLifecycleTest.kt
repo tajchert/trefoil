@@ -730,4 +730,47 @@ class TrefoilViewModelLifecycleTest {
         assertSame(shared, pool(field(model, "tokens")))
         assertSame(shared, pool(field(model, "environmentProbe")))
     }
+
+    private val setup = SetupRetry("thread", "run-1", "T1")
+    private fun offerSetup(retry: SetupRetry = setup) {
+        openFreshThread()
+        mutable.value = mutable.value.copy(activities = listOf(ToolActivity("e1", "Setup failed", kind = "error", status = "failed", setupRetry = retry)))
+    }
+    private fun retriesSent() = sent.filter { it.contains("prepared-run.retry") }
+    private fun refuseLast(command: String) {
+        val id = Regex(""""id":"(\d+)"""").find(sent.last { it.contains(command) })!!.groupValues[1]
+        deliver("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"OrchestrationDispatchCommandError","message":"Another run is active."}}]}}""")
+        advance(500)
+    }
+
+    @Test fun aSetupRetryIsSentOnceUntilAnotherAttemptStops() {
+        offerSetup()
+        model.retrySetup("fixture", setup); model.retrySetup("fixture", setup)
+        advance(500)
+        model.retrySetup("fixture", setup); advance(500)
+        assertEquals(1, retriesSent().size)
+        assertEquals(setOf(com.tajchert.trefoil.ui.setupRetryKey("fixture", setup)), model.setupRetriesSent.value)
+        val next = setup.copy(stoppedAt = "T2")
+        offerSetup(next)
+        model.retrySetup("fixture", next); advance(500)
+        assertEquals(2, retriesSent().size)
+    }
+
+    @Test fun aRefusedSetupRetryShowsTheReasonAndUnlocks() {
+        offerSetup()
+        model.retrySetup("fixture", setup); advance(500)
+        refuseLast("prepared-run.retry")
+        assertEquals("Could not retry the setup. Another run is active.", model.notice.value)
+        assertTrue(model.setupRetriesSent.value.isEmpty())
+        assertEquals("nothing is resent by itself", 1, retriesSent().size)
+    }
+
+    @Test fun aRefusedResumeShowsTheServersReason() {
+        openFreshThread()
+        mutable.value = mutable.value.copy(runResume = RunResume("run-stopped"))
+        model.resumeQueue(shown, "run-stopped"); advance(500)
+        refuseLast("manualContinuationOfRunId")
+        assertEquals("Could not resume the thread. Another run is active.", model.notice.value)
+        assertTrue(model.resumePending.value.isEmpty())
+    }
 }

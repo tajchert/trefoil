@@ -26,6 +26,7 @@ import com.tajchert.trefoil.ui.loadSwipeActions
 import com.tajchert.trefoil.ui.saveSwipeActions
 import com.tajchert.trefoil.ui.threadWriteReport
 import com.tajchert.trefoil.ui.stopKey
+import com.tajchert.trefoil.ui.setupRetryKey
 import com.tajchert.trefoil.ui.stillApplies
 import com.tajchert.trefoil.ui.ComposerCatalogTarget
 import com.tajchert.trefoil.ui.composerCatalogTarget
@@ -621,9 +622,12 @@ class TrefoilViewModel internal constructor(
                 // A stray cancellation (e.g. an inner timeout) while this job is alive is a failure, never silence.
                 coroutineContext.ensureActive(); _notice.value = failure
             }
+            catch (e: ShownFailure) { _notice.value = e.message }
             catch (_: Exception) { _notice.value = failure }
         }
     }
+    /** A failure whose [message] the user should read as it is. */
+    private class ShownFailure(message: String, cause: Throwable) : Exception(message, cause)
 
     /** A mutation the user started; counted so a route switch never abandons it. */
     private fun mutation(failure: String, block: suspend () -> Unit) = action(failure) { mutationsInFlight.tracked { block() } }
@@ -1296,8 +1300,24 @@ class TrefoilViewModel internal constructor(
     fun resumeQueue(target: ThreadTarget, runId: String?) {
         val current = client.state.value
         if (current.environment?.id != target.environmentId || current.selectedThreadId != target.threadId) { _notice.value = "The conversation changed before it was resumed. Try again."; return }
-        if (runId != null) queueOperation("Could not resume the thread. Check the thread status before trying again.", resume = true) { client.resumeThread(target, runId) }
+        if (runId != null) queueOperation("Could not resume the thread. Check the thread status before trying again.", resume = true) { withReason("Could not resume the thread.") { client.resumeThread(target, runId) } }
         else queueOperation("Could not resume the queue. Check the thread status before trying again.", resume = true) { client.resumeQueue(target) }
+    }
+    /** Runs [block]; a refusal the server explained is shown as "[failure] reason" instead of the caller's general message. */
+    private suspend fun withReason(failure: String, block: suspend () -> Unit) =
+        try { block() } catch (e: RunCommandRefused) { throw ShownFailure("$failure ${e.message}", e) }
+    private val _setupRetriesSent = MutableStateFlow(emptySet<String>())
+    /** The setup attempts (see [setupRetryKey]) whose Retry was sent; a next attempt has another key, a failed send leaves. */
+    internal val setupRetriesSent: StateFlow<Set<String>> = _setupRetriesSent.asStateFlow()
+    /** Retries a failed or stopped worktree setup once; the lock is taken here at the tap and stays until its outcome shows. */
+    fun retrySetup(environmentId: String, retry: SetupRetry) {
+        val key = setupRetryKey(environmentId, retry)
+        if (key in _setupRetriesSent.value) return
+        _setupRetriesSent.update { it + key }
+        mutation("Could not retry the setup. Check the thread status before trying again.") {
+            try { withReason("Could not retry the setup.") { client.retryWorkspacePreparation(environmentId, retry) } }
+            catch (e: Throwable) { _setupRetriesSent.update { it - key }; throw e }
+        }
     }
     val searchMessages: suspend (String, String, String?) -> MessageSearchResult = { environmentId, query, projectId -> client.searchMessages(environmentId, query, projectId) }
     val findInThread: suspend (String, String, String, ThreadFindStart?, Int, Boolean) -> ThreadFindResult =

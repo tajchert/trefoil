@@ -1,6 +1,7 @@
 package com.tajchert.trefoil.core.session
 
 import com.tajchert.trefoil.core.model.RunResume
+import com.tajchert.trefoil.core.model.SetupRetry
 import com.tajchert.trefoil.core.model.ThreadForkPoint
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -78,5 +79,40 @@ class ThreadResumeForkTest {
         assertEquals(allowed, point("""{"context":{"supportsFullThreadHandoff":true}}"""))
         assertNull(point("""{"threads":{"canForkThread":true,"canForkFromTurn":true},"identity":{"nativeThreadIds":"weak"}}"""))
         assertNull(point("{}"))
+    }
+
+    private fun setupRun(status: String, extra: String = ""","completedAt":"T1"""", preparation: String? = """{"type":"worktree"}""") =
+        """{"id":"r1","ordinal":1,"status":"$status"$extra${preparation?.let { ""","workspacePreparation":$it""" }.orEmpty()}}"""
+    private val setupError = failure(""""code":"workspace_preparation_failed","message":"branch exists"""")
+    private fun setupCommand(status: String = "interrupted", input: String = "Preparing workspace") =
+        """{"id":"c1","type":"command_execution","status":"$status","runId":"r1","input":"$input"}"""
+    private val stopRow = """{"id":"s1","type":"run_interrupt_result","status":"completed","runId":"r1"}"""
+    /** The row that offers Retry, as the timeline gets it. */
+    private fun retries(run: String, items: String, thread: String = "") = projection(run, items, thread).let { p ->
+        toolActivities(p, (p.getValue("turnItems") as kotlinx.serialization.json.JsonArray).map { it.jsonObject }).filter { it.setupRetry != null }.associate { it.id to it.setupRetry }
+    }
+
+    @Test fun aFailedSetupIsRetriedFromItsErrorRow() {
+        val retry = SetupRetry("t", "r1", "T1")
+        assertEquals(mapOf("e1" to retry), retries(setupRun("failed"), setupError))
+        assertEquals("any preparation type", mapOf("e1" to retry), retries(setupRun("failed", preparation = """{"type":"later"}"""), setupError))
+        val none = emptyMap<String, SetupRetry>()
+        assertEquals("an older server", none, retries(setupRun("failed", preparation = null), setupError))
+        assertEquals("null", none, retries(setupRun("failed", preparation = "null"), setupError))
+        assertEquals("another failure", none, retries(setupRun("failed"), failure(""""code":"other","message":"boom"""")))
+        assertEquals("already retried", none, retries(setupRun("failed"), setupError.replace("\"failed\",\"runId", "\"cancelled\",\"runId")))
+        assertEquals("running again", none, retries(setupRun("running", extra = ""), setupError))
+        assertEquals("still settling", none, retries(setupRun("failed", extra = ""), setupError))
+        assertEquals("archived", none, retries(setupRun("failed"), setupError, ""","archivedAt":"T2""""))
+    }
+
+    @Test fun aSetupStoppedBeforeTheTurnIsRetriedFromItsInterruptRow() {
+        val items = "${setupCommand()},$stopRow"
+        val none = emptyMap<String, SetupRetry>()
+        assertEquals(mapOf("s1" to SetupRetry("t", "r1", "T1")), retries(setupRun("interrupted"), items))
+        assertEquals("the turn had started", none, retries(setupRun("interrupted", extra = ""","startedAt":"T0","completedAt":"T1""""), items))
+        assertEquals("not a worktree", none, retries(setupRun("interrupted", preparation = """{"type":"later"}"""), items))
+        assertEquals("setup finished", none, retries(setupRun("interrupted"), "${setupCommand(status = "completed")},$stopRow"))
+        assertEquals("another command", none, retries(setupRun("interrupted"), "${setupCommand(input = "ls")},$stopRow"))
     }
 }

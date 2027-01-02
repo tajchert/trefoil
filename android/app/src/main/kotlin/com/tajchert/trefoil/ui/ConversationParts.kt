@@ -309,6 +309,7 @@ private fun WorkEntry(activity: ToolActivity, single: Boolean, live: Boolean, ca
             if (changes != null && activity.kind == "file_change") OpenInChangesButton({ changes.open(activity.runId) }, Modifier.padding(start = 16.dp))
             else WorkEntryDetail(activity, canLoadActivity, onLoadActivity, find)
         }
+        activity.setupRetry?.let { SetupRetryButton(it) }
     }
 }
 

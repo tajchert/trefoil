@@ -1,12 +1,14 @@
 /* Resume and fork eligibility adapted from T3 Code (MIT): packages/client-runtime/src/state/threadExecution.ts
  * (`deriveResumableRunId`, `canResumeThread`), packages/shared/src/orchestrationV2ManualContinuation.ts
  * (`unsentManualContinuationSource`), packages/client-runtime/src/state/threadWorkflows.ts (`canForkProjectedAssistantItem`)
- * and packages/client-runtime/src/state/threadDetail.ts (`latestForkTargetAtomFamily`).
+ * and packages/client-runtime/src/state/threadDetail.ts (`latestForkTargetAtomFamily`). Setup retries adapted from
+ * packages/client-runtime/src/state/turnItemPresentation.ts (`workspacePreparationRetryRunIds`).
  * Copyright (c) 2026 T3 Tools Inc. See licenses/T3-Code-MIT.txt.
  */
 package com.tajchert.trefoil.core.session
 
 import com.tajchert.trefoil.core.model.RunResume
+import com.tajchert.trefoil.core.model.SetupRetry
 import com.tajchert.trefoil.core.model.ThreadForkPoint
 import com.tajchert.trefoil.core.protocol.obj
 import com.tajchert.trefoil.core.protocol.objects
@@ -22,6 +24,8 @@ import kotlinx.serialization.json.put
 /** What T3 clients send with a continuation; a server that knows `manualContinuationOfRunId` words the prompt itself. */
 internal const val RESUME_RUN_TEXT = "Continue where you left off."
 private const val WORKSPACE_MISSING_CODE = "t3_workspace_missing"
+private const val WORKSPACE_PREPARATION_FAILED_CODE = "workspace_preparation_failed"
+private const val WORKSPACE_PREPARATION_INPUT = "Preparing workspace"
 private val FORKABLE_RUN_STATUSES = setOf("waiting", "completed", "interrupted", "failed", "cancelled")
 
 private fun JsonObject.inactive(): Boolean = trimmedString("archivedAt") != null || trimmedString("deletedAt") != null
@@ -124,6 +128,41 @@ private fun canForkFrom(capabilities: JsonObject?): Boolean {
     val threads = capabilities.obj("threads")
     return (threads.flag("canForkThread") == true && threads.flag("canForkFromTurn") == true && capabilities.obj("identity").string("nativeThreadIds") == "strong") ||
         capabilities.obj("context").flag("supportsFullThreadHandoff") == true
+}
+
+/**
+ * The setups T3 can retry, by the id of the row in [items] that says why each stopped: the `error` of a failed one, the
+ * `run_interrupt_result` of one stopped before its turn started. Servers that never send `workspacePreparation` offer none.
+ */
+internal fun setupRetries(projection: JsonObject, items: List<JsonObject>): Map<String, SetupRetry> {
+    val stopped = projection.objects("runs").filter { run ->
+        val preparation = run["workspacePreparation"] as? JsonObject ?: return@filter false
+        when (run.string("status")) {
+            "failed" -> true
+            "interrupted" -> run.trimmedString("startedAt") == null && preparation.string("type") == "worktree"
+            else -> false
+        }
+    }
+    val thread = projection.obj("thread")
+    val threadId = thread.trimmedString("id")
+    if (stopped.isEmpty() || threadId == null || thread.inactive()) return emptyMap()
+    val turnItems = projection.objects("turnItems")
+    return buildMap {
+        for (run in stopped) {
+            val runId = run.trimmedString("id") ?: continue
+            val stoppedAt = run.trimmedString("completedAt") ?: continue
+            val failed = run.string("status") == "failed"
+            fun failure(item: JsonObject) = item.string("type") == "error" && item.string("status") == "failed" &&
+                item.obj("failure").string("code") == WORKSPACE_PREPARATION_FAILED_CODE
+            val retryable = turnItems.any { item ->
+                item.string("runId") == runId && if (failed) failure(item) else item.string("type") == "command_execution" &&
+                    item.string("input") == WORKSPACE_PREPARATION_INPUT && item.string("status") == "interrupted"
+            }
+            if (!retryable) continue
+            val row = items.lastOrNull { it.string("runId") == runId && if (failed) failure(it) else it.string("type") == "run_interrupt_result" && it.string("status") != "cancelled" }
+            row?.trimmedString("id")?.let { put(it, SetupRetry(threadId, runId, stoppedAt)) }
+        }
+    }
 }
 
 /** The body of the `message.dispatch` that continues [runId]; [provenance] adds who sends it. */

@@ -640,6 +640,7 @@ private fun toolImageRevision(item: JsonObject): String {
 /** [items] is [presentationItems] of [projection], passed in when the caller already built it. */
 internal fun toolActivities(projection: JsonObject, items: List<JsonObject> = presentationItems(projection)): List<ToolActivity> {
     val resolveAttempt = attemptResolver(projection)
+    val retries = setupRetries(projection, items)
     return items
     .filter { it.string("type") !in setOf("message", "user_message", "assistant_message", "user_input_request", "approval_request") }
     .map { item ->
@@ -687,6 +688,7 @@ internal fun toolActivities(projection: JsonObject, items: List<JsonObject> = pr
             savedOutputPath = if (kind == "command_execution") item.optionalText("savedOutputPath") else null,
             providerRetry = if (kind == "error") providerRetry(item) else null,
             toolNonExecutionKind = item.optionalText("toolNonExecutionKind"),
+            setupRetry = retries[item.string("id")],
             detailsOmitted = fileDetailsOmitted(item),
             fileName = item.optionalText("fileName"), diffStr = item.detailText("diffStr") ?: item.objects("changes").mapNotNull { it.detailText("diffStr") }.takeIf { it.isNotEmpty() }?.joinToString("\n\n"),
             oldStr = item.detailText("oldStr"), newStr = item.detailText("newStr"),

@@ -204,6 +204,8 @@ data class ToolActivity(
     val providerRetry: ProviderRetry? = null,
     /** Why a tool call never ran (`toolNonExecutionKind`), e.g. `user-rejected`; null when it ran or the server does not say. */
     val toolNonExecutionKind: String? = null,
+    /** Set on the one row that says why the worktree setup of its run stopped, while T3 can retry it. */
+    val setupRetry: SetupRetry? = null,
 )
 /** T3 `OrchestrationV2ProviderRetryMetadata` of an `error` item, with whether its failure class is `usage_limit`. */
 data class ProviderRetry(val attempt: Int, val maxAttempts: Int? = null, val delayMillis: Long? = null, val usageLimit: Boolean = false)
@@ -868,6 +870,8 @@ interface TrefoilClient {
      * while [target] is the open thread and [runId] its [ClientState.runResume]. Returns normally once the run was continued.
      */
     suspend fun resumeThread(target: ThreadTarget, runId: String) { error("Resuming is unavailable") }
+    /** `prepared-run.retry`: prepares the workspace of [retry]'s run again. Sent once, and only while its thread is open and still offers [retry]. */
+    suspend fun retryWorkspacePreparation(environmentId: String, retry: SetupRetry) { error("Retrying the setup is unavailable") }
     /** Linked machines [threadId] can move to (`threadHandoff.options`); read-only. Only when [ClientState.threadHandoffSupported]. */
     suspend fun handoffOptions(threadId: String): List<ThreadHandoffOption> { error("Moving threads is unavailable") }
     /** Moves [threadId] to [environmentId] (`threadHandoff.start`), answering the request [turnItemId] when set. Sent once. */

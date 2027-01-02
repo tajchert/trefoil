@@ -25,6 +25,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 private const val FRESH_THREAD_WAIT_MS = 3_000L
+private const val SETUP_RETRY_TIMEOUT_MS = 120_000L
 /** From the start of a connect, how long better-ranked routes may take to answer before a verified one is chosen without them. */
 internal const val ROUTE_HEAD_START_MS = 500L
 /** T3 `FAILED_ROUTE_RETRY_MS`: a route that failed at once is asked again after this, while the others are still silent. */
@@ -4824,8 +4825,31 @@ class T3Client(
             if (!offered()) throw CommandNotSent("The conversation changed; try again")
             Triple(threadSession(), threadCommand("message.dispatch", target.threadId, resumeRunMessage(runId, UUID.randomUUID().toString()) { provenance() }), state.value.queueHeld)
         }
-        sendInSession(session, "resume", message, offered)
+        refusedWithReason { sendInSession(session, "resume", message, offered) }
         if (held) releaseQueueAfterResume(session.epoch, target.threadId)
+    }
+    /**
+     * T3 `retryWorkspacePreparation`. Sent once. The server first waits for the stopped setup to remove its checkout, which can
+     * outlast an ordinary request, so a slow answer is not taken for an unknown outcome too early.
+     */
+    override suspend fun retryWorkspacePreparation(environmentId: String, retry: SetupRetry): Unit = mutating {
+        val sameThread = requestCardCheck(environmentId, retry.threadId)
+        val offered = { state.value.activities.any { it.setupRetry == retry } }
+        val (session, payload) = synchronized(lifecycleLock) {
+            sameThread(); requireWrite(); requireNotMoved()
+            if (!offered()) throw CommandNotSent("The conversation changed; try again")
+            threadSession() to threadCommand("prepared-run.retry", retry.threadId, buildJsonObject { put("runId", retry.runId) })
+        }
+        refusedWithReason {
+            mutation(session.epoch, "setup retry") {
+                requireReceipt(rpc("orchestration.dispatchCommand", payload, session.epoch, guard = { writableSession(session) && offered() },
+                    timeoutMillis = maxOf(requestTimeoutMillis, SETUP_RETRY_TIMEOUT_MS)))
+            }
+        }
+    }
+    /** A refusal of [send] that says why is thrown as [RunCommandRefused]; every other failure passes through. */
+    private suspend fun refusedWithReason(send: suspend () -> Unit) = try { send() } catch (error: IllegalStateException) {
+        throw (error.cause as? ServerRejected)?.let { refusalReason(it.error) }?.let(::RunCommandRefused) ?: error
     }
     private suspend fun releaseQueueAfterResume(epoch: Long, threadId: String) {
         val payload = synchronized(lifecycleLock) {

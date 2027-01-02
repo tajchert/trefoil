@@ -24,6 +24,7 @@ class ThreadResumeForkSessionTest {
         @Volatile var fork = Reply.Accept
         @Volatile var message = Reply.Accept
         @Volatile var queue = Reply.Accept
+        @Volatile var retry = Reply.Accept
         /** Runs before the continuation is answered. */
         @Volatile var onMessage: () -> Unit = {}
         /** Whether an accepted fork reaches the shell. */
@@ -39,6 +40,8 @@ class ThreadResumeForkSessionTest {
                         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null) }
                         override fun onMessage(webSocket: WebSocket, text: String) {
                             val frame = EffectRpc.decode(text).single()
+                            // As a live server does while it works on a slow command.
+                            if (frame.string("_tag") == "Ping") { webSocket.send("""{"_tag":"Pong"}"""); return }
                             if (frame.string("_tag") != "Request") return
                             val id = frame.string("id")
                             when (frame.string("tag")) {
@@ -52,7 +55,7 @@ class ThreadResumeForkSessionTest {
                                 "orchestration.getThreadProjection" -> complete(webSocket, id, projection(frame.obj("payload").string("threadId")))
                                 "orchestration.dispatchCommand" -> {
                                     val command = frame.obj("payload"); commands += command
-                                    val reply = when (command.string("type")) { "thread.fork" -> fork; "message.dispatch" -> message; "queue.resume" -> queue; else -> Reply.Accept }
+                                    val reply = when (command.string("type")) { "thread.fork" -> fork; "message.dispatch" -> message; "queue.resume" -> queue; "prepared-run.retry" -> retry; else -> Reply.Accept }
                                     if (command.string("type") == "message.dispatch") onMessage()
                                     when (reply) {
                                         Reply.Accept -> {
@@ -264,6 +267,67 @@ class ThreadResumeForkSessionTest {
             f.connect(); f.select { it.forkPoint != null && it.runResume != null }
             f.client.disconnect()
             assertNull(f.client.state.value.runResume); assertNull(f.client.state.value.forkPoint)
+        }
+    }
+
+    private val failedSetup = """{"thread":{"id":"parent"},"messages":[],"runs":[{"id":"r1","ordinal":1,"status":"failed","completedAt":"T1","workspacePreparation":{"type":"worktree"}}],
+        "turnItems":[{"id":"e1","type":"error","status":"failed","runId":"r1","ordinal":1,"failure":{"code":"workspace_preparation_failed","message":"branch exists"}}],"runtimeRequests":[]}"""
+    private val retry = SetupRetry("parent", "r1", "T1")
+    private suspend fun Fixture.selectFailedSetup() = select { state -> state.activities.any { it.setupRetry != null } }
+
+    @Test fun aSetupRetryIsSentOnceWithItsRun() = runBlocking<Unit> {
+        Fixture(failedSetup).use { f ->
+            f.connect(); f.selectFailedSetup()
+            f.client.retryWorkspacePreparation("env", retry)
+            val command = f.commands.single()
+            assertEquals(setOf("type", "commandId", "threadId", "runId"), command.keys)
+            assertEquals("prepared-run.retry", command.string("type"))
+            assertEquals("parent", command.string("threadId"))
+            assertEquals("r1", command.string("runId"))
+            assertTrue(command.string("commandId").isNotBlank())
+        }
+    }
+
+    @Test fun aRefusedSetupRetryOrResumeCarriesTheServersReason() = runBlocking<Unit> {
+        Fixture(failedSetup).use { f ->
+            f.connect(); f.selectFailedSetup()
+            f.retry = Reply.Reject
+            val refused = failure { f.client.retryWorkspacePreparation("env", retry) }
+            assertTrue(refused is RunCommandRefused); assertEquals("Command rejected", refused.message)
+            assertEquals(1, f.commands.size)
+            assertEquals(ConnectionStatus.Connected, f.client.state.value.connection)
+        }
+        Fixture(thread("interrupted")).use { f ->
+            f.connect(); f.select { it.runResume != null }
+            f.message = Reply.Reject
+            val refused = failure { f.client.resumeThread(parent, "r1") }
+            assertTrue(refused is RunCommandRefused); assertEquals("Command rejected", refused.message)
+        }
+    }
+
+    @Test fun aSlowSetupRetryOutlastsAnOrdinaryRequest() = runBlocking<Unit> {
+        Fixture(failedSetup, requestTimeoutMillis = 1_500).use { f ->
+            f.connect(); f.selectFailedSetup()
+            f.retry = Reply.Silent
+            val sending = async { runCatching { f.client.retryWorkspacePreparation("env", retry) } }
+            delay(2_500)
+            if (sending.isCompleted) throw AssertionError("The retry ended early", sending.await().exceptionOrNull())
+            assertEquals(ConnectionStatus.Connected, f.client.state.value.connection)
+            f.client.disconnect()
+            assertTrue(sending.await().isFailure)
+            assertEquals(1, f.commands.size)
+        }
+    }
+
+    @Test fun aSetupRetryNoLongerOfferedSendsNothing() = runBlocking<Unit> {
+        Fixture(failedSetup).use { f ->
+            f.connect(); f.selectFailedSetup()
+            failure { f.client.retryWorkspacePreparation("env", retry.copy(stoppedAt = "T0")) }
+            failure { f.client.retryWorkspacePreparation("env", retry.copy(threadId = "other")) }
+            failure { f.client.retryWorkspacePreparation("elsewhere", retry) }
+            f.client.disconnect()
+            failure { f.client.retryWorkspacePreparation("env", retry) }
+            assertTrue(f.commands.isEmpty())
         }
     }
 }

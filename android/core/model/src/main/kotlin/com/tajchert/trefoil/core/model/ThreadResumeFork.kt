@@ -12,6 +12,15 @@ package com.tajchert.trefoil.core.model
 data class RunResume(val runId: String, val blocked: Boolean = false)
 
 /**
+ * The run [runId] of [threadId] whose worktree setup failed or was stopped before the turn started, so T3 can prepare it again.
+ * [stoppedAt] is when that happened: every attempt has its own, so it names the one this retries.
+ */
+data class SetupRetry(val threadId: String, val runId: String, val stoppedAt: String)
+
+/** The server refused to continue a run or to retry its setup; nothing changed and [message] is its reason. */
+class RunCommandRefused(message: String) : IllegalStateException(message)
+
+/**
  * Where a fork of the selected thread starts: the run of its last completed assistant reply, shown as [messageId].
  * [sourceThreadId] is the thread that ran it, which differs from the selected one for a reply inherited from a fork's source.
  */

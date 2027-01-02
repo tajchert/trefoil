@@ -12,6 +12,7 @@ import android.os.Looper
 import android.content.Intent
 import android.view.KeyboardShortcutGroup
 import android.view.Menu
+import com.tajchert.trefoil.core.model.selectedHandoff
 import com.tajchert.trefoil.ui.shell.keyboardShortcutGroups
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -51,6 +52,8 @@ import com.tajchert.trefoil.ui.TrefoilApp
 import com.tajchert.trefoil.ui.LocalCommandOutputStream
 import com.tajchert.trefoil.ui.LocalMcpSettings
 import com.tajchert.trefoil.ui.LocalMcpSignIn
+import com.tajchert.trefoil.ui.LocalSetupRetry
+import com.tajchert.trefoil.ui.setupRetryUi
 import com.tajchert.trefoil.ui.LocalPastedKeys
 import com.tajchert.trefoil.ui.LocalQueuedSkillRestart
 import com.tajchert.trefoil.ui.LocalRequestCards
@@ -357,6 +360,10 @@ class MainActivity : ComponentActivity() {
             val mcpSignInUi = remember(mcpSignInState, state.environment?.id, state.connection, state.canManageProviders) {
                 mcpSignInUi(mcpSignInState, state, model.mcpSignIn)
             }
+            val setupRetriesSent by model.setupRetriesSent.collectAsStateWithLifecycle()
+            val setupRetryUi = remember(setupRetriesSent, state.environment?.id, state.selectedThreadId, state.connection, state.canWriteThreads, state.canWrite, state.selectedHandoff) {
+                setupRetryUi(state, setupRetriesSent, model::retrySetup)
+            }
             val requestCardsState by model.requestCards.state.collectAsStateWithLifecycle()
             val requestCards = remember(requestCardsState, state.environment?.id, state.selectedThreadId, state.connection, state.shellLive, state.canWriteThreads) {
                 requestCardsUi(requestCardsState, state, model.requestCards)
@@ -396,7 +403,7 @@ class MainActivity : ComponentActivity() {
                     { openDownloaded(it) }, { openDownloaded(it, share = true) }, { openDownloaded(it, install = true) },
                     imageLoader = model.fileDownloads.images, htmlLoader = model.fileDownloads.htmlRenders)
             }
-            ProvideWindowFold { CompositionLocalProvider(LocalAppVersion provides appVersionLine(BuildConfig.VERSION_NAME, BuildConfig.COMMIT), LocalDiffFoldPreference provides diffFolds, LocalMcpSignIn provides mcpSignInUi, LocalRequestCards provides requestCards, LocalQueuedSkillRestart provides skillRestartUi, LocalPastedKeys provides pastedKeys, LocalMcpSettings provides openMcpSettings, LocalServerUpdate provides serverUpdateUi, LocalProviderUpdate provides providerUpdateUi, LocalVoiceDictation provides voiceUi, LocalComposerAttachments provides attachmentsUi, LocalCommandOutputStream provides model.commandOutput) { TrefoilApp(
+            ProvideWindowFold { CompositionLocalProvider(LocalAppVersion provides appVersionLine(BuildConfig.VERSION_NAME, BuildConfig.COMMIT), LocalDiffFoldPreference provides diffFolds, LocalMcpSignIn provides mcpSignInUi, LocalSetupRetry provides setupRetryUi, LocalRequestCards provides requestCards, LocalQueuedSkillRestart provides skillRestartUi, LocalPastedKeys provides pastedKeys, LocalMcpSettings provides openMcpSettings, LocalServerUpdate provides serverUpdateUi, LocalProviderUpdate provides providerUpdateUi, LocalVoiceDictation provides voiceUi, LocalComposerAttachments provides attachmentsUi, LocalCommandOutputStream provides model.commandOutput) { TrefoilApp(
                 onThreadShown = model::setThreadShown,
                 searchMessages = model.searchMessages, findInThread = model.findInThread,
                 onHtmlPreviewTheme = model::setHtmlPreviewTheme,
