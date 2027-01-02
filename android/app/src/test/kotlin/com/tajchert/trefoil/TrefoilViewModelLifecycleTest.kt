@@ -739,7 +739,7 @@ class TrefoilViewModelLifecycleTest {
     private fun retriesSent() = sent.filter { it.contains("prepared-run.retry") }
     private fun refuseLast(command: String) {
         val id = Regex(""""id":"(\d+)"""").find(sent.last { it.contains(command) })!!.groupValues[1]
-        deliver("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"OrchestrationDispatchCommandError","message":"Another run is active."}}]}}""")
+        deliver("""{"_tag":"Exit","requestId":"$id","exit":{"_tag":"Failure","cause":[{"_tag":"Fail","error":{"_tag":"OrchestrationV2DispatchCommandError","message":"Failed to dispatch orchestration V2 command","detail":"Another run is active."}}]}}""")
         advance(500)
     }
 

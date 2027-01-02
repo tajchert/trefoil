@@ -65,7 +65,7 @@ class ScreenSessionTest {
         }
         suspend fun connect() {
             client.connect(SavedEnvironment(environmentId, "Fixture", server.url("/").toString(), "bearer-secret"))
-            withTimeout(30_000) { client.state.first { it.canWrite || (scopes == "\"orchestration:read\"" && it.connection == ConnectionStatus.Connected) } }
+            withTimeout(30_000) { client.state.first { it.canWrite || (scopes == "\"orchestration:read\"" && it.connection == ConnectionStatus.Connected && it.shellLive) } }
             client.selectThread("t")
             if (scopes.contains("orchestration:operate")) withTimeout(30_000) { client.state.first { it.canWrite } }
         }
