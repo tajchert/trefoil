@@ -96,6 +96,16 @@ fun Conversation_Chat_Light() = Screen(fx.chatState())
 @Composable
 fun Conversation_Chat_Dark() = Screen(fx.chatState(), dark = true)
 
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 800)
+@Composable
+fun Conversation_Captain_Light() = Screen(fx.captainState())
+
+@PreviewTest
+@Preview(showBackground = true, widthDp = 400, heightDp = 800, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun Conversation_Captain_Dark() = Screen(fx.captainState(), dark = true)
+
 private fun unreadable(state: ClientState) = state.copy(threadError = "Thread thread-7f3a could not be read: event 412 has an unknown type.", canWrite = false, canStop = false, activeRunId = null)
 
 @PreviewTest

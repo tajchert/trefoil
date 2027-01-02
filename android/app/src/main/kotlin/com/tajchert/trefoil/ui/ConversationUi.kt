@@ -535,20 +535,21 @@ internal fun Conversation(
     LaunchedEffect(sendFailed) { sendFailed.collect { if (submissionId == null) submitted = null } }
     val foldMemo = LocalTimelineFoldMemo.current
     val hasMoreHistory = history.hasMore && history.threadId == state.selectedThreadId
-    val folded = remember(state.selectedThreadId, state.messages, state.activities, state.activeRunId, state.runs, hasMoreHistory) {
-        foldMemo?.fold(state.selectedThreadId, state.messages, state.activities, state.activeRunId, state.runs, hasMoreHistory)
-            ?: foldConversationTimeline(conversationTimeline(state.messages, state.activities), state.activeRunId, state.runs, hasMoreHistory)
+    val captain = openCaptain(state, isDraft = draft != null)
+    val folded = remember(state.selectedThreadId, state.messages, state.activities, state.activeRunId, state.runs, hasMoreHistory, captain?.promotedAt) {
+        foldMemo?.fold(state.selectedThreadId, state.messages, state.activities, state.activeRunId, state.runs, hasMoreHistory, captain)
+            ?: foldedConversation(state.messages, state.activities, state.activeRunId, state.runs, hasMoreHistory, captain)
     }
     val entries = remember(folded, state.selectedThreadId) { pendingSecretsLast(folded, state.selectedThreadId) }
     val shellThreadIds = remember(state.threads, state.shellLive, state.connection, state.selectedThreadId, state.familiesRead) { completeShellThreadIds(state) }
     val roster = remember(state.runs, state.subagents, shellThreadIds, draft) { if (draft == null) subagentRoster(state.runs, state.subagents, shellThreadIds) else null }
     val streaming = state.messages.any { it.streaming }
     val turnEnded = state.runs.firstOrNull { it.id == state.activeRunId }?.turnEnded == true
-    val liveTurn = remember(entries, state.activeRunId, roster, state.subagents, streaming, state.requests.isNotEmpty(), turnEnded) {
-        liveTurnLayout(entries, state.activeRunId, roster, state.subagents, streaming, state.requests.isNotEmpty(), turnEnded)
+    val liveTurn = remember(entries, state.activeRunId, roster, state.subagents, streaming, state.requests.isNotEmpty(), turnEnded, captain, state.threads) {
+        captainLiveTurn(state, captain, turnEnded) ?: liveTurnLayout(entries, state.activeRunId, roster, state.subagents, streaming, state.requests.isNotEmpty(), turnEnded)
     }
-    val backgroundWork = remember(state.backgroundWork, liveTurn.thinkingLabel, state.requests.isNotEmpty(), draft) {
-        if (draft == null) backgroundWorkStatus(state.backgroundWork, liveTurn.thinkingLabel, state.requests.isNotEmpty()) else null
+    val backgroundWork = remember(state.backgroundWork, liveTurn.activeLabel, state.requests.isNotEmpty(), draft) {
+        if (draft == null) backgroundWorkStatus(state.backgroundWork, liveTurn.activeLabel, state.requests.isNotEmpty()) else null
     }
     // Client-side window over the fully loaded timeline. Deliberately not saveable (like T3, expanded history is not
     // persisted): the shell's per-thread SaveableStateProvider would otherwise reopen a thread with old pages showing, so
@@ -768,7 +769,7 @@ internal fun Conversation(
                             }
                         }
                         else if (state.busy && entries.isEmpty()) item { LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.accent, trackColor = c.s2) }
-                        else if (entries.isEmpty() && state.activeRunId == null) item {
+                        else if (conversationIsNew(state, entries, captain)) item {
                             Column(Modifier.fillMaxWidth().padding(vertical = 56.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                 TrefoilMark(Modifier.size(40.dp))
                                 Text(if (draft != null) "New thread in ${project?.title ?: "this project"}" else "Nothing here yet", Modifier.padding(top = 18.dp), style = MaterialTheme.typography.titleMedium)
@@ -802,7 +803,7 @@ internal fun Conversation(
                             items(shown.subList(headerAt, shown.size), key = { it.key }, contentType = ::timelineContentType) { entryRow(it) }
                         }
                         items(liveTurn.orphanSubagents, key = { "subagent:${it.id}" }) { ProseBlock { SubagentTimelineRow(it, onOpenThread, onOpenAgents, state.models) } }
-                        liveTurn.thinkingLabel?.let { label -> item(key = "thinking") { ProseBlock { ThinkingRow(label) } } }
+                        liveTurn.thinkingLabel?.let { label -> item(key = "thinking") { ProseBlock { ThinkingRow(label, liveTurn.working) } } }
                         backgroundWork?.let { work -> item(key = "background-work") { ProseBlock { BackgroundWorkRow(work, onOpenThread, onOpenAgents, live = state.canRead && state.connection == ConnectionStatus.Connected) } } }
                         items(state.requests, key = { "request:${it.id}" }) { ProseBlock {
                             if (readOnly) ReadOnlyRequestNotice(it)

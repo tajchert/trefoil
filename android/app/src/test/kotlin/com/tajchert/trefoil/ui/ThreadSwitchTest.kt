@@ -74,6 +74,16 @@ class ThreadSwitchTest {
         assertEquals(setOf("x"), small.threadIds)
     }
 
+    @Test fun foldMemoRefoldsWhenThePromotionChangesButNotForANewStatus() {
+        val memo = TimelineFoldMemo()
+        fun fold(captain: ThreadCaptain?) = memo.fold("t", messages, emptyList(), null, emptyList(), captain = captain)
+        val whole = fold(null)
+        val captain = fold(ThreadCaptain("2026-01-01T10:00:00Z", "Planning"))
+        assertEquals(50, whole.size); assertEquals("No row here says who wrote it", 0, captain.size)
+        assertSame(captain, fold(ThreadCaptain("2026-01-01T10:00:00Z", "Reviewing")))
+        assertEquals(whole, fold(null))
+    }
+
     @Suppress("UNCHECKED_CAST")
     @Test fun restoredScrollPositionStartsAtTheEndOnlyWhileFollowing() {
         val following = followingListSaver { 40 } as Saver<LazyListState, Any>

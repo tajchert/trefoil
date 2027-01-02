@@ -772,4 +772,20 @@ class PresentationProjectionTest {
         val cleared = applyThreadSummaryPatch(updated, fixture("""{"group":null}"""))
         assertNull(cleared.group)
     }
+
+    @Test fun rowsCarryWhatTheCaptainFilterReads() {
+        val projection = Json.parseToJsonElement("""{"thread":{"id":"t"},"messages":[
+            {"id":"m1","role":"user","text":"a","createdBy":"agent","createdAt":"2026-01-01T09:00:00Z"},{"id":"m2","role":"user","text":"b","createdBy":"user"}],
+          "visibleTurnItems":[
+            {"position":1,"item":{"id":"i1","type":"user_message","messageId":"m1","createdBy":"user","startedAt":"2026-01-01T10:00:00Z","updatedAt":"2026-01-01T11:00:00Z"}},
+            {"position":2,"item":{"id":"i2","type":"user_message","messageId":"m2","updatedAt":"2026-01-01T11:00:00Z"}},
+            {"position":3,"item":{"id":"h1","type":"handoff","fromProviderInstanceIds":["codex"],"toProviderInstanceId":"codex","fromModelSelections":[{"model":"a"}],"toModel":"a"}},
+            {"position":4,"item":{"id":"h2","type":"handoff","fromProviderInstanceIds":["codex"],"toProviderInstanceId":"codex","fromModelSelections":[{"model":"a"}],"toModel":"b"}},
+            {"position":5,"item":{"id":"h3","type":"handoff","fromProviderInstanceIds":["claude","codex"],"toProviderInstanceId":"codex"}},
+            {"position":6,"item":{"id":"h4","type":"handoff","fromProviderInstanceIds":[],"toProviderInstanceId":"codex"}}]}""").jsonObject
+        val messages = conversationMessages(projection)
+        assertEquals("The item's author wins", listOf("user", "user"), messages.map { it.createdBy })
+        assertEquals(listOf("2026-01-01T10:00:00Z", "2026-01-01T11:00:00Z"), messages.map { it.itemStartedAt })
+        assertEquals(listOf("h2", "h3"), toolActivities(projection).filter { it.handoffChangesModel }.map { it.id })
+    }
 }

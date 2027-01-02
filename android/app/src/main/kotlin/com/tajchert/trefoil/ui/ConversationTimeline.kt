@@ -6,7 +6,9 @@ import com.tajchert.trefoil.core.model.ConversationRun
 import com.tajchert.trefoil.core.model.RequestCardDisplay
 import com.tajchert.trefoil.core.model.display
 import com.tajchert.trefoil.core.model.ConversationMessage
+import com.tajchert.trefoil.core.model.ThreadCaptain
 import com.tajchert.trefoil.core.model.ToolActivity
+import com.tajchert.trefoil.core.model.selectCaptainConversation
 import java.time.Instant
 import java.time.Duration
 import kotlin.math.roundToLong
@@ -32,10 +34,19 @@ internal sealed interface ConversationEntry {
     data class HtmlRender(val activity: ToolActivity) : ConversationEntry {
         override val key = "html-render:${activity.id}"
     }
-    /** What the agent said with `send_to_user`: its own words, never folded into work. */
+    /** What the agent said with `send_to_user` or `message_user`: its own words, never folded into work. */
     data class SentMessage(val activity: ToolActivity) : ConversationEntry {
         override val key = "sent-message:${activity.id}"
     }
+}
+
+/** A thread's rows as the conversation draws them. A [captain]'s hidden rows are gone before any run is folded or timed. */
+internal fun foldedConversation(
+    messages: List<ConversationMessage>, activities: List<ToolActivity>, activeRunId: String?, runs: List<ConversationRun>,
+    hasMoreHistory: Boolean, captain: ThreadCaptain? = null,
+): List<ConversationEntry> {
+    val shown = selectCaptainConversation(messages, activities, captain)
+    return foldConversationTimeline(conversationTimeline(shown.messages, shown.activities), activeRunId, runs, hasMoreHistory)
 }
 
 /** Authoritative turn-item ordinals win; timestamps are only used when that order is unavailable. */

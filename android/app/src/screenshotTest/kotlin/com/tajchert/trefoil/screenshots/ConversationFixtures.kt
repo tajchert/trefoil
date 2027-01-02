@@ -14,6 +14,7 @@ import com.tajchert.trefoil.core.model.ClientState
 import com.tajchert.trefoil.core.model.ConnectionStatus
 import com.tajchert.trefoil.core.model.ConversationMessage
 import com.tajchert.trefoil.core.model.ConversationRun
+import com.tajchert.trefoil.core.model.MessageOrigin
 import com.tajchert.trefoil.core.model.ModelOption
 import com.tajchert.trefoil.core.model.PendingBackgroundTask
 import com.tajchert.trefoil.core.model.Question
@@ -22,6 +23,7 @@ import com.tajchert.trefoil.core.model.RemoteFileReference
 import com.tajchert.trefoil.core.model.RuntimeMode
 import com.tajchert.trefoil.core.model.RuntimeRequest
 import com.tajchert.trefoil.core.model.Subagent
+import com.tajchert.trefoil.core.model.ThreadCaptain
 import com.tajchert.trefoil.core.model.ThreadSummary
 import com.tajchert.trefoil.core.model.ToolActivity
 import com.tajchert.trefoil.core.session.ComposerDraft
@@ -101,6 +103,27 @@ object ConversationFixtures {
         ),
         activities = listOf(commandActivity, editActivity),
     )
+
+    /** A captain at work: its run holds commands, a thread's report and notes of its own around what it tells the user. */
+    fun captainState(captain: ThreadCaptain? = ThreadCaptain("2026-01-01T09:00:00Z", "Waiting for the release check")): ClientState = chatState().let { chat ->
+        val at = "2026-01-01T09:30:00Z"
+        val working = workingThread().copy(title = "Release captain", captain = captain)
+        chat.copy(threads = listOf(working), activeRunId = "run-2",
+            runs = listOf(ConversationRun("run-1", "completed", startedAt = at, completedAt = "2026-01-01T09:36:00Z", userMessageId = "c1"), ConversationRun("run-2", "running", startedAt = RUN_STARTED, userMessageId = "c4")),
+            messages = listOf(
+                msg("c1", "user", "Get the 2.4 release ready and keep me posted.", 1, runId = "run-1").copy(createdBy = "user", itemStartedAt = at),
+                msg("c2", "assistant", "Two threads are running. I will wait for both before I report back.", 5, runId = "run-1").copy(itemStartedAt = at),
+                msg("c4", "user", "Changelog is done: 14 entries, no breaking changes.", 6, runId = "run-2").copy(createdBy = "agent", origin = MessageOrigin.Agent(), itemStartedAt = at),
+                msg("c5", "user", "Hold the release until the signing key is renewed.", 9, runId = "run-2").copy(createdBy = "user", itemStartedAt = at),
+            ),
+            activities = listOf(
+                commandActivity.copy(runId = "run-1", ordinal = 2, startedAt = at), searchActivity.copy(runId = "run-1", ordinal = 3, startedAt = at),
+                act("c3", "message_user", "dynamic_tool", "completed", 4).copy(runId = "run-1", startedAt = at, sentMessage = "I split this into two threads: **changelog** and **release check**. I will tell you when both are done."),
+                editActivity.copy(runId = "run-2", ordinal = 7, startedAt = at), readActivity.copy(runId = "run-2", ordinal = 8, startedAt = at),
+                act("c6", "message_user", "dynamic_tool", "completed", 10).copy(runId = "run-2", startedAt = at, sentMessage = "Understood. The changelog is ready; I am holding the release until you renew the key."),
+                runningActivity.copy(runId = "run-2", ordinal = 11, startedAt = at),
+            ))
+    }
 
     /** Long enough to wrap at prose width, with a heading, list, wide code line, table and quote: what the reading column has to hold. */
     val mixedReply = """

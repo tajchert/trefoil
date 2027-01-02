@@ -64,15 +64,15 @@ internal fun WorkingTurnHeader(startedAt: Long?) {
     }
 }
 
-/** Trailing live indicator: reasoning glyph and a softly pulsing muted label (static when animations are off). */
+/** Trailing live indicator: reasoning glyph and a softly pulsing muted label (static when idle or when animations are off). */
 @Composable
-internal fun ThinkingRow(label: String) {
+internal fun ThinkingRow(label: String, working: Boolean = true) {
     val c = Tf.colors
     val context = LocalContext.current
     val reducedMotion = remember(context) {
         runCatching { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }.getOrDefault(false)
     }
-    val pulse = if (reducedMotion) null else rememberInfiniteTransition(label = "thinking")
+    val pulse = if (reducedMotion || !working) null else rememberInfiniteTransition(label = "thinking")
         .animateFloat(1f, .45f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "thinking-alpha")
     Row(Modifier.fillMaxWidth().heightIn(min = 32.dp).testTag("thinking-row").semantics(mergeDescendants = true) {}.padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

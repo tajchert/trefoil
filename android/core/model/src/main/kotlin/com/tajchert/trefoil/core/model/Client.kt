@@ -138,6 +138,10 @@ data class ConversationMessage(
     val itemStatus: String? = null,
     /** User messages only: who wrote it when the user did not; [text] is then what that sender said. */
     val origin: MessageOrigin? = null,
+    /** T3 `createdBy` (`user`, `agent`, `system`), when sent. */
+    val createdBy: String? = null,
+    /** The turn item's `startedAt ?? updatedAt`; null without an item. */
+    val itemStartedAt: String? = null,
 )
 
 /** The sender of a `user` message the user did not type (T3 `resolveUserMessagePresentation`). */
@@ -168,12 +172,14 @@ data class ToolActivity(
     val images: List<RemoteFileReference> = emptyList(),
     /** Set only for a completed, non-error `html_render` dynamic_tool item. */
     val htmlRender: HtmlRenderReference? = null,
-    /** What a `send_to_user` call said: drawn as the agent's own message, not as a tool row. */
+    /** What a `send_to_user` or `message_user` call said: drawn as the agent's own message, not as a tool row. */
     val sentMessage: String? = null,
     /** `subagent` items only: the projection's `subagents[].id` this item reports on. */
     val subagentId: String? = null,
     /** The turn item's last update; T3 times a work entry from `startedAt ?? updatedAt`. */
     val updatedAt: String? = null,
+    /** `handoff` items only: the conversation moved to another provider or model. */
+    val handoffChangesModel: Boolean = false,
     /** `system_notice` items only: T3 `level` (`info`, or absent/other for a warning). */
     val noticeLevel: String? = null,
     /** `handoff_request` items only. */

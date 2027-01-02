@@ -519,6 +519,8 @@ internal fun conversationMessages(projection: JsonObject, items: List<JsonObject
             phase = item?.takeIf { it.string("type") == "assistant_message" }?.optionalText("phase"),
             itemStatus = item?.takeIf { it.string("type") == "user_message" }?.optionalText("status"),
             asyncDelivery = item?.takeIf { it.string("type") == "assistant_message" }?.optionalText("delivery") == "async",
+            createdBy = item?.optionalText("createdBy") ?: message.optionalText("createdBy"),
+            itemStartedAt = item?.optionalText("startedAt") ?: item?.optionalText("updatedAt"),
             linkedSender = linkedSender != null,
             linkedSenderEnvironmentId = linkedSender?.optionalText("environmentId"),
             attachments = ((message["attachments"] as? JsonArray) ?: (item?.get("attachments") as? JsonArray)).orEmpty().mapNotNull { element ->
@@ -664,6 +666,7 @@ internal fun toolActivities(projection: JsonObject, items: List<JsonObject> = pr
             images = images, htmlRender = htmlRender, sentMessage = sentMessage,
             subagentId = if (kind == "subagent") item.optionalText("subagentId") else null,
             updatedAt = item.optionalText("updatedAt"),
+            handoffChangesModel = kind == "handoff" && handoffChangesModel(item),
             noticeLevel = if (kind == "system_notice") item.optionalText("level") else null,
             detailTruncated = notificationDetailTruncated(item),
             mcpSignIn = mcpSignInTarget(kind, item, projection.obj("thread").optionalText("id")),
@@ -672,6 +675,14 @@ internal fun toolActivities(projection: JsonObject, items: List<JsonObject> = pr
             feedbackRequest = if (kind == "feedback_request") feedbackRequest(item, projection.obj("thread").string("id"), item.optionalText("_trefoilVisibility")) else null,
         )
     }
+}
+
+/** T3 `isShownByCaptain` for a `handoff` item: false when a lost session was handed to the same provider and model again. */
+private fun handoffChangesModel(item: JsonObject): Boolean {
+    val toProvider = item.optionalText("toProviderInstanceId")
+    val toModel = item.optionalText("toModel")
+    return (item["fromProviderInstanceIds"] as? JsonArray).orEmpty().any { (it as? JsonPrimitive)?.contentOrNull != toProvider } ||
+        item.objects("fromModelSelections").any { it.optionalText("model") != toModel }
 }
 
 /** Null without a readable `retry.attempt`: the row then stays a plain provider error. */

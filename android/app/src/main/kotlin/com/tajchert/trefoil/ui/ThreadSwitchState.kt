@@ -6,6 +6,7 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.tajchert.trefoil.core.model.ConversationMessage
 import com.tajchert.trefoil.core.model.ConversationRun
+import com.tajchert.trefoil.core.model.ThreadCaptain
 import com.tajchert.trefoil.core.model.ToolActivity
 
 /**
@@ -18,17 +19,18 @@ import com.tajchert.trefoil.core.model.ToolActivity
  */
 internal class TimelineFoldMemo(private val maxThreads: Int = 12, private val maxRows: Int = 6_000) {
     private class Entry(val messages: List<ConversationMessage>, val activities: List<ToolActivity>, val activeRunId: String?,
-                        val runs: List<ConversationRun>, val hasMoreHistory: Boolean, val folded: List<ConversationEntry>) {
+                        val runs: List<ConversationRun>, val hasMoreHistory: Boolean, val promotedAt: String?, val folded: List<ConversationEntry>) {
         val rows get() = messages.size + activities.size
     }
     private val threads = linkedMapOf<String, Entry>() // least recently shown first
 
     val threadIds: Set<String> get() = threads.keys
 
-    fun fold(threadId: String?, messages: List<ConversationMessage>, activities: List<ToolActivity>, activeRunId: String?, runs: List<ConversationRun>, hasMoreHistory: Boolean = false): List<ConversationEntry> {
-        if (threadId == null) return foldConversationTimeline(conversationTimeline(messages, activities), activeRunId, runs, hasMoreHistory)
-        val hit = threads.remove(threadId)?.takeIf { it.messages === messages && it.activities === activities && it.runs === runs && it.activeRunId == activeRunId && it.hasMoreHistory == hasMoreHistory }
-        val entry = hit ?: Entry(messages, activities, activeRunId, runs, hasMoreHistory, foldConversationTimeline(conversationTimeline(messages, activities), activeRunId, runs, hasMoreHistory))
+    /** [captain]: only its promotion time matters here, so a new status line reuses the fold. */
+    fun fold(threadId: String?, messages: List<ConversationMessage>, activities: List<ToolActivity>, activeRunId: String?, runs: List<ConversationRun>, hasMoreHistory: Boolean = false, captain: ThreadCaptain? = null): List<ConversationEntry> {
+        if (threadId == null) return foldedConversation(messages, activities, activeRunId, runs, hasMoreHistory, captain)
+        val hit = threads.remove(threadId)?.takeIf { it.messages === messages && it.activities === activities && it.runs === runs && it.activeRunId == activeRunId && it.hasMoreHistory == hasMoreHistory && it.promotedAt == captain?.promotedAt }
+        val entry = hit ?: Entry(messages, activities, activeRunId, runs, hasMoreHistory, captain?.promotedAt, foldedConversation(messages, activities, activeRunId, runs, hasMoreHistory, captain))
         threads[threadId] = entry
         var rows = threads.values.sumOf { it.rows }
         while (threads.size > 1 && (threads.size > maxThreads || rows > maxRows)) {
