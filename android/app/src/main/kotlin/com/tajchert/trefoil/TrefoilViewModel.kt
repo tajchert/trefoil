@@ -45,6 +45,7 @@ import com.tajchert.trefoil.core.session.ComposerDraftDiscard
 import com.tajchert.trefoil.core.session.ComposerDraftKey
 import com.tajchert.trefoil.core.session.ComposerDraftStore
 import com.tajchert.trefoil.core.session.IssueLinkNotice
+import com.tajchert.trefoil.core.session.SavedThreadStatus
 import com.tajchert.trefoil.core.session.ThreadDraftController
 import com.tajchert.trefoil.core.session.UNCERTAIN_MESSAGE
 import com.tajchert.trefoil.core.ssh.SshHostKeyException
@@ -419,13 +420,20 @@ class TrefoilViewModel internal constructor(
     /** Which threads of the last bulk or group change did not go through; null when nothing to report. */
     val threadWriteReport: StateFlow<String?> = _threadWriteReport.asStateFlow()
     /** Posts those notifications; takes the foreground and shown-thread facts from the lifecycle hooks below. */
-    private val agentAlerts = AgentAlertDriver(viewModelScope, client.state, AgentAlertNotifier(application), _agentNotifications, _agentNotificationsOnlyWhenNeeded)
+    private val agentAlerts = AgentAlertDriver(viewModelScope, client.state, AgentAlertNotifier(application), _agentNotifications, _agentNotificationsOnlyWhenNeeded, client.savedThreadOpen)
     /** The notification tap still waiting for its machine and thread; lives here so cold start and rotation keep it. */
     private var pendingOpen: OpenThreadRequest? = null
     private var pendingOpenJob: Job? = null
     private val _openedThread = MutableStateFlow<OpenThreadRequest?>(null)
     /** A thread a notification tap selected; the UI brings it on screen once and then calls [consumeOpenedThread]. */
     val openedThread: StateFlow<OpenThreadRequest?> = _openedThread.asStateFlow()
+    private val _threadGoneNotice = MutableStateFlow<String?>(null)
+    /** Set when the live shell closed the saved copy a tap had opened; the UI shows it once and then calls [dismissThreadGoneNotice]. */
+    val threadGoneNotice: StateFlow<String?> = _threadGoneNotice.asStateFlow()
+    fun dismissThreadGoneNotice() { _threadGoneNotice.value = null }
+    init {
+        viewModelScope.launch { client.savedThreadOpen.collect { if (it?.status == SavedThreadStatus.Gone) _threadGoneNotice.value = THREAD_GONE } }
+    }
     /** Drives the keep-alive service; replaced only by tests. */
     internal var keepAliveControl: KeepAliveControl = ServiceKeepAliveControl
         set(value) { field = value; watchKeepAliveService() }
@@ -1478,7 +1486,7 @@ class TrefoilViewModel internal constructor(
      *
      * Until that shell is live, a saved copy of the thread opens read-only ([T3Client.showSavedThread]). It is brought on screen
      * once, so going back meanwhile is final, and the client then settles it: subscribed if the shell confirms the thread, else
-     * closed. A rejected sign-in closes it and the request waits as it does without a copy.
+     * closed with [threadGoneNotice]. A rejected sign-in closes it and ends the request; without a copy shown the request waits.
      */
     fun openThreadFromNotification(request: OpenThreadRequest) {
         dropPendingOpen()
@@ -1506,11 +1514,14 @@ class TrefoilViewModel internal constructor(
                     if (environmentId != request.environmentId) return@first false
                     if (!fresh) {
                         if (rejected) {
-                            if (savedShown && !alreadyOpen) {
-                                client.closeSavedThread(request.environmentId, request.threadId)
-                                if (_openedThread.value === request) _openedThread.value = null
+                            if (savedShown) {
+                                if (!alreadyOpen) {
+                                    client.closeSavedThread(request.environmentId, request.threadId)
+                                    if (_openedThread.value === request) _openedThread.value = null
+                                }
+                                // Shown once: a later sign-in never brings it up again.
+                                return@first true
                             }
-                            savedTried = false; savedShown = false
                         } else if (!savedTried) {
                             savedTried = true
                             alreadyOpen = state.value.selectedThreadId == request.threadId
@@ -2411,5 +2422,8 @@ internal inline fun <T> AtomicInteger.tracked(block: () -> T): T {
 }
 
 /** [state] with a view-model [notice] shown as its error and local [working] as busy; [state] itself when neither applies. */
+/** True for a deleted thread and for one the server no longer hands out (it does not say which). */
+internal const val THREAD_GONE = "This thread is no longer available"
+
 internal fun withUiOverlays(state: ClientState, notice: String?, working: Boolean): ClientState =
     if (notice == null && !working) state else state.copy(error = notice ?: state.error, busy = working || state.busy)

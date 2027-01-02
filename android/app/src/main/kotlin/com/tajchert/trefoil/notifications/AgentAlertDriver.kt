@@ -8,6 +8,8 @@ import com.tajchert.trefoil.core.model.ConnectionStatus
 import com.tajchert.trefoil.core.model.Project
 import com.tajchert.trefoil.core.model.ThreadSummary
 import com.tajchert.trefoil.core.model.agentAlertStep
+import com.tajchert.trefoil.core.session.SavedThreadOpen
+import com.tajchert.trefoil.core.session.SavedThreadStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -43,6 +45,8 @@ internal class AgentAlertDriver(
     private val enabled: StateFlow<Boolean>,
     /** "Only when a thread needs me" (T3 mobile `notificationsOnlyWhenNeeded`): finished-turn alerts are consumed without posting. */
     private val onlyWhenNeeded: StateFlow<Boolean> = MutableStateFlow(false),
+    /** A thread open on its saved copy: its alert stays until the live shell confirms the thread, so a failed connect keeps it. */
+    private val savedThread: StateFlow<SavedThreadOpen?> = MutableStateFlow(null),
     private val clock: () -> Long = System::currentTimeMillis,
     private val step: (AgentAlertTrack, String?, Boolean, Boolean, List<ThreadSummary>, Long) -> AgentAlertStep = ::agentAlertStep,
 ) {
@@ -69,7 +73,7 @@ internal class AgentAlertDriver(
         sink.cancelAll()
         scope.launch {
             // The emitted values only trigger; observeLatest reads the current ones itself.
-            combine(clientState.map(::snapshotOf).distinctUntilChanged(), presence, enabled) { _, _, _ -> Unit }
+            combine(clientState.map(::snapshotOf).distinctUntilChanged(), presence, enabled, savedThread) { _, _, _, _ -> Unit }
                 .collect { observeLatest() }
         }
     }
@@ -122,6 +126,7 @@ internal class AgentAlertDriver(
         lastEnabled = enabled
         val presence = presence.value
         val shown = snapshot.environmentId?.let { environmentId -> snapshot.selectedThreadId?.takeIf { presence.foreground && presence.threadShown }?.let { environmentId to it } }
+            ?.takeUnless { (environmentId, threadId) -> savedThread.value.let { it != null && it.status != SavedThreadStatus.Confirmed && it.environmentId == environmentId && it.threadId == threadId } }
         if (shown != null && shown != lastShown) sink.cancel(shown.first, shown.second)
         lastShown = shown
         return result.recheckAtMillis

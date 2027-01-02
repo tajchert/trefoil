@@ -2242,6 +2242,7 @@ class T3Client(
      * a notification tap reads it before the connection is up (T3 #71163, MIT). False, with nothing changed, without a copy or
      * once the shell is live ([selectThreadIn] decides then). Nothing is sent and every write stays disabled: like any
      * selection made before the `synchronized` marker, it is subscribed there if the thread still exists, else cleared.
+     * Unlike those it is never subscribed unconfirmed: [savedThreadOpen] follows it.
      */
     suspend fun showSavedThread(environmentId: String, threadId: String): Boolean {
         val token = selectionToken()
@@ -2250,9 +2251,24 @@ class T3Client(
             val current = state.value
             if (superseded(token) || current.environment?.id != environmentId || shellReady || current.shellLive) return false
             if (threadProjections[environmentId to threadId] == null) return false
-            selectThreadNow(threadId)
+            selectThreadNow(threadId, savedCopy = true)
             return true
         }
+    }
+    private val savedOpen = MutableStateFlow<SavedThreadOpen?>(null)
+    /** What became of the copy [showSavedThread] opened; null once another selection replaced it. A thread already open is not tracked. */
+    val savedThreadOpen: StateFlow<SavedThreadOpen?> = savedOpen.asStateFlow()
+    /** [threadId] is open on a saved copy the live shell has not confirmed. Caller holds [lifecycleLock]. */
+    private fun unconfirmedCopy(threadId: String) = savedOpen.value.let {
+        it != null && it.status == SavedThreadStatus.Waiting && it.threadId == threadId && it.environmentId == state.value.environment?.id
+    }
+    /** The live server does not have the selected [threadId]: closes it, and a saved copy of it goes too. Caller holds [lifecycleLock]. */
+    private fun selectedThreadGone(threadId: String) {
+        val copy = savedOpen.value?.takeIf { unconfirmedCopy(threadId) }
+        clearThreadSelection()
+        if (copy == null) return
+        forgetDeletedThreads(copy.environmentId, setOf(threadId))
+        savedOpen.value = SavedThreadOpen(copy.environmentId, threadId, SavedThreadStatus.Gone)
     }
     /** Closes the copy [showSavedThread] opened, while its machine is still not connected. */
     fun closeSavedThread(environmentId: String, threadId: String) = synchronized(lifecycleLock) {
@@ -2282,7 +2298,10 @@ class T3Client(
      * Before the marker the selection is remembered with any cached projection, and [shellItem] subscribes it at the
      * marker only while the shell still lists it; otherwise the selection is cleared.
      */
-    private fun selectThreadNow(threadId: String): Unit = synchronized(lifecycleLock) {
+    private fun selectThreadNow(threadId: String, savedCopy: Boolean = false): Unit = synchronized(lifecycleLock) {
+        // Before the selection publishes, so nobody takes a saved copy for a confirmed thread.
+        if (state.value.selectedThreadId != threadId) savedOpen.value =
+            state.value.environment?.id?.takeIf { savedCopy }?.let { SavedThreadOpen(it, threadId, SavedThreadStatus.Waiting) }
         // The open thread is cached (and a reselect repainted) with every item its stream applied, not the last frame.
         presenter.flush()
         val left = state.value.selectedThreadId?.takeIf { it != threadId }
@@ -2329,6 +2348,7 @@ class T3Client(
         refreshSignals?.close(); refreshJob?.cancel()
         if (!shellReady) { deferredThread = threadId; return@synchronized }
         deferredThread = null
+        if (unconfirmedCopy(threadId)) savedOpen.value = savedOpen.value?.let { SavedThreadOpen(it.environmentId, threadId, SavedThreadStatus.Confirmed) }
         // A slim shell leaves out idle subagents and side threads the open thread may show (Agents sheet, grouping).
         if (slimShell) readThreadFamily(threadId)
         val signals = Channel<Unit>(Channel.CONFLATED)
@@ -2444,6 +2464,7 @@ class T3Client(
     private fun showEmptySelection(threadId: String?) { update { projectionLive = false; it.copy(threadError = null, selectedThreadId = threadId, runResume = null, forkPoint = null, messages = emptyList(), requests = emptyList(), unansweredRequestIds = emptySet(), activities = emptyList(), runs = emptyList(), attempts = emptyList(), subagents = emptyList(), backgroundWork = emptyList(), queuedMessages = emptyList(), queueHeld = false, canSteer = false, canStop = false, activeRunId = null, canWrite = false, selectedRuntimeMode = null, selectedModel = null, selectedModelOptions = emptyMap(), selectedProviderLocked = false, checkpoints = emptyList(), threadPullRequests = emptyList(), selectedThreadHandoff = null) }; publishHistory() }
     /** Drops the selection of a thread the synchronized shell no longer lists, without touching the connection. Caller holds [lifecycleLock]. */
     private fun clearThreadSelection() {
+        savedOpen.value = null
         threadSubscription?.let { streams.remove(it); runCatching { send(EffectRpc.signal("Interrupt", it)) } }
         threadSubscription = null; deferredThread = null; threadReady = false; threadGeneration++
         stopPromptSuggestion()
@@ -2840,7 +2861,7 @@ class T3Client(
     private fun settleSelection(threadId: String) = when {
         state.value.threads.any { it.id == threadId } -> selectThreadNow(threadId)
         slimShell -> readThreadFamily(threadId, select = true)
-        else -> clearThreadSelection()
+        else -> selectedThreadGone(threadId)
     }
     /** Lists the family's rows and marks it read in one update, so nothing sees it complete without them. Caller holds [lifecycleLock]. */
     private fun applyThreadFamily(threadId: String, reply: JsonObject) {
@@ -2857,7 +2878,7 @@ class T3Client(
      * trees, in any run state), once per authoritative snapshot, and lists the rows the shell left out. A failed read of the
      * open thread is tried once more after [FAMILY_RETRY_MS]; selecting the thread again asks again. With [select] the
      * selection that waited for it is subscribed when the family lists the thread or the read fails (a transient failure
-     * keeps the open thread), settled again after a newer snapshot, and cleared only when the family confirms it is gone.
+     * keeps the open thread, but a saved copy nothing confirmed stays unsubscribed with a Retry), settled again after a newer snapshot, and cleared only when the family confirms it is gone.
      * Read-only. Caller holds [lifecycleLock].
      */
     private fun readThreadFamily(threadId: String, select: Boolean = false) {
@@ -2885,14 +2906,16 @@ class T3Client(
                 }
                 if (select && state.value.selectedThreadId == threadId && state.value.connection == ConnectionStatus.Connected) when {
                     // Not readable: it only closes when its family confirms it is gone; opening it again is the user's Retry.
-                    state.value.threadError != null -> if (reply != null && snapshots == shellSnapshots && state.value.threads.none { it.id == threadId }) clearThreadSelection()
+                    state.value.threadError != null && !unconfirmedCopy(threadId) -> if (reply != null && snapshots == shellSnapshots && state.value.threads.none { it.id == threadId }) clearThreadSelection()
                     state.value.threads.any { it.id == threadId } -> selectThreadNow(threadId)
                     // A newer snapshot came first: settle the selection against it.
                     snapshots != shellSnapshots -> settleSelection(threadId)
+                    // Nothing confirmed this thread yet, so it is not subscribed: its copy stays read-only until Retry asks again.
+                    reply == null && unconfirmedCopy(threadId) -> threadUnreadable(null)
                     // A transient failure never closes the open thread; the subscription reports a thread that is gone.
                     reply == null -> selectThreadNow(threadId)
                     // The server's family does not have it (deleted): nothing to open.
-                    else -> clearThreadSelection()
+                    else -> selectedThreadGone(threadId)
                 }
             }
         }
@@ -5724,6 +5747,9 @@ internal fun threadNotFound(error: JsonObject?): Boolean {
     return generateSequence(error?.get("cause") as? JsonObject) { it["cause"] as? JsonObject }.take(8)
         .any { it.string("_tag") == "ProjectionStoreThreadNotFoundError" || it.string("name") == "ProjectionStoreThreadNotFoundError" }
 }
+enum class SavedThreadStatus { /** No live answer about the thread yet. */ Waiting, /** The live shell or family lists it. */ Confirmed, /** The live server does not have it: deleted, or not available any more. */ Gone }
+/** A thread opened on its saved copy before the shell was live ([T3Client.showSavedThread]). Each change is its own instance. */
+class SavedThreadOpen(val environmentId: String, val threadId: String, val status: SavedThreadStatus)
 /** [ClientState.threadError] when the server gave no reason of its own. */
 internal const val THREAD_UNREADABLE = "The server could not read this thread."
 /** Shown when the selected thread's data is larger than this app loads (no bounded snapshots yet). */

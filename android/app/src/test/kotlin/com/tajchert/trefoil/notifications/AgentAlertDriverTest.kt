@@ -9,6 +9,8 @@ import com.tajchert.trefoil.core.model.ConnectionStatus
 import com.tajchert.trefoil.core.model.Project
 import com.tajchert.trefoil.core.model.SavedEnvironment
 import com.tajchert.trefoil.core.model.ThreadSummary
+import com.tajchert.trefoil.core.session.SavedThreadOpen
+import com.tajchert.trefoil.core.session.SavedThreadStatus
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
@@ -41,11 +43,12 @@ class AgentAlertDriverTest {
         val environment = SavedEnvironment("env1", "Machine", "https://fixture.invalid", "fixture")
         val state = MutableStateFlow(ClientState(environment = environment, connection = ConnectionStatus.Connected, canRead = true, shellLive = true))
         val setting = MutableStateFlow(enabled)
+        val savedThread = MutableStateFlow<SavedThreadOpen?>(null)
         val sink = FakeSink(allowed)
         val calls = mutableListOf<StepCall>()
         /** What the next step returns; reads the call so a test can vary by input. */
         var respond: (StepCall) -> AgentAlertStep = { AgentAlertStep(it.track) }
-        val driver = AgentAlertDriver(scope.backgroundScope, state, sink, setting, onlyWhenNeeded, clock = { scope.testScheduler.currentTime }) { track, env, connected, fresh, threads, now ->
+        val driver = AgentAlertDriver(scope.backgroundScope, state, sink, setting, onlyWhenNeeded, savedThread, clock = { scope.testScheduler.currentTime }) { track, env, connected, fresh, threads, now ->
             StepCall(track, env, connected, fresh, threads, now).also { calls += it }.let(respond)
         }
         init { scope.runCurrent() }
@@ -54,6 +57,22 @@ class AgentAlertDriverTest {
     private fun TestScope.harness(enabled: Boolean = true, allowed: Boolean = true) = Harness(this, enabled, allowed)
     private fun alert(thread: String = "t1", kind: AgentAlertKind = AgentAlertKind.Approval, project: String = "p1", env: String = "env1") =
         AgentAlert(env, thread, kind, "Title of $thread", project)
+
+    @Test fun aSavedCopyOnScreenKeepsItsAlertUntilTheThreadIsConfirmed() = runTest(UnconfinedTestDispatcher()) {
+        val h = harness()
+        h.savedThread.value = SavedThreadOpen("env1", "t1", SavedThreadStatus.Waiting)
+        h.state.value = h.state.value.copy(connection = ConnectionStatus.Connecting, shellLive = false, selectedThreadId = "t1")
+        h.driver.setThreadShown(true)
+        h.state.value = h.state.value.copy(connection = ConnectionStatus.Error)
+        runCurrent()
+        assertTrue("a failed connect keeps the alert", h.sink.cancels.isEmpty())
+        h.state.value = h.state.value.copy(connection = ConnectionStatus.Connected, shellLive = true)
+        runCurrent()
+        assertTrue(h.sink.cancels.isEmpty())
+        h.savedThread.value = SavedThreadOpen("env1", "t1", SavedThreadStatus.Confirmed)
+        runCurrent()
+        assertEquals(listOf("env1" to "t1"), h.sink.cancels)
+    }
 
     @Test fun cancelsLeftoverNotificationsOnStart() = runTest(UnconfinedTestDispatcher()) {
         assertEquals(1, harness().sink.cancelAlls)

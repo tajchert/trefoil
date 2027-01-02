@@ -188,6 +188,7 @@ fun TrefoilApp(
     onThreadWrites: (List<ThreadWrite>) -> Unit = {},
     threadWriteReport: String? = null, onDismissThreadWriteReport: () -> Unit = {},
     openedThread: OpenThreadRequest? = null, onOpenedThreadShown: () -> Unit = {},
+    threadGoneNotice: String? = null, onThreadGoneNoticeShown: () -> Unit = {},
     onSshConnect: (SshConnectionInput) -> Unit = {},
     sshHostKey: SshHostKey? = null,
     onTrustSsh: () -> Unit = {},
@@ -289,6 +290,7 @@ fun TrefoilApp(
                 if (snackbar.showSnackbar(settled, "Undo", duration = SnackbarDuration.Long) == SnackbarResult.ActionPerformed) onUndoSettlement(undo)
             }
         }
+        LaunchedEffect(threadGoneNotice) { if (threadGoneNotice != null) { snackbar.showSnackbar(threadGoneNotice); onThreadGoneNoticeShown() } }
         var sshConnecting by rememberSaveable { mutableStateOf(false) }
         var pairing by rememberSaveable { mutableStateOf(false) }
         // One saved destination. Screens and Dev servers belong to the environment they were opened for and fall back to Threads on a switch.

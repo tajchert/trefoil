@@ -252,7 +252,7 @@ class OpenThreadFromNotificationTest {
         assertEquals("other", model.state.value.selectedThreadId)
     }
 
-    @Test fun aRejectedSignInClosesTheSavedCopyAndTheRequestWaits() {
+    @Test fun aRejectedSignInClosesTheSavedCopyAndEndsTheRequest() {
         tapWithASavedCopy()
         awaitTrue { model.openedThread.value == request }
         model.consumeOpenedThread()
@@ -263,8 +263,79 @@ class OpenThreadFromNotificationTest {
         assertNull("not shown while the sign-in is rejected", model.state.value.selectedThreadId)
         // Signed in again: it opens as it does without a saved copy.
         rejectSignIn(false)
+        retained(alpha, ConnectionStatus.Reconnecting, "t1")
+        idle()
         live(alpha, "t1")
+        idle()
+        assertNull("it was shown once; the user is not pulled back", model.openedThread.value)
+        assertNull(model.state.value.selectedThreadId)
+        assertNull("a rejected sign-in says nothing about the thread", model.threadGoneNotice.value)
+    }
+
+    @Test fun aSignInAcceptedBeforeAnyCopyWasShownOpensIt() {
+        rejectSignIn(true)
+        tapWithASavedCopy()
+        idle()
+        assertNull(model.openedThread.value)
+        rejectSignIn(false)
         awaitTrue { model.openedThread.value == request }
+    }
+
+    /** What the client does with its selection at the live shell's marker (a complete shell here). */
+    private fun settle(threadId: String) {
+        T3Client::class.java.getDeclaredMethod("settleSelection", String::class.java).apply { isAccessible = true }.invoke(client, threadId)
+    }
+
+    @Test fun aThreadTheLiveShellNoLongerHasClosesWithANoticeAndIsNotRaisedAgain() {
+        tapWithASavedCopy()
+        awaitTrue { model.openedThread.value == request }
+        model.consumeOpenedThread()
+        wentLive("other")
+        settle("t1")
+        awaitTrue { model.threadGoneNotice.value != null }
+        assertEquals("This thread is no longer available", model.threadGoneNotice.value)
+        assertNull(model.state.value.selectedThreadId)
+        awaitTrue { savedThreads.entries.isEmpty() }
+        model.dismissThreadGoneNotice()
+        wentLive("other", "t1")
+        idle()
+        assertNull(model.openedThread.value)
+        assertNull(model.threadGoneNotice.value)
+    }
+
+    @Test fun aSecondNotificationWhileACopyShowsReplacesIt() {
+        savedThreads.save("alpha", "t2")
+        tapWithASavedCopy()
+        awaitTrue { model.openedThread.value == request }
+        model.consumeOpenedThread()
+        val second = OpenThreadRequest("alpha", "t2")
+        model.openThreadFromNotification(second)
+        awaitTrue { model.openedThread.value == second }
+        assertEquals("t2", model.state.value.selectedThreadId)
+        model.consumeOpenedThread()
+        wentLive("t1", "t2")
+        idle()
+        assertNull(model.openedThread.value)
+        assertEquals("t2", model.state.value.selectedThreadId)
+        assertNull(model.threadGoneNotice.value)
+    }
+
+    @Test fun aConnectErrorBetweenTheCopyAndTheShellKeepsTheCopyWithoutRaisingItAgain() {
+        tapWithASavedCopy()
+        awaitTrue { model.openedThread.value == request }
+        model.consumeOpenedThread()
+        mutable.value = mutable.value.copy(connection = ConnectionStatus.Error, error = "Fixture failure")
+        idle()
+        assertEquals("t1", model.state.value.selectedThreadId)
+        assertEquals("Saved reply", model.state.value.messages.single().text)
+        assertFalse(model.state.value.canWrite)
+        mutable.value = mutable.value.copy(connection = ConnectionStatus.Reconnecting, error = null)
+        idle()
+        wentLive("t1")
+        idle()
+        assertNull(model.openedThread.value)
+        assertNull(model.threadGoneNotice.value)
+        assertEquals("t1", model.state.value.selectedThreadId)
     }
 
     @Test fun aMachineWithARejectedSignInShowsNoSavedCopy() {
@@ -281,6 +352,7 @@ class OpenThreadFromNotificationTest {
         model.consumeOpenedThread()
         model.forget(alpha)
         awaitTrue { model.state.value.environment == null && savedThreads.entries.isEmpty() }
+        assertNull(model.threadGoneNotice.value)
         assertNull(model.state.value.selectedThreadId)
         live(alpha, "t1")
         idle()

@@ -320,6 +320,7 @@ class MainActivity : ComponentActivity() {
             val limitOrder by model.limitOrder.collectAsStateWithLifecycle()
             val swipeActions by model.swipeActions.collectAsStateWithLifecycle()
             val threadWriteReport by model.threadWriteReport.collectAsStateWithLifecycle()
+            val threadGoneNotice by model.threadGoneNotice.collectAsStateWithLifecycle()
             val openedThread by model.openedThread.collectAsStateWithLifecycle()
             val portBrowser by model.portForwards.browser.collectAsStateWithLifecycle()
             val stoppedForwards by model.portForwards.stoppedNotices.collectAsStateWithLifecycle()
@@ -412,6 +413,8 @@ class MainActivity : ComponentActivity() {
                 incomingShare = com.tajchert.trefoil.ui.IncomingShareUi(incomingShare, model.incomingShares::consume),
                 authRejected = authRejected,
                 openedThread = openedThread,
+                threadGoneNotice = threadGoneNotice,
+                onThreadGoneNoticeShown = model::dismissThreadGoneNotice,
                 onOpenedThreadShown = model::consumeOpenedThread,
                 usage = usage,
                 issues = issuesUi,

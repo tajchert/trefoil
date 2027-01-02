@@ -69,6 +69,8 @@ internal class ConnectHost(val tls: Boolean = false) : AutoCloseable {
         server.start()
     }
 
+    /** The exit answering a request of this tag; null leaves it open. */
+    @Volatile var answers: (String) -> String? = { null }
     private val listener get() = object : WebSocketListener() {
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, null) }
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -86,7 +88,7 @@ internal class ConnectHost(val tls: Boolean = false) : AutoCloseable {
                     if (holdConfig) configs.trySend(webSocket to id) else answerConfig(webSocket to id)
                 }
                 "orchestration.subscribeShell" -> { events += ConnectEvent("SUB shell"); shells.trySend(Shell(webSocket, id, frame.obj("payload"))) }
-                else -> events += ConnectEvent(frame.string("tag"))
+                else -> { events += ConnectEvent(frame.string("tag")); answers(frame.string("tag"))?.let { webSocket.send("""{"_tag":"Exit","requestId":"$id","exit":$it}""") } }
             }
         }
     }
